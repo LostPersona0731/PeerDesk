@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { hydrateIcons, icon } from "./icons";
-import { Viewer } from "./viewer";
+import { type Fit, Viewer } from "./viewer";
 
 // ----- types (mirror the Rust side) -----
 
@@ -12,6 +12,7 @@ interface Permissions {
   control: boolean;
   file_transfer: boolean;
   clipboard: boolean;
+  audio: boolean;
 }
 interface Device {
   id: string;
@@ -51,6 +52,7 @@ interface ScreenInfo {
   width: number;
   height: number;
   encoder: string;
+  audio: boolean;
   monitor: number;
   monitors: MonitorDesc[];
 }
@@ -497,7 +499,7 @@ listen<{ request_id: number; peer: string; requested: Permissions }>("incoming",
     let grant: Permissions | null = null;
     if (accept) {
       // Seeing the screen is the point of connecting: always granted.
-      grant = { view: true, control: false, file_transfer: false, clipboard: false };
+      grant = { view: true, control: false, file_transfer: false, clipboard: false, audio: false };
       for (const t of tiles) {
         grant[t.dataset.perm as keyof Permissions] = !t.disabled && t.getAttribute("aria-pressed") === "true";
       }
@@ -532,7 +534,12 @@ const PERM_CHIPS: [keyof Permissions, string, string][] = [
   ["control", "mouse", "Fare ve klavye"],
   ["file_transfer", "folder", "Dosya aktarımı"],
   ["clipboard", "clipboard", "Kopyala / yapıştır"],
+  ["audio", "volume", "Ses"],
 ];
+
+/** Viewer-side switches, changeable during the session. */
+let controlOn = true;
+let audioOn = true;
 
 listen<SessionInfo>("session-started", async ({ payload }) => {
   session = payload;
@@ -544,9 +551,13 @@ listen<SessionInfo>("session-started", async ({ payload }) => {
     $("#stage-msg").textContent = payload.granted.view ? "Görüntü bekleniyor…" : "Ekran izni verilmedi.";
     $("#stage-msg").hidden = false;
     $("#viewer").hidden = false;
-    viewer.control = payload.granted.control;
+    controlOn = true;
+    audioOn = true;
+    renderSwitches();
     viewer.attachInput();
+    viewer.setFit(currentFit());
     viewer.onFirstFrame = () => ($("#stage-msg").hidden = true);
+    showPill(4000);
     if (payload.granted.view) {
       try {
         await viewer.start(0);
@@ -595,6 +606,7 @@ listen<ScreenInfo>("screen-info", ({ payload }) => {
     sel.append(new Option(`Ekran ${m.index} · ${m.width}×${m.height}`, String(m.index), false, m.index === payload.monitor));
   }
   sel.hidden = payload.monitors.length < 2;
+  renderSwitches();
   renderStats();
 });
 
@@ -613,17 +625,79 @@ function renderStats() {
   const { fps, kbps } = viewer.rate;
   if (screen) parts.push(`${screen.width}×${screen.height}`);
   parts.push(`${fps} fps`, `${(kbps / 1000).toFixed(1)} Mbit/s`);
-  if (stats) {
-    parts.push(stats.path === "direct" ? "doğrudan" : stats.path === "relay" ? "röle" : "…");
-    if (stats.rtt_ms != null) parts.push(`${Math.round(stats.rtt_ms)} ms`);
-  }
-  if (screen) parts.push(screen.encoder.includes("CPU") ? "CPU" : "GPU");
+  if (stats) parts.push(stats.path === "direct" ? "doğrudan" : stats.path === "relay" ? "röle" : "…");
+  if (screen) parts.push(screen.encoder.includes("CPU") ? "CPU kodlama" : "GPU kodlama");
+  if (stats) parts.push(`karşı taraf işlemci %${stats.cpu.toFixed(0)}`);
   $("#v-stats").textContent = parts.join(" · ");
-  $("#v-stats").title = stats
-    ? `Karşı taraf: işlemci %${stats.cpu.toFixed(0)}, bellek ${stats.memory_mb} MB, hedef ${(stats.target_kbps / 1000).toFixed(1)} Mbit/s\nKodlayıcı: ${screen?.encoder ?? "?"}`
-    : "";
+
+  // Quality light: latency and frame rate together.
+  const rtt = stats?.rtt_ms ?? null;
+  $("#v-rtt").textContent = rtt != null ? `${Math.round(rtt)} ms` : "";
+  const ring = $("#v-ring");
+  ring.classList.remove("good", "fair", "poor");
+  if (rtt != null && viewer.rate.fps > 0) {
+    const level = rtt < 60 && fps >= 20 ? "good" : rtt < 150 && fps >= 10 ? "fair" : "poor";
+    ring.classList.add(level);
+  }
 }
 setInterval(() => session?.role === "viewer" && renderStats(), 1000);
+
+// ----- viewer toolbar -----
+
+function renderSwitches() {
+  const g = session?.granted;
+  const ctl = $<HTMLButtonElement>("#v-control");
+  ctl.disabled = !g?.control;
+  ctl.classList.toggle("active", !!g?.control && controlOn);
+  ctl.classList.toggle("off", !!g?.control && !controlOn);
+  ctl.title = !g?.control
+    ? "Fare ve klavye izni verilmedi"
+    : controlOn
+      ? "Fare ve klavye açık: kapatmak için tıkla"
+      : "Fare ve klavye kapalı: sadece izliyorsun";
+  viewer.control = !!g?.control && controlOn;
+
+  const hasAudio = !!g?.audio && settings.audio && (screen?.audio ?? true);
+  const au = $<HTMLButtonElement>("#v-audio");
+  au.disabled = !hasAudio;
+  au.classList.toggle("active", hasAudio && audioOn);
+  au.classList.toggle("off", hasAudio && !audioOn);
+  au.title = !g?.audio
+    ? "Ses izni verilmedi"
+    : !settings.audio
+      ? "Ses aktarımı ayarlardan kapalı"
+      : audioOn
+        ? "Ses açık: kapatmak için tıkla"
+        : "Ses kapalı";
+}
+
+$("#v-control").onclick = () => {
+  if (controlOn) viewer.releaseAll();
+  controlOn = !controlOn;
+  renderSwitches();
+  $<HTMLCanvasElement>("#screen").focus();
+};
+$("#v-audio").onclick = async () => {
+  audioOn = !audioOn;
+  renderSwitches();
+  await invoke("set_muted", { muted: !audioOn }).catch((e) => toast(String(e)));
+  $<HTMLCanvasElement>("#screen").focus();
+};
+
+function currentFit(): Fit {
+  const f = localStorage.getItem("fit");
+  return f === "stretch" || f === "original" ? f : "fit";
+}
+const fitSel = $<HTMLSelectElement>("#v-fit");
+fitSel.value = currentFit();
+$("#stage").dataset.fit = currentFit();
+fitSel.onchange = () => {
+  const f = fitSel.value as Fit;
+  localStorage.setItem("fit", f);
+  $("#stage").dataset.fit = f;
+  viewer.setFit(f);
+  $<HTMLCanvasElement>("#screen").focus();
+};
 
 $<HTMLSelectElement>("#v-monitor").onchange = async (e) => {
   const m = Number((e.target as HTMLSelectElement).value);
@@ -636,6 +710,27 @@ $<HTMLSelectElement>("#v-monitor").onchange = async (e) => {
   }
   $<HTMLCanvasElement>("#screen").focus();
 };
+
+// The toolbar hides itself; it comes back when the mouse nears the top edge.
+const pillWrap = $("#pill-wrap");
+let pillTimer = 0;
+function showPill(ms = 2000) {
+  pillWrap.classList.add("show");
+  clearTimeout(pillTimer);
+  pillTimer = window.setTimeout(() => {
+    // Stay while hovered or while a menu in it is in use.
+    if (pillWrap.matches(":hover") || pillWrap.contains(document.activeElement)) showPill(ms);
+    else pillWrap.classList.remove("show");
+  }, ms);
+}
+window.addEventListener("mousemove", (e) => {
+  if (session?.role === "viewer" && e.clientY < 70) showPill();
+});
+pillWrap.addEventListener("mouseenter", () => showPill());
+for (const sel of pillWrap.querySelectorAll("select")) {
+  // Leaving a menu returns the keyboard to the remote screen.
+  sel.addEventListener("blur", () => showPill(1200));
+}
 
 async function disconnect() {
   viewer.releaseAll();
@@ -656,6 +751,8 @@ async function setFullscreen(on: boolean) {
   if (fullscreen === on) return;
   fullscreen = on;
   document.body.classList.toggle("fullscreen", on);
+  $("#v-full").innerHTML = icon("expand", 17);
+  $("#v-full").title = on ? "Pencereye dön (F11)" : "Tam ekran (F11)";
   try {
     await win.setFullscreen(on);
   } catch (e) {
@@ -668,9 +765,6 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     setFullscreen(!fullscreen);
   }
-});
-window.addEventListener("mousemove", (e) => {
-  if (fullscreen) $(".toolbar").classList.toggle("peek", e.clientY < 4);
 });
 
 // ----- files -----

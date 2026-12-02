@@ -266,24 +266,60 @@ dialog.settings-modal[open] { display: grid; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgb(52 211 153 / .35); } 100% { box-shadow: 0 0 0 18px rgb(52 211 153 / 0); } }
 
 /* ----- viewer ----- */
-#viewer { position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column; background: #000; }
-.toolbar {
-  display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 0 0 10px; font-size: 12.5px; flex: none;
-  background: var(--side); border-bottom: 1px solid var(--border);
+#viewer { position: fixed; inset: 0; z-index: 5; background: #000; }
+.stage { position: absolute; inset: 0; overflow: hidden; }
+.stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; outline: none; }
+.stage[data-fit="fit"] canvas { object-fit: contain; }
+.stage[data-fit="stretch"] canvas { object-fit: fill; }
+/* Real size: canvas keeps its pixel size, the stage scrolls. */
+.stage[data-fit="original"] { overflow: auto; display: grid; place-items: safe center; }
+.stage[data-fit="original"] canvas { position: static; }
+.stage-msg { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); pointer-events: none; }
+
+.pill-wrap {
+  position: absolute; top: 10px; left: 50%; z-index: 6; display: grid; justify-items: center; gap: 6px;
+  transform: translate(-50%, -140%); opacity: 0; transition: transform .2s ease, opacity .2s ease;
 }
-.toolbar img { border-radius: 5px; }
-.toolbar select { width: auto; padding: 5px 9px; font-size: 12px; border-radius: 8px; }
-.peer-name { font-weight: 600; }
-.stats { color: var(--muted); font-variant-numeric: tabular-nums; }
-.tb-btn { padding: 6px 8px; background: transparent; border-color: transparent; color: var(--muted); }
-.tb-btn:hover { color: var(--text); }
-.stage { flex: 1; position: relative; min-height: 0; display: grid; place-items: center; }
-#screen { width: 100%; height: 100%; object-fit: contain; outline: none; }
-.stage-msg { position: absolute; color: var(--muted); pointer-events: none; }
-body.fullscreen .toolbar {
-  position: fixed; top: 0; left: 0; right: 0; z-index: 6; transform: translateY(-100%); transition: transform .15s;
+.pill-wrap.show { transform: translate(-50%, 0); opacity: 1; }
+.pill {
+  display: flex; align-items: center; gap: 2px; padding: 5px; border-radius: 14px;
+  background: rgb(15 16 23 / .9); border: 1px solid var(--border-hi);
+  backdrop-filter: blur(14px); box-shadow: 0 12px 34px rgb(0 0 0 / .5);
 }
-body.fullscreen .toolbar:hover, body.fullscreen .toolbar.peek { transform: none; }
+.pill-peer { display: flex; align-items: center; gap: 8px; padding: 0 10px 0 8px; height: 32px; cursor: grab; font-size: 12.5px; }
+.pill-peer * { pointer-events: none; }
+.pill-name { font-weight: 600; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill-rtt { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ring { width: 12px; height: 12px; border-radius: 50%; background: var(--faint); flex: none; box-shadow: 0 0 0 3px rgb(255 255 255 / .05); }
+.ring.good { background: var(--green); box-shadow: 0 0 8px rgb(52 211 153 / .7); }
+.ring.fair { background: var(--amber); box-shadow: 0 0 8px rgb(245 185 74 / .6); }
+.ring.poor { background: var(--red); box-shadow: 0 0 8px rgb(240 86 106 / .6); }
+.pill-sep { width: 1px; height: 22px; background: var(--border-hi); margin: 0 4px; }
+.pb {
+  position: relative; width: 34px; height: 32px; padding: 0; border: 0; border-radius: 9px;
+  background: transparent; color: var(--muted);
+}
+.pb:hover { background: rgb(255 255 255 / .07); color: var(--text); }
+.pb.active { color: var(--text); background: var(--accent-soft); }
+.pb.active .ic { color: var(--accent); }
+/* Switched off: crossed out. */
+.pb.off::after {
+  content: ""; position: absolute; left: 9px; right: 9px; top: 50%; height: 2px; border-radius: 2px;
+  background: var(--red); transform: rotate(-40deg);
+}
+.pb:disabled { opacity: .3; }
+.pb.red:hover { background: rgb(240 86 106 / .18); color: #ff8a98; }
+.pb.wc-close:hover { background: #c42b1c; color: #fff; }
+.pill-select {
+  width: auto; height: 32px; padding: 0 8px; margin: 0 2px; font-size: 12px; border-radius: 9px;
+  background: transparent; border-color: transparent; color: var(--muted); cursor: pointer;
+}
+.pill-select:hover { background: rgb(255 255 255 / .07); color: var(--text); }
+.pill-stats {
+  font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; padding: 4px 10px; border-radius: 8px;
+  background: rgb(15 16 23 / .85); border: 1px solid var(--border); opacity: 0; transition: opacity .15s; pointer-events: none;
+}
+.pill-wrap:hover .pill-stats { opacity: 1; }
 .float-transfers {
   position: fixed; right: 14px; bottom: 14px; width: 330px; max-height: 60vh; overflow: auto; z-index: 7;
   background: var(--side); border: 1px solid var(--border); border-radius: 14px; padding: 12px;
@@ -314,7 +350,7 @@ dialog p { margin-top: 6px; line-height: 1.5; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
 .file-names { max-height: 160px; overflow: auto; padding-left: 18px; font-size: 12.5px; color: var(--muted); }
 
-dialog.req { width: min(520px, 94vw); }
+dialog.req { width: min(500px, 94vw); }
 .req-head { display: flex; align-items: center; gap: 14px; }
 .req-avatar {
   width: 48px; height: 48px; border-radius: 14px; display: grid; place-items: center; flex: none; color: #fff;
@@ -322,7 +358,7 @@ dialog.req { width: min(520px, 94vw); }
 }
 .req-head code { display: block; font-size: 11.5px; color: var(--muted); margin-top: 3px; word-break: break-all; }
 .req-text { color: var(--muted); margin-top: 16px !important; }
-.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
+.tiles { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 14px; }
 .tile {
   position: relative; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 4px;
   padding: 14px 12px; border-radius: 13px; text-align: left; white-space: normal;
@@ -371,5 +407,5 @@ dialog.req { width: min(520px, 94vw); }
   .set-nav { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); padding: 10px; }
   .set-nav-title { display: none; }
   .set-body { padding: 22px; }
-  .toolbar .stats { display: none; }
+  .pill-name, .pill-rtt { display: none; }
 }

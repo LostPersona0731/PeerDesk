@@ -16,7 +16,7 @@ pub const ALPN: &[u8] = b"peerdesk/2";
 pub const SESSION_ALPN: &[u8] = b"peerdesk-session/2";
 
 /// Bumped on every incompatible change to [`ControlMessage`].
-pub const PROTOCOL_VERSION: u16 = 4;
+pub const PROTOCOL_VERSION: u16 = 5;
 
 /// What the connecting peer is allowed to do. Granted by the host on approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -25,6 +25,8 @@ pub struct Permissions {
     pub control: bool,
     pub file_transfer: bool,
     pub clipboard: bool,
+    /// Hear the host's system audio while viewing.
+    pub audio: bool,
 }
 
 impl Permissions {
@@ -33,6 +35,7 @@ impl Permissions {
         control: false,
         file_transfer: false,
         clipboard: false,
+        audio: false,
     };
 
     pub const FULL: Self = Self {
@@ -40,6 +43,7 @@ impl Permissions {
         control: true,
         file_transfer: true,
         clipboard: true,
+        audio: true,
     };
 }
 

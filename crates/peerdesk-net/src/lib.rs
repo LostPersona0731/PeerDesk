@@ -351,6 +351,7 @@ pub fn intersect(a: Permissions, b: Permissions) -> Permissions {
         control: a.control && b.control,
         file_transfer: a.file_transfer && b.file_transfer,
         clipboard: a.clipboard && b.clipboard,
+        audio: a.audio && b.audio,
     }
 }
 

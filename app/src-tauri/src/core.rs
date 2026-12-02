@@ -88,6 +88,8 @@ pub struct Active {
     incoming: Mutex<HashMap<u64, FileOffer>>,
     next_offer: AtomicU64,
     clipboard: Mutex<ClipboardState>,
+    /// Viewer muted the host's audio locally.
+    muted: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Default)]
@@ -269,6 +271,7 @@ impl Core {
             incoming: Mutex::new(HashMap::new()),
             next_offer: AtomicU64::new(0),
             clipboard: Mutex::new(ClipboardState::default()),
+            muted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         });
         *self.active.lock().unwrap() = Some(active.clone());
         let devices = {
@@ -487,9 +490,18 @@ impl Core {
         });
         let mut tasks = vec![video];
         if settings.audio {
-            tasks.push(tauri::async_runtime::spawn(play_audio(a.session.clone())));
+            tasks.push(tauri::async_runtime::spawn(play_audio(
+                a.session.clone(),
+                a.muted.clone(),
+            )));
         }
         *a.view_tasks.lock().unwrap() = tasks;
+        Ok(())
+    }
+
+    /// Mute or unmute the host's audio on this side.
+    pub fn set_muted(&self, muted: bool) -> Result<()> {
+        self.active()?.muted.store(muted, Ordering::Relaxed);
         Ok(())
     }
 
@@ -691,7 +703,7 @@ impl Active {
 }
 
 /// Decode the host's audio datagrams and play them.
-async fn play_audio(session: Arc<Session>) {
+async fn play_audio(session: Arc<Session>, muted: Arc<std::sync::atomic::AtomicBool>) {
     let Ok(mut receiver) = AudioReceiver::new() else {
         return;
     };
@@ -702,7 +714,7 @@ async fn play_audio(session: Arc<Session>) {
     let mut pcm = Vec::new();
     while let Some(d) = session.recv_datagram().await {
         pcm.clear();
-        if receiver.on_datagram(&d, &mut pcm).is_some() {
+        if receiver.on_datagram(&d, &mut pcm).is_some() && !muted.load(Ordering::Relaxed) {
             #[cfg(windows)]
             playback.push(&pcm);
         }

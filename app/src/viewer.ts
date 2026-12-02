@@ -7,7 +7,8 @@ type InputEvent =
   | { MouseButton: { button: MouseButtonName; down: boolean } }
   | { Wheel: { dx: number; dy: number } }
   | "ReleaseAll";
-type MouseButtonName = "Left" | "Right" | "Middle" | "Back" | "Forward";
+export type Fit = "fit" | "stretch" | "original";
+type MouseButtonName ="Left" | "Right" | "Middle" | "Back" | "Forward";
 
 const BUTTONS: MouseButtonName[] = ["Left", "Middle", "Right", "Back", "Forward"];
 const HEADER = 17; // [key u8][w u32][h u32][captured_us u64]
@@ -29,6 +30,7 @@ export class Viewer {
   private detach: (() => void)[] = [];
   private gotFrame = false;
   control = false;
+  private fit: Fit = "fit";
   onFirstFrame: () => void = () => {};
 
   constructor(private canvas: HTMLCanvasElement) {
@@ -114,6 +116,7 @@ export class Viewer {
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
+      this.applySize();
     }
     this.ctx.drawImage(frame, 0, 0);
     frame.close();
@@ -148,9 +151,35 @@ export class Viewer {
     this.send(() => invoke("send_input", { events }));
   }
 
-  /** Canvas-relative 0..1 position, honoring object-fit: contain. */
+  /** How the remote screen fills the window. */
+  setFit(fit: Fit) {
+    this.fit = fit;
+    this.applySize();
+  }
+
+  /** Real size: one remote pixel = one physical screen pixel. */
+  private applySize() {
+    const s = this.canvas.style;
+    if (this.fit === "original") {
+      s.width = `${this.canvas.width / devicePixelRatio}px`;
+      s.height = `${this.canvas.height / devicePixelRatio}px`;
+    } else {
+      s.width = "";
+      s.height = "";
+    }
+  }
+
+  /** Canvas-relative 0..1 position on the remote screen. */
   private normalize(e: MouseEvent) {
     const r = this.canvas.getBoundingClientRect();
+    if (this.fit !== "fit") {
+      // Stretched or real size: the image covers the whole element.
+      return {
+        x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
+        y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)),
+      };
+    }
+    // Fit: letterboxed inside the element (object-fit: contain).
     const cw = this.canvas.width || 1;
     const ch = this.canvas.height || 1;
     const scale = Math.min(r.width / cw, r.height / ch);

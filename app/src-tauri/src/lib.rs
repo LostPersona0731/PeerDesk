@@ -144,6 +144,11 @@ async fn start_view(
 }
 
 #[tauri::command]
+fn set_muted(core: State<'_, Arc<Core>>, muted: bool) -> R<()> {
+    core.set_muted(muted).map_err(err)
+}
+
+#[tauri::command]
 async fn request_keyframe(core: State<'_, Arc<Core>>) -> R<()> {
     core.request_keyframe().await.map_err(err)
 }
@@ -220,6 +225,7 @@ pub fn run() {
             disconnect,
             start_view,
             request_keyframe,
+            set_muted,
             send_input,
             send_key,
             send_files,

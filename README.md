@@ -41,8 +41,8 @@ npm run tauri build             # kurulum dosyası (NSIS)
 ## Uygulama
 
 - **Bu cihaz**: ID her zaman görünür; karşı tarafa bu verilir. IP adresi hiçbir yerde gösterilmez.
-- **Bağlan**: karşı tarafın ID'sini yapıştır. Karşı tarafta onay penceresi açılır; hangi izinleri vereceğini (ekran, fare/klavye, dosya, pano) o seçer. Parola açıksa önce parola sorulur.
-- **İzleme**: görüntü WebCodecs ile çözülür. Üst çubukta çözünürlük, fps, bant genişliği, bağlantı türü (doğrudan / röle) ve gecikme görünür. Birden çok ekran varsa üst çubuktan seçilir. F11 tam ekran.
+- **Bağlan**: karşı tarafın ID'sini yapıştır. Karşı tarafta onay penceresi açılır; ekran her zaman paylaşılır; fare/klavye, dosya, pano ve ses izinlerini o seçer. Parola açıksa önce parola sorulur.
+- **İzleme**: görüntü WebCodecs ile çözülür. Üstte kendiliğinden gizlenen araç çubuğu: bağlantı kalitesi ışığı ve gecikme, fare/klavye ve ses aç-kapa, ekran seçimi, görüntü boyutu (Sığdır: ekranın tamamı, kenarda siyah şerit; Uzat; Gerçek boyut), dosyalar, tam ekran (F11). Üzerine gelince fps, bant genişliği ve doğrudan / röle bilgisi görünür.
 - **Dosyalar**: bağlıyken dosyaları pencereye sürükle. Karşı taraf kabul edince gönderilir; inenler `İndirilenler\PeerDesk` klasörüne gider.
 - **Pano**: izin verildiyse kopyalanan metin iki yönde eşitlenir (bağlantıdan önceki içerik gönderilmez).
 - **Rehber ve ayarlar**: sık bağlanılan ID'ler isimle kaydedilir. Ayarlarda parola, gizli mod, kendi röle sunucusu, GPU kodlama, ses ve indirme klasörü.

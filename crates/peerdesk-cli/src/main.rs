@@ -105,7 +105,7 @@ enum Cmd {
         #[arg(
             long,
             value_delimiter = ',',
-            default_value = "view,control,files,clipboard"
+            default_value = "view,control,files,clipboard,audio"
         )]
         allow: Vec<String>,
     },
@@ -474,8 +474,11 @@ fn parse_permissions(list: &[String]) -> Result<Permissions> {
             "control" => p.control = true,
             "files" => p.file_transfer = true,
             "clipboard" => p.clipboard = true,
+            "audio" => p.audio = true,
             "" => {}
-            other => bail!("unknown permission {other:?} (use view, control, files, clipboard)"),
+            other => {
+                bail!("unknown permission {other:?} (use view, control, files, clipboard, audio)")
+            }
         }
     }
     Ok(p)
@@ -487,6 +490,7 @@ fn describe_permissions(p: Permissions) -> String {
         (p.control, "control"),
         (p.file_transfer, "files"),
         (p.clipboard, "clipboard"),
+        (p.audio, "audio"),
     ]
     .into_iter()
     .filter_map(|(on, name)| on.then_some(name))

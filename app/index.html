@@ -123,26 +123,37 @@
       </section>
     </div>
 
-    <!-- Viewer: full window -->
+    <!-- Viewer: full window, floating auto-hiding toolbar -->
     <div id="viewer" hidden>
-      <div class="toolbar" data-tauri-drag-region>
-        <img src="/logo.svg" alt="" width="20" height="20" />
-        <span class="peer-name" id="v-peer"></span>
-        <select id="v-monitor" title="Ekran"></select>
-        <span class="stats" id="v-stats" data-tauri-drag-region></span>
-        <span class="tb-fill" data-tauri-drag-region></span>
-        <button class="tb-btn" id="v-files" title="Dosyalar: göndermek için pencereye sürükle"><i data-icon="transfer" data-size="16"></i></button>
-        <button class="tb-btn" id="v-full" title="Tam ekran (F11)"><i data-icon="expand" data-size="16"></i></button>
-        <button class="danger small" id="v-disconnect"><i data-icon="power" data-size="15"></i>Kes</button>
-        <div class="win-controls">
-          <button class="win-btn wc-min" title="Simge durumuna küçült"><i data-icon="win-min" data-size="15"></i></button>
-          <button class="win-btn wc-max" title="Büyüt"><i data-icon="win-max" data-size="13"></i></button>
-          <button class="win-btn wc-close" title="Kapat"><i data-icon="x" data-size="16"></i></button>
-        </div>
-      </div>
-      <div class="stage">
+      <div class="stage" id="stage" data-fit="fit">
         <canvas id="screen" tabindex="0"></canvas>
         <div class="stage-msg" id="stage-msg">Görüntü bekleniyor…</div>
+      </div>
+      <div class="pill-wrap" id="pill-wrap">
+        <div class="pill" id="pill">
+          <div class="pill-peer" data-tauri-drag-region title="Sürükleyerek pencereyi taşı">
+            <span class="ring" id="v-ring"></span>
+            <span class="pill-name" id="v-peer"></span>
+            <span class="pill-rtt" id="v-rtt"></span>
+          </div>
+          <span class="pill-sep"></span>
+          <button class="pb" id="v-control" title="Fare ve klavye"><i data-icon="mouse" data-size="17"></i></button>
+          <button class="pb" id="v-audio" title="Ses"><i data-icon="volume" data-size="17"></i></button>
+          <select class="pill-select" id="v-monitor" title="Ekran"></select>
+          <select class="pill-select" id="v-fit" title="Görüntü boyutu">
+            <option value="fit">Sığdır</option>
+            <option value="stretch">Uzat</option>
+            <option value="original">Gerçek boyut</option>
+          </select>
+          <button class="pb" id="v-files" title="Dosyalar: göndermek için pencereye sürükle"><i data-icon="transfer" data-size="17"></i></button>
+          <button class="pb" id="v-full" title="Tam ekran (F11)"><i data-icon="expand" data-size="17"></i></button>
+          <button class="pb red" id="v-disconnect" title="Bağlantıyı kes"><i data-icon="power" data-size="17"></i></button>
+          <span class="pill-sep"></span>
+          <button class="pb wc-min" title="Simge durumuna küçült"><i data-icon="win-min" data-size="15"></i></button>
+          <button class="pb wc-max" title="Büyüt"><i data-icon="win-max" data-size="13"></i></button>
+          <button class="pb wc-close" title="Kapat"><i data-icon="x" data-size="16"></i></button>
+        </div>
+        <div class="pill-stats" id="v-stats"></div>
       </div>
       <aside class="float-transfers" id="float-transfers" hidden>
         <div class="float-head"><strong>Dosyalar</strong><button class="icon-btn" id="close-float"><i data-icon="x" data-size="15"></i></button></div>
@@ -267,6 +278,11 @@
         <button class="tile" data-perm="clipboard">
           <span class="tile-icons"><i data-icon="clipboard" data-size="20"></i></span>
           <strong>Kopyala / yapıştır</strong><small>Kopyalanan yazı paylaşılır</small>
+          <span class="tick"><i data-icon="check" data-size="13"></i></span>
+        </button>
+        <button class="tile" data-perm="audio">
+          <span class="tile-icons"><i data-icon="volume" data-size="20"></i></span>
+          <strong>Ses</strong><small>Bilgisayarının sesini duyar</small>
           <span class="tick"><i data-icon="check" data-size="13"></i></span>
         </button>
       </div>
