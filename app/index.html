@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PeerDesk</title>
+    <link rel="icon" href="/logo.svg" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main class="card">
+      <h1 class="brand"><img src="/logo.svg" alt="" width="36" height="36" />PeerDesk</h1>
+      <p class="muted">Açık kaynak, P2P uzak masaüstü</p>
+
+      <section>
+        <label>Senin ID'n</label>
+        <div class="id" id="my-id">Aşama 1'de üretilecek</div>
+      </section>
+
+      <section>
+        <label for="peer-id">Bağlanılacak ID</label>
+        <div class="row">
+          <input id="peer-id" placeholder="Karşı tarafın ID'si" disabled />
+          <button disabled>Bağlan</button>
+        </div>
+      </section>
+
+      <footer class="muted" id="version"></footer>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

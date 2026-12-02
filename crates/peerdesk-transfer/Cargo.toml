@@ -1,0 +1,13 @@
+[package]
+name = "peerdesk-transfer"
+description = "PeerDesk large file transfer (iroh-blobs)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+
+[lints]
+workspace = true

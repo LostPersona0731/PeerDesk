@@ -1,0 +1,13 @@
+[package]
+name = "peerdesk-net"
+description = "PeerDesk networking on top of iroh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+peerdesk-proto.workspace = true
+
+[lints]
+workspace = true
