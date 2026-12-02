@@ -15,8 +15,10 @@
         "title": "PeerDesk",
         "width": 1200,
         "height": 800,
-        "minWidth": 860,
-        "minHeight": 560,
+        "minWidth": 720,
+        "minHeight": 520,
+        "decorations": false,
+        "shadow": true,
         "theme": "Dark",
         "backgroundColor": "#0b0c12"
       }

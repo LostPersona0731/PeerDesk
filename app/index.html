@@ -10,20 +10,41 @@
   <body>
     <div class="app" id="app">
       <!-- Sidebar -->
-      <aside class="sidebar">
-        <div class="side-brand">
-          <img src="/logo.svg" alt="" width="34" height="34" />
-          <div>
+      <aside class="sidebar" id="sidebar">
+        <div class="side-brand" data-tauri-drag-region>
+          <img src="/logo.svg" alt="" width="32" height="32" />
+          <div data-tauri-drag-region>
             <strong>PeerDesk</strong>
             <span class="side-status" id="net-status"><span class="dot"></span><span class="txt">Ağ başlatılıyor…</span></span>
           </div>
         </div>
 
-        <nav class="side-nav">
-          <button class="nav-item active" data-page="home"><i data-icon="home"></i>Ana sayfa</button>
-          <button class="nav-item" data-page="transfers"><i data-icon="transfer"></i>Aktarımlar<span class="badge" id="transfer-badge" hidden></span></button>
-          <button class="nav-item" data-page="settings"><i data-icon="settings"></i>Ayarlar</button>
-        </nav>
+        <button class="id-card" id="copy-id" title="ID'yi kopyala">
+          <span class="id-label">ID'n</span>
+          <code id="my-id">…</code>
+          <span class="id-copy"><i data-icon="copy" data-size="15"></i></span>
+        </button>
+
+        <div class="side-section"><span>Güvenlik</span></div>
+        <div class="quick">
+          <div class="quick-row">
+            <div class="q-icon purple"><i data-icon="lock" data-size="16"></i></div>
+            <div class="q-text">
+              <strong>Parola</strong>
+              <span id="pw-text">Kapalı</span>
+            </div>
+            <label class="switch" title="Bağlanmadan önce parola sor"><input type="checkbox" id="q-password" /><span></span></label>
+          </div>
+          <code class="otp" id="otp" hidden title="Tek kullanımlık parola">——</code>
+          <div class="quick-row">
+            <div class="q-icon green"><i data-icon="ghost" data-size="16"></i></div>
+            <div class="q-text">
+              <strong>Gizli mod</strong>
+              <span id="private-text">Kapalı</span>
+            </div>
+            <label class="switch" title="Her zaman röle üzerinden bağlan"><input type="checkbox" id="q-private" /><span></span></label>
+          </div>
+        </div>
 
         <div class="side-section">
           <span>Sabitlenenler</span>
@@ -33,19 +54,21 @@
         <p class="side-empty" id="side-pinned-empty">Raptiye ile sabitlediğin cihazlar burada durur.</p>
 
         <div class="side-foot">
-          <div class="me-avatar"><i data-icon="monitor" data-size="16"></i></div>
-          <div class="me-text">
-            <span>Bu cihaz</span>
-            <code id="side-id" title="">…</code>
-          </div>
-          <button class="icon-btn" id="side-copy" title="ID'yi kopyala"><i data-icon="copy" data-size="16"></i></button>
+          <button class="nav-item" id="open-settings"><i data-icon="settings"></i>Ayarlar</button>
         </div>
       </aside>
+      <div class="scrim" id="scrim"></div>
 
       <!-- Main -->
       <section class="main">
-        <header class="main-head">
-          <span id="page-title">Ana sayfa</span>
+        <header class="titlebar" data-tauri-drag-region>
+          <button class="win-btn side-toggle" id="toggle-side" title="Menü"><i data-icon="menu" data-size="17"></i></button>
+          <span class="tb-fill" data-tauri-drag-region></span>
+          <div class="win-controls">
+            <button class="win-btn wc-min" title="Simge durumuna küçült"><i data-icon="win-min" data-size="15"></i></button>
+            <button class="win-btn wc-max" title="Büyüt"><i data-icon="win-max" data-size="13"></i></button>
+            <button class="win-btn wc-close" title="Kapat"><i data-icon="x" data-size="16"></i></button>
+          </div>
         </header>
 
         <div class="pages">
@@ -67,101 +90,21 @@
               </div>
             </section>
 
-            <div class="cards">
-              <article class="card tint-blue">
-                <div class="card-icon"><i data-icon="monitor"></i></div>
-                <button class="card-chip" id="copy-id">Kopyala</button>
-                <h3>Bu cihazın ID'si</h3>
-                <code class="card-id" id="my-id">…</code>
-                <p>Bağlanmak isteyen kişiye bu ID'yi ver.</p>
-              </article>
-              <article class="card tint-purple clickable" id="card-password">
-                <div class="card-icon"><i data-icon="lock"></i></div>
-                <span class="card-chip" id="pw-chip">Kapalı</span>
-                <h3>Parola</h3>
-                <code class="otp" id="otp" hidden>——</code>
-                <p id="pw-text">Bağlantılar yalnızca senin onayınla açılır.</p>
-              </article>
-              <article class="card tint-green clickable" id="card-private">
-                <div class="card-icon"><i data-icon="ghost"></i></div>
-                <span class="card-chip" id="private-chip">Kapalı</span>
-                <h3>Gizli mod</h3>
-                <p id="private-text">Açınca bağlantı hep röleden geçer, karşı taraf ağ adresini hiç görmez.</p>
-              </article>
+            <div id="transfers-section" hidden>
+              <div class="section-head">
+                <h2>Aktarımlar</h2>
+                <button class="ghost small" id="open-downloads"><i data-icon="folder" data-size="15"></i>İndirilenler</button>
+              </div>
+              <ul class="transfer-list" id="transfer-list"></ul>
             </div>
 
-            <div class="section-head">
-              <h2>Son bağlantılar</h2>
+            <div>
+              <div class="section-head">
+                <h2>Son bağlantılar</h2>
+              </div>
+              <div class="devices" id="devices"></div>
+              <p class="empty" id="devices-empty">Henüz bağlantı yok. Bağlandığın ya da sana bağlanan cihazlar burada görünür.</p>
             </div>
-            <div class="devices" id="devices"></div>
-            <p class="empty" id="devices-empty">Henüz bağlantı yok. Bağlandığın ya da sana bağlanan cihazlar burada görünür.</p>
-          </div>
-
-          <!-- Transfers -->
-          <div class="page" id="page-transfers" hidden>
-            <div class="section-head">
-              <h2>Dosya aktarımları</h2>
-              <button class="ghost small" id="open-downloads"><i data-icon="folder" data-size="15"></i>İndirilenler klasörü</button>
-            </div>
-            <ul class="transfer-list" id="transfer-list"></ul>
-            <p class="empty" id="transfers-empty">Bağlıyken dosyaları pencereye sürükleyip bırak; karşı taraf onaylayınca gönderilir.</p>
-          </div>
-
-          <!-- Settings -->
-          <div class="page" id="page-settings" hidden>
-            <section class="set-card">
-              <h2><i data-icon="lock" data-size="16"></i>Güvenlik</h2>
-              <div class="set-row">
-                <div><strong>Bağlanmadan önce parola sor</strong><p>Karşı taraf önce parolayı girer, sonra yine senin onayın sorulur. Tek kullanımlık parola her bağlantıdan sonra değişir.</p></div>
-                <label class="switch"><input type="checkbox" id="s-require-password" /><span></span></label>
-              </div>
-              <div class="set-row column">
-                <div><strong>Kalıcı parola</strong><p id="s-password-state">Kalıcı parola yok.</p></div>
-                <div class="row">
-                  <input id="s-perm-password" type="password" placeholder="En az 8 karakter" autocomplete="new-password" />
-                  <button class="ghost" id="s-set-password">Kaydet</button>
-                  <button class="ghost" id="s-clear-password">Sil</button>
-                </div>
-              </div>
-            </section>
-
-            <section class="set-card">
-              <h2><i data-icon="ghost" data-size="16"></i>Gizlilik ve ağ</h2>
-              <div class="set-row">
-                <div><strong>Gizli mod</strong><p>Bağlantı hep röle sunucusundan geçer; karşı taraf ağ adresini hiçbir zaman göremez. Biraz daha yavaş olabilir.</p></div>
-                <label class="switch"><input type="checkbox" id="s-private" /><span></span></label>
-              </div>
-              <div class="set-row column">
-                <div><strong>Kendi röle sunucun</strong><p>Boş bırakılırsa ücretsiz genel röleler kullanılır.</p></div>
-                <input id="s-relay" placeholder="https://relay.ornek.com" spellcheck="false" />
-              </div>
-            </section>
-
-            <section class="set-card">
-              <h2><i data-icon="monitor" data-size="16"></i>Görüntü ve ses</h2>
-              <div class="set-row">
-                <div><strong>Ekran kartıyla kodla</strong><p>Karşı taraf görüntüyü ekran kartıyla sıkıştırır: daha az işlemci, daha akıcı.</p></div>
-                <label class="switch"><input type="checkbox" id="s-gpu" /><span></span></label>
-              </div>
-              <div class="set-row">
-                <div><strong>Sesi aktar</strong><p>İzlediğin bilgisayarın sesi sende çalar.</p></div>
-                <label class="switch"><input type="checkbox" id="s-audio" /><span></span></label>
-              </div>
-            </section>
-
-            <section class="set-card">
-              <h2><i data-icon="folder" data-size="16"></i>Dosyalar</h2>
-              <div class="set-row column">
-                <div><strong>İndirme klasörü</strong><p>Boş bırakılırsa İndirilenler\PeerDesk.</p></div>
-                <input id="s-downloads" spellcheck="false" />
-              </div>
-              <div class="set-row">
-                <div><strong>Yükleme sınırı</strong><p>Mbit/s. 0 = sınırsız.</p></div>
-                <input id="s-upload" type="number" min="0" step="1" class="narrow" />
-              </div>
-            </section>
-            <p class="error" id="s-error" hidden></p>
-            <p class="version" id="version"></p>
           </div>
 
           <!-- Someone is connected to us -->
@@ -182,15 +125,20 @@
 
     <!-- Viewer: full window -->
     <div id="viewer" hidden>
-      <div class="toolbar">
+      <div class="toolbar" data-tauri-drag-region>
         <img src="/logo.svg" alt="" width="20" height="20" />
         <span class="peer-name" id="v-peer"></span>
         <select id="v-monitor" title="Ekran"></select>
-        <span class="stats" id="v-stats"></span>
-        <span class="spacer"></span>
+        <span class="stats" id="v-stats" data-tauri-drag-region></span>
+        <span class="tb-fill" data-tauri-drag-region></span>
         <button class="tb-btn" id="v-files" title="Dosyalar: göndermek için pencereye sürükle"><i data-icon="transfer" data-size="16"></i></button>
         <button class="tb-btn" id="v-full" title="Tam ekran (F11)"><i data-icon="expand" data-size="16"></i></button>
         <button class="danger small" id="v-disconnect"><i data-icon="power" data-size="15"></i>Kes</button>
+        <div class="win-controls">
+          <button class="win-btn wc-min" title="Simge durumuna küçült"><i data-icon="win-min" data-size="15"></i></button>
+          <button class="win-btn wc-max" title="Büyüt"><i data-icon="win-max" data-size="13"></i></button>
+          <button class="win-btn wc-close" title="Kapat"><i data-icon="x" data-size="16"></i></button>
+        </div>
       </div>
       <div class="stage">
         <canvas id="screen" tabindex="0"></canvas>
@@ -203,6 +151,97 @@
     </div>
 
     <div id="drop-hint" class="drop-hint" hidden><i data-icon="download" data-size="34"></i>Göndermek için bırak</div>
+
+    <!-- Settings -->
+    <dialog id="settings-dlg" class="settings-modal">
+      <nav class="set-nav">
+        <span class="set-nav-title">Ayarlar</span>
+        <button class="set-tab active" data-tab="security"><i data-icon="lock" data-size="16"></i>Güvenlik</button>
+        <button class="set-tab" data-tab="network"><i data-icon="ghost" data-size="16"></i>Gizlilik ve ağ</button>
+        <button class="set-tab" data-tab="media"><i data-icon="monitor" data-size="16"></i>Görüntü ve ses</button>
+        <button class="set-tab" data-tab="files"><i data-icon="folder" data-size="16"></i>Dosyalar</button>
+        <button class="set-tab" data-tab="about"><i data-icon="info" data-size="16"></i>Hakkında</button>
+      </nav>
+      <div class="set-body">
+        <button class="icon-btn set-close" id="s-close" title="Kapat"><i data-icon="x" data-size="18"></i></button>
+
+        <section class="set-pane" data-pane="security">
+          <h2>Güvenlik</h2>
+          <p class="pane-sub">Bu cihaza kimlerin, nasıl bağlanabileceği. Her bağlantı yine de senin onayınla açılır.</p>
+          <div class="set-row">
+            <div><strong>Bağlanmadan önce parola sor</strong><p>Karşı taraf önce parolayı girer, sonra onay penceresi açılır. Tek kullanımlık parola her bağlantıdan sonra değişir.</p></div>
+            <label class="switch"><input type="checkbox" id="s-require-password" /><span></span></label>
+          </div>
+          <div class="set-row column">
+            <div><strong>Kalıcı parola</strong><p id="s-password-state">Kalıcı parola yok.</p></div>
+            <div class="row">
+              <input id="s-perm-password" type="password" placeholder="En az 8 karakter" autocomplete="new-password" />
+              <button class="ghost" id="s-set-password">Kaydet</button>
+              <button class="ghost" id="s-clear-password">Sil</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="set-pane" data-pane="network" hidden>
+          <h2>Gizlilik ve ağ</h2>
+          <p class="pane-sub">Bağlantının hangi yoldan gideceği.</p>
+          <div class="set-row">
+            <div><strong>Gizli mod</strong><p>Bağlantı hep röle sunucusundan geçer; karşı taraf ağ adresini hiçbir zaman göremez. Biraz daha yavaş olabilir.</p></div>
+            <label class="switch"><input type="checkbox" id="s-private" /><span></span></label>
+          </div>
+          <div class="set-row column">
+            <div><strong>Kendi röle sunucun</strong><p>Boş bırakılırsa ücretsiz genel röleler kullanılır.</p></div>
+            <input id="s-relay" placeholder="https://relay.ornek.com" spellcheck="false" />
+          </div>
+        </section>
+
+        <section class="set-pane" data-pane="media" hidden>
+          <h2>Görüntü ve ses</h2>
+          <p class="pane-sub">Başka bir cihazı izlerken geçerli olur.</p>
+          <div class="set-row">
+            <div><strong>Ekran kartıyla kodla</strong><p>Karşı taraf görüntüyü ekran kartıyla sıkıştırır: daha az işlemci, daha akıcı.</p></div>
+            <label class="switch"><input type="checkbox" id="s-gpu" /><span></span></label>
+          </div>
+          <div class="set-row">
+            <div><strong>Sesi aktar</strong><p>İzlediğin bilgisayarın sesi sende çalar.</p></div>
+            <label class="switch"><input type="checkbox" id="s-audio" /><span></span></label>
+          </div>
+        </section>
+
+        <section class="set-pane" data-pane="files" hidden>
+          <h2>Dosyalar</h2>
+          <p class="pane-sub">Gelen ve giden dosya aktarımları.</p>
+          <div class="set-row column">
+            <div><strong>İndirme klasörü</strong><p>Boş bırakılırsa İndirilenler\PeerDesk.</p></div>
+            <div class="row">
+              <input id="s-downloads" spellcheck="false" />
+              <button class="ghost" id="s-open-downloads">Aç</button>
+            </div>
+          </div>
+          <div class="set-row">
+            <div><strong>Yükleme sınırı</strong><p>Mbit/s. 0 = sınırsız.</p></div>
+            <input id="s-upload" type="number" min="0" step="1" class="narrow" />
+          </div>
+        </section>
+
+        <section class="set-pane" data-pane="about" hidden>
+          <h2>Hakkında</h2>
+          <div class="about">
+            <img src="/logo.svg" alt="" width="56" height="56" />
+            <div>
+              <strong>PeerDesk</strong>
+              <p id="version"></p>
+            </div>
+          </div>
+          <p class="pane-sub">Açık kaynaklı, sunucusuz uzak masaüstü ve dosya aktarımı. AGPL-3.0 lisanslı.</p>
+          <div class="set-row column">
+            <div><strong>Tam ID</strong><p>Kısa gösterilen ID'nin tamamı.</p></div>
+            <code class="full-id" id="full-id">…</code>
+          </div>
+        </section>
+        <p class="error" id="s-error" hidden></p>
+      </div>
+    </dialog>
 
     <!-- Connection request -->
     <dialog id="incoming-dlg" class="req">

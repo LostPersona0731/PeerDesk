@@ -138,33 +138,34 @@ const viewer = new Viewer($<HTMLCanvasElement>("#screen"));
 /** Recent unpinned devices shown on the home page. */
 const RECENT = 5;
 
-// ----- navigation -----
+// ----- window -----
 
-type Page = "home" | "transfers" | "settings" | "hosting";
-const TITLES: Record<Page, string> = {
-  home: "Ana sayfa",
-  transfers: "Aktarımlar",
-  settings: "Ayarlar",
-  hosting: "Bağlantı",
-};
+type Page = "home" | "hosting";
 
 function showPage(page: Page) {
-  for (const p of Object.keys(TITLES)) $(`#page-${p}`).hidden = p !== page;
-  for (const b of document.querySelectorAll<HTMLElement>(".nav-item")) {
-    b.classList.toggle("active", b.dataset.page === page);
-  }
-  $("#page-title").textContent = TITLES[page];
-  if (page === "settings") fillSettings();
+  $("#page-home").hidden = page !== "home";
+  $("#page-hosting").hidden = page !== "hosting";
   if (page === "home") $("#greeting").textContent = greeting();
 }
 
-for (const b of document.querySelectorAll<HTMLElement>(".nav-item")) {
-  b.onclick = () => {
-    // While someone is connected to us the hosting page stays reachable via Home.
-    const page = b.dataset.page as Page;
-    showPage(page === "home" && session?.role === "host" ? "hosting" : page);
-  };
+for (const b of document.querySelectorAll<HTMLElement>(".wc-min")) b.onclick = () => win.minimize();
+for (const b of document.querySelectorAll<HTMLElement>(".wc-max")) b.onclick = () => win.toggleMaximize();
+for (const b of document.querySelectorAll<HTMLElement>(".wc-close")) b.onclick = () => win.close();
+
+async function syncMaximized() {
+  const max = await win.isMaximized().catch(() => false);
+  for (const b of document.querySelectorAll<HTMLElement>(".wc-max")) {
+    b.innerHTML = icon(max ? "win-restore" : "win-max", 13);
+    b.title = max ? "Önceki boyut" : "Büyüt";
+  }
 }
+win.onResized(syncMaximized);
+syncMaximized();
+
+// Narrow windows: the sidebar slides in over the page.
+const closeSide = () => document.body.classList.remove("side-open");
+$("#toggle-side").onclick = () => document.body.classList.toggle("side-open");
+$("#scrim").onclick = closeSide;
 
 // ----- this device -----
 
@@ -182,42 +183,44 @@ function renderNode() {
 
   const id = node?.id ?? "…";
   $("#my-id").textContent = node ? shortId(id) : "…";
-  $("#my-id").title = id;
-  $("#side-id").textContent = node ? shortId(id) : "…";
-  $("#side-id").title = id;
+  $("#copy-id").title = node ? `${id}\nKopyalamak için tıkla` : "";
+  $("#full-id").textContent = id;
 
   const pw = !!node?.require_password;
-  $("#pw-chip").textContent = pw ? "Açık" : "Kapalı";
-  $("#pw-chip").classList.toggle("on", pw);
+  input("#q-password").checked = pw;
   $("#otp").hidden = !pw;
   $("#otp").textContent = node?.one_time_password ?? "——";
   $("#pw-text").textContent = pw
     ? node!.has_permanent_password
-      ? "Bağlanan kişi bu tek kullanımlık parolayı ya da kalıcı parolanı girer."
-      : "Bağlanan kişi bu parolayı girer. Her bağlantıdan sonra değişir."
-    : "Bağlantılar yalnızca senin onayınla açılır.";
+      ? "Tek kullanımlık ya da kalıcı"
+      : "Tek kullanımlık, her bağlantıda yenilenir"
+    : "Kapalı, yalnızca onay";
 }
 
 function renderPrivate() {
   const on = settings.private_mode;
-  $("#private-chip").textContent = on ? "Açık" : "Kapalı";
-  $("#private-chip").classList.toggle("on", on);
+  input("#q-private").checked = on;
+  $("#private-text").textContent = on ? "Açık, hep röle üzerinden" : "Kapalı, doğrudan bağlantı";
+  $("#chip-mode").classList.toggle("private", on);
   $("#chip-mode").querySelector("span")!.textContent = on ? "Gizli mod (röle)" : "Doğrudan P2P";
 }
 
-async function copyId() {
+$("#copy-id").onclick = async () => {
   if (!node) return;
   await navigator.clipboard.writeText(node.id);
-  toast("ID kopyalandı.");
-}
-$("#copy-id").onclick = (e) => {
-  e.stopPropagation();
-  copyId();
+  const card = $("#copy-id");
+  card.classList.add("copied");
+  card.querySelector(".id-label")!.textContent = "Kopyalandı";
+  setTimeout(() => {
+    card.classList.remove("copied");
+    card.querySelector(".id-label")!.textContent = "ID'n";
+  }, 1500);
 };
-$("#side-copy").onclick = copyId;
-$("#card-password").onclick = () => showPage("settings");
-$("#card-private").onclick = async () => {
-  await saveSettings({ private_mode: !settings.private_mode });
+input("#q-password").onchange = async () => {
+  await saveSettings({ require_password: input("#q-password").checked });
+};
+input("#q-private").onchange = async () => {
+  await saveSettings({ private_mode: input("#q-private").checked });
   toast(settings.private_mode ? "Gizli mod açıldı." : "Gizli mod kapandı.");
 };
 
@@ -268,7 +271,10 @@ function renderDevices() {
     b.innerHTML = `${icon("monitor", 15)}<span></span>`;
     b.querySelector("span")!.textContent = d.name || shortId(d.id);
     b.title = `${d.id}\nBağlanmak için tıkla`;
-    b.onclick = () => connectTo(d.id);
+    b.onclick = () => {
+      closeSide();
+      connectTo(d.id);
+    };
     li.append(b);
     side.append(li);
   }
@@ -406,6 +412,31 @@ async function saveSettings(change: Partial<Settings>) {
     fillSettings();
   }
 }
+
+const settingsDlg = $<HTMLDialogElement>("#settings-dlg");
+
+function showTab(tab: string) {
+  for (const t of settingsDlg.querySelectorAll<HTMLElement>(".set-tab")) {
+    t.classList.toggle("active", t.dataset.tab === tab);
+  }
+  for (const p of settingsDlg.querySelectorAll<HTMLElement>(".set-pane")) p.hidden = p.dataset.pane !== tab;
+}
+for (const t of settingsDlg.querySelectorAll<HTMLElement>(".set-tab")) t.onclick = () => showTab(t.dataset.tab!);
+
+function openSettings(tab = "security") {
+  closeSide();
+  fillSettings();
+  showTab(tab);
+  $("#s-error").hidden = true;
+  settingsDlg.showModal();
+}
+$("#open-settings").onclick = () => openSettings();
+$("#s-close").onclick = () => settingsDlg.close();
+// A click on the backdrop lands on the dialog element itself.
+settingsDlg.addEventListener("click", (e) => {
+  if (e.target === settingsDlg) settingsDlg.close();
+});
+$("#s-open-downloads").onclick = () => invoke("open_downloads").catch((e) => toast(String(e)));
 
 function fillSettings() {
   input("#s-require-password").checked = settings.require_password;
@@ -690,10 +721,7 @@ function renderTransferList(list: HTMLElement) {
 function renderTransfers() {
   renderTransferList($("#transfer-list"));
   renderTransferList($("#float-list"));
-  $("#transfers-empty").hidden = transfers.size > 0;
-  const active = [...transfers.values()].filter((t) => t.state === "active" || t.state === "waiting").length;
-  $("#transfer-badge").hidden = active === 0;
-  $("#transfer-badge").textContent = String(active);
+  $("#transfers-section").hidden = transfers.size === 0;
   if (transfers.size && session?.role === "viewer") $("#float-transfers").hidden = false;
 }
 
