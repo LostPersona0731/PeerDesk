@@ -15,6 +15,9 @@ peerdesk-proto.workspace = true
 peerdesk-net.workspace = true
 tokio.workspace = true
 peerdesk-transfer.workspace = true
+peerdesk-stream.workspace = true
+peerdesk-codec.workspace = true
+png = "0.18"
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

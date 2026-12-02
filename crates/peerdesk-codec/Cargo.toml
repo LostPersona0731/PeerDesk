@@ -1,13 +1,17 @@
 [package]
 name = "peerdesk-codec"
-description = "PeerDesk video encoders (CPU / GPU)"
+description = "PeerDesk video codecs and scaling"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-
+anyhow.workspace = true
+openh264-sys2 = "0.9.10"
+openh264 = "0.9.10"
+fast_image_resize = "6.2"
 
 [lints]
 workspace = true
+

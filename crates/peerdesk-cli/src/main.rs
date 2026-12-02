@@ -22,8 +22,14 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use peerdesk_net::{Node, NodeId, NodeOptions, PathKind, RelayChoice, Session, identity};
-use peerdesk_proto::{ControlMessage, FileEntry, FileOffer, Permissions, RejectReason};
+use peerdesk_proto::{
+    ControlMessage, FileEntry, FileOffer, Permissions, RejectReason, ScreenRequest,
+};
+use peerdesk_stream::host::ScreenHost;
 use peerdesk_transfer::Hash;
+use screen::ViewOpts;
+mod screen;
+
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     sync::Mutex,
@@ -90,6 +96,30 @@ enum Cmd {
         /// Disconnect once all transfers started here are done.
         #[arg(long)]
         exit_after_send: bool,
+        /// Watch the peer's screen.
+        #[arg(long)]
+        view: bool,
+        /// Monitor to watch: 1, 2, ... (0 = primary).
+        #[arg(long, default_value_t = 0)]
+        monitor: u32,
+        /// Maximum frames per second.
+        #[arg(long, default_value_t = 60)]
+        fps: u16,
+        /// Downscale to fit, e.g. 1920x1080 (default: native resolution).
+        #[arg(long, value_parser = parse_resolution)]
+        max_res: Option<(u32, u32)>,
+        /// Video bitrate in kbit/s (default: automatic).
+        #[arg(long, default_value_t = 0)]
+        bitrate: u32,
+        /// Save a PNG of the decoded stream after ~2 seconds.
+        #[arg(long)]
+        snapshot: Option<PathBuf>,
+        /// Save the raw H.264 stream (play with `ffplay file.h264`).
+        #[arg(long)]
+        record: Option<PathBuf>,
+        /// Disconnect after this many seconds.
+        #[arg(long)]
+        seconds: Option<u64>,
     },
 }
 
@@ -152,9 +182,34 @@ async fn main() -> Result<()> {
             pings,
             send,
             exit_after_send,
+            view,
+            monitor,
+            fps,
+            max_res,
+            bitrate,
+            snapshot,
+            record,
+            seconds,
         } => {
             let peer = peerdesk_net::parse_node_id(&id)?;
-            connect(&ctx, stdin, peer, pings, send, exit_after_send).await
+            let (max_width, max_height) = max_res.unwrap_or((0, 0));
+            let plan = Plan {
+                pings,
+                send,
+                exit_after_send,
+                view: view.then_some((
+                    ScreenRequest {
+                        monitor,
+                        max_fps: fps,
+                        max_width,
+                        max_height,
+                        bitrate_kbps: bitrate,
+                    },
+                    ViewOpts { snapshot, record },
+                )),
+                seconds,
+            };
+            connect(&ctx, stdin, peer, plan).await
         }
     };
     ctx.node.close().await;
@@ -226,7 +281,7 @@ async fn listen(ctx: &Arc<Ctx>, stdin: Stdin, auto_accept: bool) -> Result<()> {
         let session = incoming.accept(Permissions::FULL).await?;
         println!("connected to {}", peer.fmt_short());
         // One peer at a time for the test tool.
-        if let Err(e) = chat(ctx.clone(), session, stdin.clone(), 0, Vec::new(), false).await {
+        if let Err(e) = chat(ctx.clone(), session, stdin.clone(), Plan::default()).await {
             eprintln!("session ended: {e:#}");
         }
         println!("\nwaiting for connections...");
@@ -234,18 +289,21 @@ async fn listen(ctx: &Arc<Ctx>, stdin: Stdin, auto_accept: bool) -> Result<()> {
     Ok(())
 }
 
-async fn connect(
-    ctx: &Arc<Ctx>,
-    stdin: Stdin,
-    peer: NodeId,
+/// What to do automatically once connected.
+#[derive(Default)]
+struct Plan {
     pings: u32,
     send: Vec<PathBuf>,
     exit_after_send: bool,
-) -> Result<()> {
+    view: Option<(ScreenRequest, ViewOpts)>,
+    seconds: Option<u64>,
+}
+
+async fn connect(ctx: &Arc<Ctx>, stdin: Stdin, peer: NodeId, plan: Plan) -> Result<()> {
     println!("connecting to {}...", peer.fmt_short());
     let session = ctx.node.connect(peer).await?;
     println!("connected, permissions: {:?}", session.granted());
-    chat(ctx.clone(), session, stdin, pings, send, exit_after_send).await
+    chat(ctx.clone(), session, stdin, plan).await
 }
 
 /// Per-session transfer bookkeeping.
@@ -265,23 +323,26 @@ struct Chat {
     start: Instant,
     /// Set when every outgoing transfer finished (for `--exit-after-send`).
     all_sent: tokio::sync::Notify,
+    /// Our screen, while the peer is watching it.
+    screen: std::sync::Mutex<Option<ScreenHost>>,
 }
 
 /// Single reader for all control messages; the terminal is the writer.
-async fn chat(
-    ctx: Arc<Ctx>,
-    session: Session,
-    stdin: Stdin,
-    pings: u32,
-    send: Vec<PathBuf>,
-    exit_after_send: bool,
-) -> Result<()> {
+async fn chat(ctx: Arc<Ctx>, session: Session, stdin: Stdin, plan: Plan) -> Result<()> {
+    let Plan {
+        pings,
+        send,
+        exit_after_send,
+        view,
+        seconds,
+    } = plan;
     let chat = Arc::new(Chat {
         ctx,
         session: Arc::new(session),
         transfers: Mutex::new(Transfers::default()),
         start: Instant::now(),
         all_sent: tokio::sync::Notify::new(),
+        screen: std::sync::Mutex::new(None),
     });
 
     let reader = {
@@ -303,11 +364,23 @@ async fn chat(
     for path in send {
         chat.offer(vec![path]).await?;
     }
+    let viewer = match view {
+        Some((req, opts)) => {
+            chat.session.send(&ControlMessage::StartScreen(req)).await?;
+            let session = chat.session.clone();
+            Some(tokio::spawn(screen::run_viewer(session, opts)))
+        }
+        None => None,
+    };
     println!("chat: type a message, /send <path>, /accept <n>, /reject <n>, /ping, /path, /quit");
 
     let writer = {
         let chat = chat.clone();
         async move {
+            if let Some(secs) = seconds {
+                tokio::time::sleep(Duration::from_secs(secs)).await;
+                return anyhow::Ok(());
+            }
             if exit_after_send && sending {
                 chat.all_sent.notified().await;
                 return anyhow::Ok(());
@@ -330,12 +403,17 @@ async fn chat(
         }
     };
 
-    tokio::select! {
-        r = reader => r??,
-        r = writer => r?,
+    let res = tokio::select! {
+        r = reader => r.map_err(anyhow::Error::from).and_then(|r| r),
+        r = writer => r,
+    };
+    // Stop sharing our screen and let the viewer drain.
+    chat.screen.lock().unwrap().take();
+    if let Some(v) = viewer {
+        v.abort();
     }
     chat.session.close();
-    Ok(())
+    res
 }
 
 #[derive(Debug)]
@@ -407,6 +485,51 @@ impl Chat {
             ControlMessage::FileDone { id } => {
                 self.finish_outgoing(id, "delivered and verified").await;
             }
+            ControlMessage::StartScreen(req) => {
+                let res = if self.session.granted().view {
+                    ScreenHost::start(self.session.clone(), req)
+                } else {
+                    Err(anyhow::anyhow!("screen viewing not permitted"))
+                };
+                match res {
+                    Ok(host) => {
+                        println!("peer is now watching the screen");
+                        *self.screen.lock().unwrap() = Some(host);
+                    }
+                    Err(e) => {
+                        let reason = format!("{e:#}");
+                        println!("! cannot share screen: {reason}");
+                        self.session
+                            .send(&ControlMessage::ScreenStopped { reason })
+                            .await?;
+                    }
+                }
+            }
+            ControlMessage::StopScreen => {
+                if self.screen.lock().unwrap().take().is_some() {
+                    println!("peer stopped watching");
+                }
+            }
+            ControlMessage::FrameAck { seq } => {
+                if let Some(h) = self.screen.lock().unwrap().as_ref() {
+                    h.on_ack(seq);
+                }
+            }
+            ControlMessage::RequestKeyframe => {
+                if let Some(h) = self.screen.lock().unwrap().as_ref() {
+                    h.request_keyframe();
+                }
+            }
+            ControlMessage::ScreenStarted(info) => println!(
+                "screen: {}x{} (source {}x{}), up to {} fps, {} kbit/s",
+                info.width,
+                info.height,
+                info.source_width,
+                info.source_height,
+                info.max_fps,
+                info.bitrate_kbps
+            ),
+            ControlMessage::ScreenStopped { reason } => println!("screen stopped: {reason}"),
             other => println!("< {other:?}"),
         }
         Ok(())
@@ -630,4 +753,13 @@ fn human(bytes: u64) -> String {
     } else {
         format!("{v:.1} {}", UNITS[unit])
     }
+}
+
+fn parse_resolution(s: &str) -> Result<(u32, u32), String> {
+    let (w, h) = s
+        .split_once(['x', 'X'])
+        .ok_or_else(|| "expected WIDTHxHEIGHT, e.g. 1920x1080".to_string())?;
+    let w = w.trim().parse().map_err(|_| format!("bad width {w:?}"))?;
+    let h = h.trim().parse().map_err(|_| format!("bad height {h:?}"))?;
+    Ok((w, h))
 }

@@ -1,0 +1,19 @@
+[package]
+name = "peerdesk-stream"
+description = "PeerDesk screen streaming pipeline (host and viewer)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+peerdesk-proto.workspace = true
+peerdesk-net.workspace = true
+peerdesk-capture.workspace = true
+peerdesk-codec.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

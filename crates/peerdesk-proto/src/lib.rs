@@ -77,6 +77,23 @@ pub enum ControlMessage {
     FileDone {
         id: u64,
     },
+
+    /// Viewer asks the host to start sharing its screen.
+    StartScreen(ScreenRequest),
+    /// Viewer no longer wants the screen.
+    StopScreen,
+    /// Host started (or reconfigured) the stream.
+    ScreenStarted(ScreenInfo),
+    /// Host stopped the stream (error, permission, monitor gone...).
+    ScreenStopped {
+        reason: String,
+    },
+    /// Viewer needs a keyframe (joined late or decoder error).
+    RequestKeyframe,
+    /// Viewer received frame `seq`. Drives the host's in-flight limit.
+    FrameAck {
+        seq: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,5 +173,124 @@ mod tests {
             let bytes = msg.encode().unwrap();
             assert_eq!(ControlMessage::decode(&bytes).unwrap(), msg);
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenRequest {
+    /// 1-based monitor index; 0 = primary.
+    pub monitor: u32,
+    pub max_fps: u16,
+    /// Downscale so the stream fits in this box; 0 = native resolution.
+    pub max_width: u32,
+    pub max_height: u32,
+    /// 0 = choose automatically from resolution and fps.
+    pub bitrate_kbps: u32,
+}
+
+impl Default for ScreenRequest {
+    fn default() -> Self {
+        Self {
+            monitor: 0,
+            max_fps: 60,
+            max_width: 0,
+            max_height: 0,
+            bitrate_kbps: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenInfo {
+    /// Encoded stream size.
+    pub width: u32,
+    pub height: u32,
+    /// Captured monitor size (input coordinates map to this).
+    pub source_width: u32,
+    pub source_height: u32,
+    pub max_fps: u16,
+    pub bitrate_kbps: u32,
+}
+
+/// First byte of every unidirectional stream: what it carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum UniStreamKind {
+    Video = 1,
+}
+
+impl UniStreamKind {
+    pub fn from_u8(b: u8) -> Option<Self> {
+        match b {
+            1 => Some(Self::Video),
+            _ => None,
+        }
+    }
+}
+
+/// Header in front of every encoded video frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoFrameHeader {
+    pub seq: u64,
+    pub keyframe: bool,
+    pub width: u32,
+    pub height: u32,
+    /// Host wall clock at capture, microseconds since UNIX epoch.
+    pub captured_unix_us: u64,
+    /// Capture -> encoded, on the host.
+    pub host_latency_us: u32,
+    pub encode_us: u32,
+}
+
+/// Largest accepted video frame (a 4K keyframe at high quality fits easily).
+pub const MAX_VIDEO_FRAME: usize = 16 * 1024 * 1024;
+
+impl VideoFrameHeader {
+    /// `[kind u8][header_len u16 LE][header][payload]`
+    pub fn encode_with(&self, payload: &[u8]) -> Result<Vec<u8>, ProtoError> {
+        let header = postcard::to_stdvec(self)?;
+        let mut out = Vec::with_capacity(3 + header.len() + payload.len());
+        out.push(UniStreamKind::Video as u8);
+        out.extend_from_slice(&(header.len() as u16).to_le_bytes());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(payload);
+        Ok(out)
+    }
+
+    /// Parse a buffer produced by [`Self::encode_with`], kind byte already removed.
+    pub fn decode_from(buf: &[u8]) -> Result<(Self, &[u8]), ProtoError> {
+        let Some((len, rest)) = buf.split_first_chunk::<2>() else {
+            return Err(ProtoError::Codec(postcard::Error::DeserializeUnexpectedEnd));
+        };
+        let len = u16::from_le_bytes(*len) as usize;
+        if rest.len() < len {
+            return Err(ProtoError::Codec(postcard::Error::DeserializeUnexpectedEnd));
+        }
+        let (header, payload) = rest.split_at(len);
+        Ok((postcard::from_bytes(header)?, payload))
+    }
+}
+
+#[cfg(test)]
+mod video_tests {
+    use super::*;
+
+    #[test]
+    fn frame_roundtrip() {
+        let h = VideoFrameHeader {
+            seq: 42,
+            keyframe: true,
+            width: 1920,
+            height: 1080,
+            captured_unix_us: 1_800_000_000_000_000,
+            host_latency_us: 4_200,
+            encode_us: 3_100,
+        };
+        let buf = h.encode_with(b"\0\0\0\x01h264").unwrap();
+        assert_eq!(buf[0], UniStreamKind::Video as u8);
+        let (h2, payload) = VideoFrameHeader::decode_from(&buf[1..]).unwrap();
+        assert_eq!(h2, h);
+        assert_eq!(payload, b"\0\0\0\x01h264");
+        assert!(VideoFrameHeader::decode_from(&[5]).is_err());
     }
 }

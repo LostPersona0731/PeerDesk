@@ -1,13 +1,17 @@
 [package]
 name = "peerdesk-capture"
-description = "PeerDesk screen, cursor and audio capture"
+description = "PeerDesk screen capture"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+tracing.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-capture = "2.0.1"
 
 [lints]
 workspace = true

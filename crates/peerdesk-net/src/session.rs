@@ -106,6 +106,26 @@ impl Session {
         }
     }
 
+    /// Send one video frame (already framed by `VideoFrameHeader::encode_with`)
+    /// on its own unidirectional stream. Streams are read in the order they were
+    /// opened, which keeps H.264 reference frames in order.
+    pub async fn send_uni(&self, bytes: &[u8]) -> Result<()> {
+        let mut s = self.conn.open_uni().await.context("open video stream")?;
+        s.write_all(bytes).await?;
+        s.finish()?;
+        Ok(())
+    }
+
+    /// Next incoming unidirectional stream, read fully (bounded by `max`).
+    /// `None` when the connection is closed.
+    pub async fn recv_uni(&self, max: usize) -> Result<Option<Vec<u8>>> {
+        let mut s = match self.conn.accept_uni().await {
+            Ok(s) => s,
+            Err(_) => return Ok(None),
+        };
+        Ok(Some(s.read_to_end(max).await?))
+    }
+
     pub fn close(&self) {
         self.conn.close(0u32.into(), b"bye");
     }

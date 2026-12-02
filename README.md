@@ -8,7 +8,7 @@ Açık kaynaklı, sunucusuz (P2P) uzak masaüstü ve büyük dosya aktarım uygu
 - **Büyük dosya aktarımı**: BLAKE3 doğrulamalı, kaldığı yerden devam eden aktarım.
 - **Hafif**: Rust + Tauri.
 
-> Durum: **Aşama 2** — ID ile P2P bağlantı ve büyük dosya aktarımı (CLI). Ayrıntılı yol haritası için [PLAN.md](PLAN.md).
+> Durum: **Aşama 3** — P2P bağlantı, büyük dosya aktarımı ve ekran yayını (CLI). Ayrıntılı yol haritası için [PLAN.md](PLAN.md).
 
 ## Proje yapısı
 
@@ -20,6 +20,7 @@ Açık kaynaklı, sunucusuz (P2P) uzak masaüstü ve büyük dosya aktarım uygu
 | `crates/peerdesk-codec` | Video encoder'lar |
 | `crates/peerdesk-input` | Fare / klavye enjeksiyonu |
 | `crates/peerdesk-transfer` | Dosya aktarımı |
+| `crates/peerdesk-stream` | Ekran yayını (paylaşan ve izleyen taraf) |
 | `crates/peerdesk-cli` | GUI'siz test aracı (`peerdesk`) |
 | `app/` | Tauri masaüstü uygulaması |
 
@@ -50,6 +51,18 @@ cargo run -p peerdesk-cli -- connect <ID>
 ```
 
 Bağlanınca ping süresi ve bağlantı türü (`direct P2P` veya `relay`) yazılır. Sonra yazdığın satırlar karşıya gider. Komutlar: `/ping`, `/path`, `/quit`.
+
+### Ekran yayını
+
+Karşı tarafın ekranını izlemek için (o tarafta `listen` açık olmalı):
+
+```powershell
+cargo run --release -p peerdesk-cli -- connect <ID> --view
+```
+
+Saniyede bir FPS, bit hızı ve gecikme bilgisi yazılır. Seçenekler: `--fps 30`, `--max-res 1920x1080`, `--bitrate 20000` (kbit/s), `--monitor 2`, `--snapshot ekran.png`, `--record kayit.h264`, `--seconds 30`.
+
+Görüntü penceresi arayüz aşamasında gelecek. Şimdilik doğrulama için `--snapshot` ile PNG alınabilir.
 
 ### Dosya aktarımı
 

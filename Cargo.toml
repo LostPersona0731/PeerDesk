@@ -16,6 +16,7 @@ peerdesk-capture = { path = "crates/peerdesk-capture" }
 peerdesk-codec = { path = "crates/peerdesk-codec" }
 peerdesk-input = { path = "crates/peerdesk-input" }
 peerdesk-transfer = { path = "crates/peerdesk-transfer" }
+peerdesk-stream = { path = "crates/peerdesk-stream" }
 
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", features = ["use-std"] }
