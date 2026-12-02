@@ -9,7 +9,7 @@ use tauri::{Manager, State, ipc::Channel, ipc::InvokeResponseBody};
 
 use crate::{
     core::{Core, NodeInfo, SessionInfo},
-    settings::Settings,
+    settings::{Device, Settings},
 };
 
 type R<T> = Result<T, String>;
@@ -46,7 +46,10 @@ async fn save_settings(core: State<'_, Arc<Core>>, settings: Settings) -> R<()> 
             || cur.private_mode != settings.private_mode
             || cur.require_password != settings.require_password
             || cur.upload_limit_mbps != settings.upload_limit_mbps;
+        let devices = std::mem::take(&mut cur.devices);
         *cur = settings;
+        // The device list has its own commands; never overwrite it from here.
+        cur.devices = devices;
         cur.save().map_err(err)?;
         restart
     };
@@ -54,6 +57,29 @@ async fn save_settings(core: State<'_, Arc<Core>>, settings: Settings) -> R<()> 
         core.start_node().await.map_err(err)?;
     }
     Ok(())
+}
+
+/// Rename, pin or unpin a device (adds it if unknown).
+#[tauri::command]
+fn update_device(
+    core: State<'_, Arc<Core>>,
+    id: String,
+    name: Option<String>,
+    pinned: Option<bool>,
+) -> R<Vec<Device>> {
+    let mut s = core.settings.lock().unwrap();
+    peerdesk_net::parse_node_id(id.trim()).map_err(err)?;
+    s.update_device(id.trim(), name, pinned);
+    s.save().map_err(err)?;
+    Ok(s.devices.clone())
+}
+
+#[tauri::command]
+fn remove_device(core: State<'_, Arc<Core>>, id: String) -> R<Vec<Device>> {
+    let mut s = core.settings.lock().unwrap();
+    s.remove_device(&id);
+    s.save().map_err(err)?;
+    Ok(s.devices.clone())
 }
 
 #[tauri::command]
@@ -184,6 +210,8 @@ pub fn run() {
             app_info,
             get_settings,
             save_settings,
+            update_device,
+            remove_device,
             node_info,
             start_node,
             set_password,

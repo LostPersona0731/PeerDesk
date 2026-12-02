@@ -271,6 +271,15 @@ impl Core {
             clipboard: Mutex::new(ClipboardState::default()),
         });
         *self.active.lock().unwrap() = Some(active.clone());
+        let devices = {
+            let mut s = self.settings.lock().unwrap();
+            s.touch_device(&info.peer);
+            if let Err(e) = s.save() {
+                tracing::warn!("saving device history: {e:#}");
+            }
+            s.devices.clone()
+        };
+        self.emit("devices", devices);
         self.emit("session-started", info.clone());
 
         let me = self.clone();

@@ -13,10 +13,12 @@
     "windows": [
       {
         "title": "PeerDesk",
-        "width": 960,
-        "height": 640,
-        "minWidth": 480,
-        "minHeight": 400
+        "width": 1200,
+        "height": 800,
+        "minWidth": 860,
+        "minHeight": 560,
+        "theme": "Dark",
+        "backgroundColor": "#0b0c12"
       }
     ],
     "security": {
