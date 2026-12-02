@@ -61,6 +61,39 @@ pub enum ControlMessage {
     },
     /// Plain text message (Aşama 1 test channel).
     Text(String),
+
+    /// Sender offers files. The receiver fetches `root` (an iroh-blobs collection)
+    /// from the sender after accepting.
+    FileOffer(FileOffer),
+    /// Receiver accepted the offer and starts downloading.
+    FileAccept {
+        id: u64,
+    },
+    /// Receiver declined, or either side cancelled.
+    FileCancel {
+        id: u64,
+    },
+    /// Receiver finished and verified everything.
+    FileDone {
+        id: u64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileOffer {
+    pub id: u64,
+    /// BLAKE3 hash of the collection (hash sequence) describing all files.
+    pub root: [u8; 32],
+    pub files: Vec<FileEntry>,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    /// Relative path with `/` separators, e.g. `photos/2026/a.jpg`.
+    /// Untrusted: receivers must sanitize before writing to disk.
+    pub name: String,
+    pub size: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +141,16 @@ mod tests {
             },
             ControlMessage::Ping { nonce: 42 },
             ControlMessage::Text("merhaba ğüşıöç".into()),
+            ControlMessage::FileOffer(FileOffer {
+                id: 7,
+                root: [9; 32],
+                files: vec![FileEntry {
+                    name: "klasör/a.bin".into(),
+                    size: 10_000_000_000,
+                }],
+                total_bytes: 10_000_000_000,
+            }),
+            ControlMessage::FileAccept { id: 7 },
         ];
         for msg in messages {
             let bytes = msg.encode().unwrap();

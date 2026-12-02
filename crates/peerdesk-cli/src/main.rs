@@ -5,18 +5,29 @@
 //! peerdesk listen [--yes]     wait for a peer; asks before accepting
 //! peerdesk connect <ID>       connect, measure ping, then chat
 //! ```
+//!
+//! Inside a session: type to chat, `/send <path>` to offer a file or folder,
+//! `/accept <n>` / `/reject <n>` for incoming offers, `/ping`, `/path`, `/quit`.
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use peerdesk_net::{Node, PathKind, RelayChoice, Session, identity, parse_node_id};
-use peerdesk_proto::{ControlMessage, Permissions, RejectReason};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use peerdesk_net::{Node, NodeId, NodeOptions, PathKind, RelayChoice, Session, identity};
+use peerdesk_proto::{ControlMessage, FileEntry, FileOffer, Permissions, RejectReason};
+use peerdesk_transfer::Hash;
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    sync::Mutex,
+};
 
 #[derive(Parser)]
 #[command(name = "peerdesk", version, about = "PeerDesk test tool")]
@@ -24,6 +35,22 @@ struct Cli {
     /// Identity file (default: %APPDATA%\PeerDesk\identity.key).
     #[arg(long, global = true)]
     key: Option<PathBuf>,
+
+    /// Data folder for transfer state (default: %LOCALAPPDATA%\PeerDesk).
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
+
+    /// Where received files go (default: Downloads\PeerDesk).
+    #[arg(long, global = true)]
+    downloads: Option<PathBuf>,
+
+    /// Upload limit for file transfers in Mbit/s (default: unlimited).
+    #[arg(long, global = true, value_name = "MBPS")]
+    limit_mbps: Option<f64>,
+
+    /// Accept incoming file offers without asking (testing only).
+    #[arg(long, global = true)]
+    accept_files: bool,
 
     /// Use your own iroh-relay server(s) instead of the free public ones.
     #[arg(long = "relay", global = true, value_name = "URL")]
@@ -57,7 +84,22 @@ enum Cmd {
         /// Number of pings to send before entering chat.
         #[arg(long, default_value_t = 5)]
         pings: u32,
+        /// Send these files/folders right after connecting.
+        #[arg(long = "send", value_name = "PATH")]
+        send: Vec<PathBuf>,
+        /// Disconnect once all transfers started here are done.
+        #[arg(long)]
+        exit_after_send: bool,
     },
+}
+
+type Stdin = Arc<Mutex<tokio::io::Lines<BufReader<tokio::io::Stdin>>>>;
+
+/// Settings shared by every session.
+struct Ctx {
+    node: Node,
+    downloads: PathBuf,
+    accept_files: bool,
 }
 
 #[tokio::main]
@@ -65,7 +107,7 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "warn,noq=off".into()),
+                .unwrap_or_else(|_| "warn,noq=off,iroh_blobs=error".into()),
         )
         .with_writer(std::io::stderr)
         .init();
@@ -73,26 +115,50 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let key_path = cli.key.clone().unwrap_or_else(identity::default_key_path);
 
-    match cli.cmd {
-        Cmd::Id { regenerate } => {
-            let key = if regenerate {
-                identity::regenerate(&key_path)?
-            } else {
-                identity::load_or_create(&key_path)?
-            };
-            println!("{}", key.public());
-            Ok(())
-        }
-        Cmd::Listen { yes } => {
-            let node = bind(&key_path, relay_choice(&cli.relays, cli.no_relay)?).await?;
-            listen(node, yes).await
-        }
-        Cmd::Connect { id, pings } => {
-            let peer = parse_node_id(&id)?;
-            let node = bind(&key_path, relay_choice(&cli.relays, cli.no_relay)?).await?;
-            connect(node, peer, pings).await
-        }
+    if let Cmd::Id { regenerate } = cli.cmd {
+        let key = if regenerate {
+            identity::regenerate(&key_path)?
+        } else {
+            identity::load_or_create(&key_path)?
+        };
+        println!("{}", key.public());
+        return Ok(());
     }
+
+    let opts = NodeOptions {
+        relay: relay_choice(&cli.relays, cli.no_relay)?,
+        upload_limit: cli.limit_mbps.map(|mbps| (mbps * 1_000_000.0 / 8.0) as u64),
+    };
+    let data_dir = cli
+        .data_dir
+        .clone()
+        .unwrap_or_else(identity::default_data_dir);
+    let node = bind(&key_path, &data_dir, opts).await?;
+    let ctx = Arc::new(Ctx {
+        node,
+        downloads: cli
+            .downloads
+            .clone()
+            .unwrap_or_else(identity::default_downloads_dir),
+        accept_files: cli.accept_files,
+    });
+    let stdin: Stdin = Arc::new(Mutex::new(BufReader::new(tokio::io::stdin()).lines()));
+
+    let res = match cli.cmd {
+        Cmd::Id { .. } => unreachable!(),
+        Cmd::Listen { yes } => listen(&ctx, stdin, yes).await,
+        Cmd::Connect {
+            id,
+            pings,
+            send,
+            exit_after_send,
+        } => {
+            let peer = peerdesk_net::parse_node_id(&id)?;
+            connect(&ctx, stdin, peer, pings, send, exit_after_send).await
+        }
+    };
+    ctx.node.close().await;
+    res
 }
 
 fn relay_choice(relays: &[String], disabled: bool) -> Result<RelayChoice> {
@@ -109,10 +175,14 @@ fn relay_choice(relays: &[String], disabled: bool) -> Result<RelayChoice> {
     Ok(RelayChoice::Custom(urls))
 }
 
-async fn bind(key_path: &std::path::Path, relay: RelayChoice) -> Result<Node> {
+async fn bind(
+    key_path: &std::path::Path,
+    data_dir: &std::path::Path,
+    opts: NodeOptions,
+) -> Result<Node> {
     let key = identity::load_or_create(key_path)?;
-    let disabled = matches!(relay, RelayChoice::Disabled);
-    let node = Node::bind(key, relay).await?;
+    let disabled = matches!(opts.relay, RelayChoice::Disabled);
+    let node = Node::bind(key, data_dir, opts).await?;
     println!("ID: {}", node.id());
     if !disabled {
         if node.wait_online(Duration::from_secs(10)).await {
@@ -126,13 +196,9 @@ async fn bind(key_path: &std::path::Path, relay: RelayChoice) -> Result<Node> {
     Ok(node)
 }
 
-async fn listen(node: Node, auto_accept: bool) -> Result<()> {
+async fn listen(ctx: &Arc<Ctx>, stdin: Stdin, auto_accept: bool) -> Result<()> {
     println!("waiting for connections... (Ctrl+C to quit)");
-    let stdin = Arc::new(tokio::sync::Mutex::new(
-        BufReader::new(tokio::io::stdin()).lines(),
-    ));
-
-    while let Some(incoming) = node.accept().await {
+    while let Some(incoming) = ctx.node.accept().await {
         let mut incoming = match incoming {
             Ok(i) => i,
             Err(e) => {
@@ -160,7 +226,7 @@ async fn listen(node: Node, auto_accept: bool) -> Result<()> {
         let session = incoming.accept(Permissions::FULL).await?;
         println!("connected to {}", peer.fmt_short());
         // One peer at a time for the test tool.
-        if let Err(e) = chat(session, stdin.clone(), 0).await {
+        if let Err(e) = chat(ctx.clone(), session, stdin.clone(), 0, Vec::new(), false).await {
             eprintln!("session ended: {e:#}");
         }
         println!("\nwaiting for connections...");
@@ -168,55 +234,61 @@ async fn listen(node: Node, auto_accept: bool) -> Result<()> {
     Ok(())
 }
 
-async fn connect(node: Node, peer: peerdesk_net::NodeId, pings: u32) -> Result<()> {
+async fn connect(
+    ctx: &Arc<Ctx>,
+    stdin: Stdin,
+    peer: NodeId,
+    pings: u32,
+    send: Vec<PathBuf>,
+    exit_after_send: bool,
+) -> Result<()> {
     println!("connecting to {}...", peer.fmt_short());
-    let session = node.connect(peer).await?;
+    let session = ctx.node.connect(peer).await?;
     println!("connected, permissions: {:?}", session.granted());
+    chat(ctx.clone(), session, stdin, pings, send, exit_after_send).await
+}
 
-    let stdin = Arc::new(tokio::sync::Mutex::new(
-        BufReader::new(tokio::io::stdin()).lines(),
-    ));
-    let res = chat(session, stdin, pings).await;
-    node.close().await;
-    res
+/// Per-session transfer bookkeeping.
+#[derive(Default)]
+struct Transfers {
+    next_id: u64,
+    /// Offers we sent, by id.
+    outgoing: HashMap<u64, Hash>,
+    /// Offers we received and have not answered yet.
+    incoming: HashMap<u64, FileOffer>,
+}
+
+struct Chat {
+    ctx: Arc<Ctx>,
+    session: Arc<Session>,
+    transfers: Mutex<Transfers>,
+    start: Instant,
+    /// Set when every outgoing transfer finished (for `--exit-after-send`).
+    all_sent: tokio::sync::Notify,
 }
 
 /// Single reader for all control messages; the terminal is the writer.
-/// Sends `pings` pings first, then `/ping`, `/path` and `/quit` work any time.
 async fn chat(
+    ctx: Arc<Ctx>,
     session: Session,
-    stdin: Arc<tokio::sync::Mutex<tokio::io::Lines<BufReader<tokio::io::Stdin>>>>,
+    stdin: Stdin,
     pings: u32,
+    send: Vec<PathBuf>,
+    exit_after_send: bool,
 ) -> Result<()> {
-    let session = Arc::new(session);
-    // Ping nonce = microseconds since `start`, so the Pong carries its own send time.
-    let start = Instant::now();
-    let send_ping = {
-        let session = session.clone();
-        move || {
-            let session = session.clone();
-            async move {
-                let nonce = start.elapsed().as_micros() as u64;
-                session.send(&ControlMessage::Ping { nonce }).await
-            }
-        }
-    };
+    let chat = Arc::new(Chat {
+        ctx,
+        session: Arc::new(session),
+        transfers: Mutex::new(Transfers::default()),
+        start: Instant::now(),
+        all_sent: tokio::sync::Notify::new(),
+    });
 
     let reader = {
-        let session = session.clone();
+        let chat = chat.clone();
         tokio::spawn(async move {
-            while let Some(msg) = session.recv().await? {
-                match msg {
-                    ControlMessage::Text(t) => println!("< {t}"),
-                    ControlMessage::Ping { nonce } => {
-                        session.send(&ControlMessage::Pong { nonce }).await?
-                    }
-                    ControlMessage::Pong { nonce } => {
-                        let rtt = start.elapsed() - Duration::from_micros(nonce);
-                        println!("ping: {:.1} ms via {}", ms(rtt), describe(&session));
-                    }
-                    other => println!("< {other:?}"),
-                }
+            while let Some(msg) = chat.session.recv().await? {
+                chat.clone().handle(msg).await?;
             }
             println!("peer disconnected");
             anyhow::Ok(())
@@ -224,27 +296,34 @@ async fn chat(
     };
 
     for _ in 0..pings {
-        send_ping().await?;
+        chat.send_ping().await?;
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    println!("chat: type a message, /ping, /path, /quit");
+    let sending = !send.is_empty();
+    for path in send {
+        chat.offer(vec![path]).await?;
+    }
+    println!("chat: type a message, /send <path>, /accept <n>, /reject <n>, /ping, /path, /quit");
 
     let writer = {
-        let session = session.clone();
+        let chat = chat.clone();
         async move {
+            if exit_after_send && sending {
+                chat.all_sent.notified().await;
+                return anyhow::Ok(());
+            }
             loop {
                 let Some(line) = stdin.lock().await.next_line().await? else {
                     // No terminal attached (e.g. piped input ended): keep the
                     // session open until the peer leaves.
-                    session.closed().await;
+                    chat.session.closed().await;
                     break;
                 };
-                match line.trim() {
-                    "" => {}
-                    "/quit" => break,
-                    "/ping" => send_ping().await?,
-                    "/path" => println!("{}", describe(&session)),
-                    text => session.send(&ControlMessage::Text(text.into())).await?,
+                if let Err(e) = chat.command(line.trim()).await {
+                    if e.is::<Quit>() {
+                        break;
+                    }
+                    println!("! {e:#}");
                 }
             }
             anyhow::Ok(())
@@ -255,8 +334,254 @@ async fn chat(
         r = reader => r??,
         r = writer => r?,
     }
-    session.close();
+    chat.session.close();
     Ok(())
+}
+
+#[derive(Debug)]
+struct Quit;
+impl std::fmt::Display for Quit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("quit")
+    }
+}
+impl std::error::Error for Quit {}
+
+impl Chat {
+    async fn command(self: &Arc<Self>, line: &str) -> Result<()> {
+        let (cmd, arg) = line.split_once(' ').unwrap_or((line, ""));
+        let arg = arg.trim().trim_matches('"');
+        match cmd {
+            "" => {}
+            "/quit" => return Err(Quit.into()),
+            "/ping" => self.send_ping().await?,
+            "/path" => println!("{}", describe(&self.session)),
+            "/send" if !arg.is_empty() => self.offer(vec![PathBuf::from(arg)]).await?,
+            "/accept" => self.clone().accept(parse_id(arg)?).await?,
+            "/reject" => {
+                let id = parse_id(arg)?;
+                if self.transfers.lock().await.incoming.remove(&id).is_none() {
+                    bail!("no pending offer #{id}");
+                }
+                self.session
+                    .send(&ControlMessage::FileCancel { id })
+                    .await?;
+                println!("rejected offer #{id}");
+            }
+            _ if cmd.starts_with('/') => bail!("unknown command {cmd}"),
+            _ => {
+                self.session
+                    .send(&ControlMessage::Text(line.into()))
+                    .await?
+            }
+        }
+        Ok(())
+    }
+
+    async fn send_ping(&self) -> Result<()> {
+        // Nonce = microseconds since `start`, so the Pong carries its own send time.
+        let nonce = self.start.elapsed().as_micros() as u64;
+        self.session.send(&ControlMessage::Ping { nonce }).await
+    }
+
+    async fn handle(self: Arc<Self>, msg: ControlMessage) -> Result<()> {
+        match msg {
+            ControlMessage::Text(t) => println!("< {t}"),
+            ControlMessage::Ping { nonce } => {
+                self.session.send(&ControlMessage::Pong { nonce }).await?
+            }
+            ControlMessage::Pong { nonce } => {
+                let rtt = self.start.elapsed() - Duration::from_micros(nonce);
+                println!("ping: {:.1} ms via {}", ms(rtt), describe(&self.session));
+            }
+            ControlMessage::FileOffer(offer) => self.on_offer(offer).await?,
+            ControlMessage::FileAccept { id } => {
+                if self.transfers.lock().await.outgoing.contains_key(&id) {
+                    println!("#{id}: peer accepted, sending...");
+                }
+            }
+            ControlMessage::FileCancel { id } => {
+                self.finish_outgoing(id, "peer declined or cancelled").await;
+                self.transfers.lock().await.incoming.remove(&id);
+            }
+            ControlMessage::FileDone { id } => {
+                self.finish_outgoing(id, "delivered and verified").await;
+            }
+            other => println!("< {other:?}"),
+        }
+        Ok(())
+    }
+
+    async fn offer(&self, paths: Vec<PathBuf>) -> Result<()> {
+        if !self.session.granted().file_transfer {
+            bail!("file transfer not permitted in this session");
+        }
+        println!("hashing {}...", display_paths(&paths));
+        let started = Instant::now();
+        let prepared = self
+            .ctx
+            .node
+            .transfer()
+            .prepare(self.session.peer(), &paths)
+            .await?;
+        let id = {
+            let mut t = self.transfers.lock().await;
+            t.next_id += 1;
+            let id = t.next_id;
+            t.outgoing.insert(id, prepared.root);
+            id
+        };
+        let offer = FileOffer {
+            id,
+            root: *prepared.root.as_bytes(),
+            files: prepared
+                .entries
+                .iter()
+                .map(|e| FileEntry {
+                    name: e.name.clone(),
+                    size: e.size,
+                })
+                .collect(),
+            total_bytes: prepared.total_bytes,
+        };
+        self.session.send(&ControlMessage::FileOffer(offer)).await?;
+        println!(
+            "#{id}: offered {} file(s), {} (hashed in {:.1}s)",
+            prepared.entries.len(),
+            human(prepared.total_bytes),
+            started.elapsed().as_secs_f64()
+        );
+        Ok(())
+    }
+
+    async fn finish_outgoing(&self, id: u64, why: &str) {
+        let mut t = self.transfers.lock().await;
+        if let Some(root) = t.outgoing.remove(&id) {
+            self.ctx.node.transfer().revoke(root);
+            println!("#{id}: {why}");
+            if t.outgoing.is_empty() {
+                self.all_sent.notify_one();
+            }
+        }
+    }
+
+    async fn on_offer(self: Arc<Self>, offer: FileOffer) -> Result<()> {
+        let id = offer.id;
+        if !self.session.granted().file_transfer {
+            self.session
+                .send(&ControlMessage::FileCancel { id })
+                .await?;
+            return Ok(());
+        }
+        println!(
+            "\nincoming offer #{id}: {} file(s), {}",
+            offer.files.len(),
+            human(offer.total_bytes)
+        );
+        for f in offer.files.iter().take(10) {
+            println!("    {}  ({})", f.name, human(f.size));
+        }
+        if offer.files.len() > 10 {
+            println!("    ... and {} more", offer.files.len() - 10);
+        }
+        self.transfers.lock().await.incoming.insert(id, offer);
+        if self.ctx.accept_files {
+            self.accept(id).await?;
+        } else {
+            println!("type /accept {id} or /reject {id}");
+        }
+        Ok(())
+    }
+
+    async fn accept(self: Arc<Self>, id: u64) -> Result<()> {
+        let Some(offer) = self.transfers.lock().await.incoming.remove(&id) else {
+            bail!("no pending offer #{id}");
+        };
+        self.session
+            .send(&ControlMessage::FileAccept { id })
+            .await?;
+        tokio::spawn(async move {
+            match self.receive(&offer).await {
+                Ok(()) => {
+                    let _ = self.session.send(&ControlMessage::FileDone { id }).await;
+                }
+                Err(e) => {
+                    println!("#{id}: failed: {e:#}  (run the same transfer again to resume)");
+                    let _ = self.session.send(&ControlMessage::FileCancel { id }).await;
+                }
+            }
+        });
+        Ok(())
+    }
+
+    async fn receive(&self, offer: &FileOffer) -> Result<()> {
+        let id = offer.id;
+        let transfer = self.ctx.node.transfer();
+        let root = Hash::from_bytes(offer.root);
+        let total = offer.total_bytes;
+
+        let resumed = transfer.local_bytes(root).await.unwrap_or(0).min(total);
+        if resumed > 0 {
+            println!("#{id}: resuming, {} already here", human(resumed));
+        }
+
+        let done = Arc::new(AtomicU64::new(0));
+        let finished = Arc::new(AtomicBool::new(false));
+        let ticker = tokio::spawn({
+            let done = done.clone();
+            let finished = finished.clone();
+            async move {
+                let start = Instant::now();
+                while !finished.load(Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let now = done.load(Ordering::Relaxed);
+                    let have = (resumed + now).min(total);
+                    let rate = now as f64 / start.elapsed().as_secs_f64().max(0.001);
+                    let eta = if rate > 0.0 {
+                        format!("{:.0}s", (total - have) as f64 / rate)
+                    } else {
+                        "-".into()
+                    };
+                    println!(
+                        "#{id}: {:5.1}%  {} / {}  {}/s  eta {eta}",
+                        pct(have, total),
+                        human(have),
+                        human(total),
+                        human(rate as u64),
+                    );
+                }
+            }
+        });
+
+        let started = Instant::now();
+        // Stop as soon as the session drops instead of waiting for a QUIC idle timeout.
+        let res = tokio::select! {
+            r = transfer.download(self.session.peer(), root, |n| done.store(n, Ordering::Relaxed)) => r,
+            _ = self.session.closed() => Err(anyhow::anyhow!("peer disconnected")),
+        };
+        finished.store(true, Ordering::Relaxed);
+        ticker.abort();
+        res?;
+
+        let secs = started.elapsed().as_secs_f64();
+        let fetched = total.saturating_sub(resumed);
+        println!(
+            "#{id}: downloaded {} in {secs:.1}s ({}/s), verified",
+            human(fetched),
+            human((fetched as f64 / secs.max(0.001)) as u64)
+        );
+        let written = transfer.export(root, &self.ctx.downloads).await?;
+        for path in &written {
+            println!("#{id}: saved {}", path.display());
+        }
+        Ok(())
+    }
+}
+
+fn parse_id(s: &str) -> Result<u64> {
+    s.trim_start_matches('#')
+        .parse()
+        .with_context(|| format!("expected an offer number, got {s:?}"))
 }
 
 fn describe(session: &Session) -> String {
@@ -272,6 +597,37 @@ fn describe(session: &Session) -> String {
     }
 }
 
+fn display_paths(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
+}
+
+fn pct(a: u64, b: u64) -> f64 {
+    if b == 0 {
+        100.0
+    } else {
+        a as f64 * 100.0 / b as f64
+    }
+}
+
+fn human(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = bytes as f64;
+    let mut unit = 0;
+    while v >= 1024.0 && unit < UNITS.len() - 1 {
+        v /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{v:.1} {}", UNITS[unit])
+    }
 }

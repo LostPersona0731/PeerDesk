@@ -12,6 +12,7 @@ iroh.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
+peerdesk-transfer.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

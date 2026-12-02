@@ -24,6 +24,29 @@ pub fn default_key_path() -> PathBuf {
     base.join("identity.key")
 }
 
+/// Default data directory: `%LOCALAPPDATA%PeerDesk` (or `~/.local/share/peerdesk`).
+pub fn default_data_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(|p| PathBuf::from(p).join("PeerDesk"))
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| {
+                PathBuf::from(h)
+                    .join(".local")
+                    .join("share")
+                    .join("peerdesk")
+            })
+        })
+        .unwrap_or_else(|| PathBuf::from("peerdesk-data"))
+}
+
+/// Default folder for received files: `~/Downloads/PeerDesk`.
+pub fn default_downloads_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|h| PathBuf::from(h).join("Downloads").join("PeerDesk"))
+        .unwrap_or_else(|| PathBuf::from("PeerDesk-Downloads"))
+}
+
 /// Load the key at `path`, creating a new one if it does not exist.
 pub fn load_or_create(path: &Path) -> Result<SecretKey> {
     match fs::read(path) {

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
+use iroh::endpoint::{Connection, RecvStream, SendStream};
 use peerdesk_proto::{ControlMessage, PROTOCOL_VERSION, Permissions, RejectReason};
 use tokio::sync::Mutex;
 
@@ -126,8 +126,7 @@ pub struct IncomingSession {
 }
 
 impl IncomingSession {
-    pub(crate) async fn from_accepting(accepting: Accepting) -> Result<Self> {
-        let conn = accepting.await.context("incoming handshake failed")?;
+    pub(crate) async fn from_connection(conn: Connection) -> Result<Self> {
         let (send, mut recv) = tokio::time::timeout(HANDSHAKE_TIMEOUT, conn.accept_bi())
             .await
             .context("peer did not open control stream")??;

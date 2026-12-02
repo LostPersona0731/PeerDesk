@@ -7,7 +7,15 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-
+iroh.workspace = true
+iroh-blobs.workspace = true
+n0-future.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["fs"] }

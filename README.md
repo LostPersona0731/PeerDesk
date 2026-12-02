@@ -8,7 +8,7 @@ Açık kaynaklı, sunucusuz (P2P) uzak masaüstü ve büyük dosya aktarım uygu
 - **Büyük dosya aktarımı**: BLAKE3 doğrulamalı, kaldığı yerden devam eden aktarım.
 - **Hafif**: Rust + Tauri.
 
-> Durum: **Aşama 1** — ID ile P2P bağlantı (CLI). Ayrıntılı yol haritası için [PLAN.md](PLAN.md).
+> Durum: **Aşama 2** — ID ile P2P bağlantı ve büyük dosya aktarımı (CLI). Ayrıntılı yol haritası için [PLAN.md](PLAN.md).
 
 ## Proje yapısı
 
@@ -51,7 +51,18 @@ cargo run -p peerdesk-cli -- connect <ID>
 
 Bağlanınca ping süresi ve bağlantı türü (`direct P2P` veya `relay`) yazılır. Sonra yazdığın satırlar karşıya gider. Komutlar: `/ping`, `/path`, `/quit`.
 
-Diğer seçenekler: `peerdesk id --regenerate` (yeni ID), `--relay <URL>` (kendi relay sunucun), `--no-relay`.
+### Dosya aktarımı
+
+Bağlantı açıkken `/send <dosya veya klasör>` yaz. Karşı tarafta `/accept <n>` ile kabul edilir, dosyalar `İndirilenlerPeerDesk` klasörüne kaydedilir.
+
+- BLAKE3 ile parça parça doğrulanır, bozuk veri diske yazılmaz.
+- Bağlantı koparsa aynı dosyayı tekrar gönder: kaldığı yerden devam eder.
+- Sadece teklif edilen kişi, sadece teklif edilen dosyaları çekebilir.
+- `--limit-mbps 40` ile gönderme hızı sınırlanır (ekran paylaşımına yer bırakmak için).
+
+Doğrudan göndermek için: `peerdesk connect <ID> --send <yol>`.
+
+Diğer seçenekler: `peerdesk id --regenerate` (yeni ID), `--relay <URL>` (kendi relay sunucun), `--no-relay`. `--downloads <klasör>` (indirme yeri).
 
 ## Gizlilik ve ağ
 
