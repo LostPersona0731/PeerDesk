@@ -279,6 +279,17 @@ fn encode_loop(
                 bitrate_kbps,
                 encoder: encoder_name,
                 audio,
+                monitor: req.monitor,
+                monitors: peerdesk_capture::monitors()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|m| peerdesk_proto::MonitorDesc {
+                        index: m.index as u32,
+                        name: m.name,
+                        width: m.width,
+                        height: m.height,
+                    })
+                    .collect(),
             }));
         }
         let enc = encoder.as_mut().expect("encoder configured above");

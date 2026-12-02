@@ -16,7 +16,7 @@ pub const ALPN: &[u8] = b"peerdesk/2";
 pub const SESSION_ALPN: &[u8] = b"peerdesk-session/2";
 
 /// Bumped on every incompatible change to [`ControlMessage`].
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 
 /// What the connecting peer is allowed to do. Granted by the host on approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -116,6 +116,8 @@ pub enum ControlMessage {
     Input(InputEvent),
     /// Host resource usage and stream state, once per second while streaming.
     HostStats(HostStats),
+    /// Clipboard text changed on the sender. Requires the `clipboard` permission.
+    Clipboard(String),
 }
 
 /// What the sharing side reports about itself.
@@ -294,6 +296,19 @@ pub struct ScreenInfo {
     pub encoder: String,
     /// System audio is being streamed too.
     pub audio: bool,
+    /// Monitor being shown (same numbering as [`ScreenRequest::monitor`]).
+    pub monitor: u32,
+    /// All monitors of the host, so the viewer can switch.
+    pub monitors: Vec<MonitorDesc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorDesc {
+    /// 1-based, as in [`ScreenRequest::monitor`].
+    pub index: u32,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// First byte of every unidirectional stream: what it carries.

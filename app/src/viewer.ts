@@ -1,0 +1,254 @@
+// Screen viewer: H.264 from the host decoded with WebCodecs, input sent back.
+
+import { Channel, invoke } from "@tauri-apps/api/core";
+
+type InputEvent =
+  | { MouseMove: { x: number; y: number } }
+  | { MouseButton: { button: MouseButtonName; down: boolean } }
+  | { Wheel: { dx: number; dy: number } }
+  | "ReleaseAll";
+type MouseButtonName = "Left" | "Right" | "Middle" | "Back" | "Forward";
+
+const BUTTONS: MouseButtonName[] = ["Left", "Middle", "Right", "Back", "Forward"];
+const HEADER = 17; // [key u8][w u32][h u32][captured_us u64]
+
+export class Viewer {
+  private decoder: VideoDecoder | null = null;
+  private ctx: CanvasRenderingContext2D;
+  private waitingKey = true;
+  private channel: Channel<ArrayBuffer> | null = null;
+  private frames = 0;
+  private bytes = 0;
+  private fps = 0;
+  private kbps = 0;
+  private statsTimer = 0;
+  private queue: (() => Promise<unknown>)[] = [];
+  private flushing = false;
+  private pendingMove: { x: number; y: number } | null = null;
+  private held = new Set<string>();
+  private detach: (() => void)[] = [];
+  private gotFrame = false;
+  control = false;
+  onFirstFrame: () => void = () => {};
+
+  constructor(private canvas: HTMLCanvasElement) {
+    this.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true })!;
+  }
+
+  get rate() {
+    return { fps: this.fps, kbps: this.kbps };
+  }
+
+  /** Start (or switch to) watching `monitor` (1-based). */
+  async start(monitor: number) {
+    this.gotFrame = false;
+    this.resetDecoder();
+    const channel = new Channel<ArrayBuffer>();
+    channel.onmessage = (buf) => {
+      if (channel === this.channel) this.onFrame(buf);
+    };
+    this.channel = channel;
+    await invoke("start_view", { monitor, channel });
+    if (!this.statsTimer) {
+      this.statsTimer = window.setInterval(() => {
+        this.fps = this.frames;
+        this.kbps = Math.round((this.bytes * 8) / 1000);
+        this.frames = 0;
+        this.bytes = 0;
+      }, 1000);
+    }
+  }
+
+  stop() {
+    this.channel = null;
+    this.decoder?.close();
+    this.decoder = null;
+    clearInterval(this.statsTimer);
+    this.statsTimer = 0;
+    this.detachInput();
+  }
+
+  private resetDecoder() {
+    if (this.decoder && this.decoder.state !== "closed") this.decoder.close();
+    this.waitingKey = true;
+    this.decoder = new VideoDecoder({
+      output: (frame) => this.draw(frame),
+      error: (e) => {
+        console.warn("decoder error", e);
+        this.resetDecoder();
+        invoke("request_keyframe").catch(() => {});
+      },
+    });
+    this.decoder.configure({
+      // Annex B (no description): SPS/PPS come in-band with every keyframe.
+      codec: "avc1.640034",
+      optimizeForLatency: true,
+      hardwareAcceleration: "no-preference",
+    });
+  }
+
+  private onFrame(buf: ArrayBuffer) {
+    if (buf.byteLength <= HEADER || !this.decoder) return;
+    const view = new DataView(buf);
+    const key = view.getUint8(0) === 1;
+    const capturedUs = Number(view.getBigUint64(9, true));
+    if (this.waitingKey) {
+      if (!key) return;
+      this.waitingKey = false;
+    }
+    // Drop frames if the decoder falls behind instead of building latency.
+    if (this.decoder.decodeQueueSize > 3 && !key) return;
+    this.bytes += buf.byteLength;
+    this.decoder.decode(
+      new EncodedVideoChunk({
+        type: key ? "key" : "delta",
+        timestamp: capturedUs,
+        data: new Uint8Array(buf, HEADER),
+      }),
+    );
+  }
+
+  private draw(frame: VideoFrame) {
+    const w = frame.displayWidth;
+    const h = frame.displayHeight;
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+    }
+    this.ctx.drawImage(frame, 0, 0);
+    frame.close();
+    this.frames++;
+    if (!this.gotFrame) {
+      this.gotFrame = true;
+      this.onFirstFrame();
+    }
+  }
+
+  // ----- input -----
+
+  private send(job: () => Promise<unknown>) {
+    this.queue.push(job);
+    if (!this.flushing) this.flush();
+  }
+
+  private async flush() {
+    this.flushing = true;
+    while (this.queue.length) {
+      const job = this.queue.shift()!;
+      try {
+        await job();
+      } catch (e) {
+        console.warn("input", e);
+      }
+    }
+    this.flushing = false;
+  }
+
+  private sendEvents(events: InputEvent[]) {
+    this.send(() => invoke("send_input", { events }));
+  }
+
+  /** Canvas-relative 0..1 position, honoring object-fit: contain. */
+  private normalize(e: MouseEvent) {
+    const r = this.canvas.getBoundingClientRect();
+    const cw = this.canvas.width || 1;
+    const ch = this.canvas.height || 1;
+    const scale = Math.min(r.width / cw, r.height / ch);
+    const w = cw * scale;
+    const h = ch * scale;
+    const left = r.left + (r.width - w) / 2;
+    const top = r.top + (r.height - h) / 2;
+    return {
+      x: Math.min(1, Math.max(0, (e.clientX - left) / w)),
+      y: Math.min(1, Math.max(0, (e.clientY - top) / h)),
+    };
+  }
+
+  attachInput() {
+    this.detachInput();
+    const c = this.canvas;
+    const on = <K extends keyof WindowEventMap>(
+      target: Window | HTMLElement,
+      type: K,
+      fn: (e: WindowEventMap[K]) => void,
+      opts?: AddEventListenerOptions,
+    ) => {
+      target.addEventListener(type, fn as EventListener, opts);
+      this.detach.push(() => target.removeEventListener(type, fn as EventListener, opts));
+    };
+
+    on(c, "mousemove", (e) => {
+      if (!this.control) return;
+      const first = this.pendingMove === null;
+      this.pendingMove = this.normalize(e);
+      if (first) {
+        requestAnimationFrame(() => {
+          const p = this.pendingMove;
+          this.pendingMove = null;
+          if (p) this.sendEvents([{ MouseMove: p }]);
+        });
+      }
+    });
+    on(c, "mousedown", (e) => {
+      c.focus();
+      if (!this.control) return;
+      e.preventDefault();
+      const button = BUTTONS[e.button];
+      if (!button) return;
+      this.pendingMove = null;
+      this.sendEvents([{ MouseMove: this.normalize(e) }, { MouseButton: { button, down: true } }]);
+    });
+    on(window, "mouseup", (e) => {
+      if (!this.control) return;
+      const button = BUTTONS[e.button];
+      if (button) this.sendEvents([{ MouseButton: { button, down: false } }]);
+    });
+    on(c, "contextmenu", (e) => e.preventDefault());
+    on(
+      c,
+      "wheel",
+      (e) => {
+        if (!this.control) return;
+        e.preventDefault();
+        const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1;
+        const toNotch = (d: number) =>
+          Math.max(-32000, Math.min(32000, Math.round((-d * unit * 120) / 100)));
+        this.sendEvents([{ Wheel: { dx: -toNotch(e.deltaX), dy: toNotch(e.deltaY) } }]);
+      },
+      { passive: false },
+    );
+    on(window, "keydown", (e) => {
+      if (!this.control || !this.capturesKeys()) return;
+      // F11 stays local: toggles full screen.
+      if (e.code === "F11") return;
+      e.preventDefault();
+      this.held.add(e.code);
+      this.send(() => invoke("send_key", { code: e.code, down: true }));
+    });
+    on(window, "keyup", (e) => {
+      if (!this.control || !this.held.has(e.code)) return;
+      e.preventDefault();
+      this.held.delete(e.code);
+      this.send(() => invoke("send_key", { code: e.code, down: false }));
+    });
+    on(window, "blur", () => this.releaseAll());
+  }
+
+  /** Keys go to the remote side unless a text field or dialog has focus. */
+  private capturesKeys() {
+    const a = document.activeElement;
+    if (document.querySelector("dialog[open]")) return false;
+    return !(a instanceof HTMLInputElement || a instanceof HTMLSelectElement || a instanceof HTMLTextAreaElement);
+  }
+
+  releaseAll() {
+    if (!this.control) return;
+    this.held.clear();
+    this.sendEvents(["ReleaseAll"]);
+  }
+
+  detachInput() {
+    for (const d of this.detach) d();
+    this.detach = [];
+  }
+}

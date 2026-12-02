@@ -8,7 +8,7 @@ Açık kaynaklı, sunucusuz (P2P) uzak masaüstü ve büyük dosya aktarım uygu
 - **Büyük dosya aktarımı**: BLAKE3 doğrulamalı, kaldığı yerden devam eden aktarım.
 - **Hafif**: Rust + Tauri.
 
-> Durum: **Aşama 6** — P2P bağlantı, dosya aktarımı, ekran yayını (CPU/GPU), ses, uzaktan kontrol, güvenlik (CLI). Ayrıntılı yol haritası için [PLAN.md](PLAN.md).
+> Durum: **Aşama 7** — masaüstü uygulaması: ID ile bağlanma, onay penceresi, izleme ve kontrol, ses, dosya sürükle-bırak, pano, çoklu ekran, rehber. Ayrıntılı yol haritası için [PLAN.md](PLAN.md).
 
 ## Proje yapısı
 
@@ -37,6 +37,15 @@ npm install
 npm run tauri dev               # uygulamayı geliştirme modunda aç
 npm run tauri build             # kurulum dosyası (NSIS)
 ```
+
+## Uygulama
+
+- **Bu cihaz**: ID her zaman görünür; karşı tarafa bu verilir. IP adresi hiçbir yerde gösterilmez.
+- **Bağlan**: karşı tarafın ID'sini yapıştır. Karşı tarafta onay penceresi açılır; hangi izinleri vereceğini (ekran, fare/klavye, dosya, pano) o seçer. Parola açıksa önce parola sorulur.
+- **İzleme**: görüntü WebCodecs ile çözülür. Üst çubukta çözünürlük, fps, bant genişliği, bağlantı türü (doğrudan / röle) ve gecikme görünür. Birden çok ekran varsa üst çubuktan seçilir. F11 tam ekran.
+- **Dosyalar**: bağlıyken dosyaları pencereye sürükle. Karşı taraf kabul edince gönderilir; inenler `İndirilenler\PeerDesk` klasörüne gider.
+- **Pano**: izin verildiyse kopyalanan metin iki yönde eşitlenir (bağlantıdan önceki içerik gönderilmez).
+- **Rehber ve ayarlar**: sık bağlanılan ID'ler isimle kaydedilir. Ayarlarda parola, gizli mod, kendi röle sunucusu, GPU kodlama, ses ve indirme klasörü.
 
 ## Bağlantı testi (CLI)
 

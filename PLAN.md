@@ -172,7 +172,7 @@ PeerDesk/
 | 4 | Uzaktan kontrol: fare, scancode klavye, imleç | Türkçe klavye ve kısayollar doğru |
 | 5 | Güvenlik: onay, parola, izinler, güvenilir liste, relay-önce-onay | Onaysız bağlantı reddedilir, IP sızmaz |
 | 6 | Kalite: donanım encoder (Media Foundation: NVENC/AMF/QSV), adaptif bitrate, istatistikler, ses (WASAPI + Opus, datagram) | Bant düşünce gecikme artmaz |
-| 7 | UI: adres defteri, sürükle-bırak, pano, çoklu monitör, logo | Kullanıcı testi |
+| 7 | UI: adres defteri, sürükle-bırak, pano, çoklu monitör, logo (uygulama hazır; iki şehir kullanıcı testi bekliyor) | Kullanıcı testi |
 | 8 | İleri: Windows servisi (UAC/kilit ekranı), özel relay UI, DHT, Linux/macOS | — |
 
 ---

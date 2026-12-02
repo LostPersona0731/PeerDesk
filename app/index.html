@@ -8,28 +8,180 @@
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <main class="card">
-      <h1 class="brand"><img src="/logo.svg" alt="" width="36" height="36" />PeerDesk</h1>
-      <p class="muted">Açık kaynak, P2P uzak masaüstü</p>
+    <!-- Home -->
+    <div id="home" class="view">
+      <header class="topbar">
+        <div class="brand"><img src="/logo.svg" alt="" width="28" height="28" />PeerDesk</div>
+        <div class="status" id="net-status"><span class="dot"></span><span>Ağ başlatılıyor…</span></div>
+        <button class="icon" id="open-settings" title="Ayarlar" aria-label="Ayarlar">
+          <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.6 7.6 0 0 0-1.7-1L15 3h-4l-.4 2.7a7.6 7.6 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1L11 21h4l.4-2.7c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5L19.4 13ZM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z" transform="translate(-1 0)"/></svg>
+        </button>
+      </header>
 
-      <section>
-        <label>Senin ID'n</label>
+      <div class="grid">
+        <section class="panel">
+          <h2>Bu cihaz</h2>
+          <label>ID'n — karşı tarafa bunu ver</label>
+          <div class="id-box">
+            <code id="my-id">…</code>
+            <button class="ghost" id="copy-id">Kopyala</button>
+          </div>
+          <div id="otp-row" class="otp" hidden>
+            <label>Tek kullanımlık parola</label>
+            <code id="otp">——</code>
+          </div>
+          <p class="muted small" id="host-note">Biri bağlanmak istediğinde onay sorulur.</p>
+        </section>
+
+        <section class="panel">
+          <h2>Uzak cihaza bağlan</h2>
+          <label for="peer-id">Karşı tarafın ID'si</label>
+          <div class="row">
+            <input id="peer-id" placeholder="ID yapıştır" autocomplete="off" spellcheck="false" />
+            <button id="connect">Bağlan</button>
+          </div>
+          <p class="error" id="connect-error" hidden></p>
+
+          <div class="book-head">
+            <h3>Rehber</h3>
+            <button class="ghost small" id="add-contact">+ Ekle</button>
+          </div>
+          <ul id="contacts" class="contacts"></ul>
+          <p class="muted small" id="contacts-empty">Henüz kayıt yok.</p>
+        </section>
+      </div>
+      <footer class="muted small" id="version"></footer>
+    </div>
+
+    <!-- Viewer: we watch / control the other side -->
+    <div id="viewer" class="view" hidden>
+      <div class="toolbar">
+        <span class="peer-name" id="v-peer"></span>
+        <select id="v-monitor" title="Ekran"></select>
+        <span class="stats" id="v-stats"></span>
+        <span class="spacer"></span>
+        <button class="ghost small" id="v-files" title="Dosya gönder: dosyaları pencereye sürükle">Dosyalar</button>
+        <button class="ghost small" id="v-full">Tam ekran</button>
+        <button class="danger small" id="v-disconnect">Bağlantıyı kes</button>
+      </div>
+      <div class="stage" id="stage">
+        <canvas id="screen" tabindex="0"></canvas>
+        <div class="stage-msg" id="stage-msg">Görüntü bekleniyor…</div>
+      </div>
+    </div>
+
+    <!-- Host: someone watches / controls us -->
+    <div id="hosting" class="view" hidden>
+      <div class="hosting-card panel">
+        <div class="pulse"></div>
+        <h2>Bağlı</h2>
+        <p><span id="h-peer"></span> bu cihaza bağlı.</p>
+        <ul class="perm-list" id="h-perms"></ul>
+        <p class="muted small" id="h-watch">Ekran şu an paylaşılmıyor.</p>
+        <p class="muted small">Dosya göndermek için dosyaları bu pencereye sürükle.</p>
+        <button class="danger" id="h-disconnect">Bağlantıyı kes</button>
+      </div>
+    </div>
+
+    <!-- File transfers -->
+    <aside id="transfers" class="transfers" hidden>
+      <div class="transfers-head">
+        <strong>Dosyalar</strong>
+        <button class="ghost small" id="open-downloads">Klasörü aç</button>
+        <button class="icon small" id="close-transfers" aria-label="Kapat">✕</button>
+      </div>
+      <ul id="transfer-list"></ul>
+    </aside>
+    <div id="drop-hint" class="drop-hint" hidden>Göndermek için bırak</div>
+
+    <!-- Dialogs -->
+    <dialog id="incoming-dlg">
+      <h2>Bağlantı isteği</h2>
+      <p><strong id="in-peer"></strong> bu cihaza bağlanmak istiyor.</p>
+      <p class="muted small mono" id="in-id"></p>
+      <fieldset class="perms">
+        <legend>İzin ver</legend>
+        <label><input type="checkbox" data-perm="view" /> Ekranı görme</label>
+        <label><input type="checkbox" data-perm="control" /> Fare ve klavye</label>
+        <label><input type="checkbox" data-perm="file_transfer" /> Dosya aktarımı</label>
+        <label><input type="checkbox" data-perm="clipboard" /> Pano paylaşımı</label>
+      </fieldset>
+      <div class="actions">
+        <button class="ghost" id="in-reject">Reddet</button>
+        <button id="in-accept">Kabul et</button>
+      </div>
+    </dialog>
+
+    <dialog id="password-dlg">
+      <h2>Parola gerekli</h2>
+      <p class="muted small" id="pw-msg">Karşı taraf parola istiyor.</p>
+      <input id="pw-input" type="password" autocomplete="off" />
+      <div class="actions">
+        <button class="ghost" id="pw-cancel">Vazgeç</button>
+        <button id="pw-ok">Bağlan</button>
+      </div>
+    </dialog>
+
+    <dialog id="contact-dlg">
+      <h2>Rehbere ekle</h2>
+      <label for="c-name">İsim</label>
+      <input id="c-name" placeholder="Örn. Annem" />
+      <label for="c-id">ID</label>
+      <input id="c-id" spellcheck="false" />
+      <div class="actions">
+        <button class="ghost" id="c-cancel">Vazgeç</button>
+        <button id="c-save">Kaydet</button>
+      </div>
+    </dialog>
+
+    <dialog id="file-dlg">
+      <h2>Dosya geliyor</h2>
+      <p id="f-summary"></p>
+      <ul class="file-names" id="f-names"></ul>
+      <div class="actions">
+        <button class="ghost" id="f-reject">Reddet</button>
+        <button id="f-accept">Kabul et</button>
+      </div>
+    </dialog>
+
+    <dialog id="settings-dlg" class="wide">
+      <h2>Ayarlar</h2>
+      <div class="settings">
+        <h3>Güvenlik</h3>
+        <label class="check"><input type="checkbox" id="s-require-password" /> Bağlanmadan önce parola sor</label>
+        <p class="muted small">Açıkken karşı taraf önce parolayı girer, sonra yine senin onayın gerekir. Tek kullanımlık parola her bağlantıdan sonra değişir.</p>
+        <label>Kalıcı parola</label>
         <div class="row">
-          <div class="id" id="my-id">…</div>
-          <button id="copy-id" title="Kopyala">Kopyala</button>
+          <input id="s-perm-password" type="password" placeholder="En az 8 karakter" autocomplete="new-password" />
+          <button class="ghost" id="s-set-password">Kaydet</button>
+          <button class="ghost" id="s-clear-password">Sil</button>
         </div>
-      </section>
+        <p class="muted small" id="s-password-state"></p>
 
-      <section>
-        <label for="peer-id">Bağlanılacak ID</label>
-        <div class="row">
-          <input id="peer-id" placeholder="Karşı tarafın ID'si" disabled />
-          <button disabled>Bağlan</button>
-        </div>
-      </section>
+        <h3>Gizlilik</h3>
+        <label class="check"><input type="checkbox" id="s-private" /> Gizli mod: her zaman röle üzerinden bağlan</label>
+        <p class="muted small">Karşı taraf hiçbir zaman ağ adresini göremez. Bağlantı daha yavaş olabilir.</p>
+        <label for="s-relay">Kendi röle sunucun (boş = varsayılan)</label>
+        <input id="s-relay" placeholder="https://relay.ornek.com" spellcheck="false" />
 
-      <footer class="muted" id="version"></footer>
-    </main>
+        <h3>Görüntü ve ses</h3>
+        <label class="check"><input type="checkbox" id="s-gpu" /> Karşı tarafın ekran kartıyla kodla (daha az işlemci)</label>
+        <label class="check"><input type="checkbox" id="s-audio" /> Karşı tarafın sesini aktar</label>
+
+        <h3>Dosyalar</h3>
+        <label for="s-downloads">İndirme klasörü (boş = İndirilenler\PeerDesk)</label>
+        <input id="s-downloads" spellcheck="false" />
+        <label for="s-upload">Yükleme sınırı, Mbit/s (0 = sınırsız)</label>
+        <input id="s-upload" type="number" min="0" step="1" />
+      </div>
+      <p class="error" id="s-error" hidden></p>
+      <div class="actions">
+        <button class="ghost" id="s-cancel">Vazgeç</button>
+        <button id="s-save">Kaydet</button>
+      </div>
+    </dialog>
+
+    <div id="toasts" class="toasts"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
