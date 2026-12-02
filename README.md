@@ -8,7 +8,7 @@ Açık kaynaklı, sunucusuz (P2P) uzak masaüstü ve büyük dosya aktarım uygu
 - **Büyük dosya aktarımı**: BLAKE3 doğrulamalı, kaldığı yerden devam eden aktarım.
 - **Hafif**: Rust + Tauri.
 
-> Durum: **Aşama 3** — P2P bağlantı, büyük dosya aktarımı ve ekran yayını (CLI). Ayrıntılı yol haritası için [PLAN.md](PLAN.md).
+> Durum: **Aşama 4** — P2P bağlantı, büyük dosya aktarımı, ekran yayını ve uzaktan kontrol (CLI). Ayrıntılı yol haritası için [PLAN.md](PLAN.md).
 
 ## Proje yapısı
 
@@ -64,9 +64,26 @@ Saniyede bir FPS, bit hızı ve gecikme bilgisi yazılır. Seçenekler: `--fps 3
 
 Görüntü penceresi arayüz aşamasında gelecek. Şimdilik doğrulama için `--snapshot` ile PNG alınabilir.
 
+### Uzaktan kontrol
+
+İzleyen taraf, bağlantı açıkken karşı bilgisayara fare ve klavye olayı gönderebilir (arayüzde bu olaylar görüntü penceresinden otomatik gelecek):
+
+| Komut | Etki |
+|---|---|
+| `/move 0.5 0.5` | İmleci paylaşılan monitörde oransal konuma taşır (0..1) |
+| `/click left`, `right`, `middle` | Tıklama |
+| `/scroll 3` | Tekerlek (pozitif = yukarı) |
+| `/key ControlLeft+KeyC` | Tuş veya kısayol (`KeyboardEvent.code` adlarıyla) |
+| `/type merhaba` | a-z, 0-9 ve boşluk yazar |
+
+- Klavye **scancode** ile gönderilir: fiziksel tuş iletilir, karşı tarafın klavye düzeni (Türkçe Q/F) ve AltGr doğru çalışır.
+- Koordinatlar oransal gider, farklı çözünürlük ve DPI ölçeklemesinde (125%, 150%) doğru yere düşer.
+- Bağlantı koparsa basılı kalan tüm tuş ve fare düğmeleri bırakılır.
+- Sınır: Windows, yönetici olarak çalışan pencerelere ve UAC / kilit ekranına girdi gönderilmesine izin vermez. Bunun için servis modu ileride (Aşama 8).
+
 ### Dosya aktarımı
 
-Bağlantı açıkken `/send <dosya veya klasör>` yaz. Karşı tarafta `/accept <n>` ile kabul edilir, dosyalar `İndirilenlerPeerDesk` klasörüne kaydedilir.
+Bağlantı açıkken `/send <dosya veya klasör>` yaz. Karşı tarafta `/accept <n>` ile kabul edilir, dosyalar `İndirilenler\PeerDesk` klasörüne kaydedilir.
 
 - BLAKE3 ile parça parça doğrulanır, bozuk veri diske yazılmaz.
 - Bağlantı koparsa aynı dosyayı tekrar gönder: kaldığı yerden devam eder.

@@ -1,43 +1,38 @@
-//! Input injection (Aşama 4).
+//! Remote input: key mapping (viewer side) and injection (host side).
 //!
-//! Keys travel as hardware scancodes (not characters) so Turkish Q/F
-//! layouts, AltGr and shortcuts behave exactly like a local keyboard.
+//! Keys travel as hardware scancodes, not characters. The host's own keyboard
+//! layout turns them into text, so a Turkish Q or F layout, AltGr combinations
+//! and shortcuts behave exactly as on a local keyboard.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MouseButton {
-    Left,
-    Right,
-    Middle,
-    Back,
-    Forward,
-}
+mod keymap;
+#[cfg(windows)]
+mod windows;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum InputEvent {
-    /// Normalised position, 0.0..=1.0 on both axes of the shared monitor.
-    MouseMove {
-        x: f32,
-        y: f32,
-    },
-    MouseButton {
-        button: MouseButton,
-        down: bool,
-    },
-    Wheel {
-        dx: i32,
-        dy: i32,
-    },
-    Key {
-        scancode: u16,
-        extended: bool,
-        down: bool,
-    },
-}
+pub use keymap::code_to_scancode;
+pub use peerdesk_proto::{InputEvent, MouseButton};
+#[cfg(windows)]
+pub use windows::{Injector, MonitorRect, enable_dpi_awareness, monitor_rect};
 
-/// Map a normalised coordinate to host pixels.
+/// Map a normalised `0.0..=1.0` coordinate to a pixel on a `size`-pixel axis.
 pub fn to_pixels(norm: f32, size: u32) -> i32 {
-    (norm.clamp(0.0, 1.0) * (size.saturating_sub(1)) as f32).round() as i32
+    (norm.clamp(0.0, 1.0) * size.saturating_sub(1) as f32).round() as i32
 }
+
+#[cfg(not(windows))]
+pub struct Injector;
+
+#[cfg(not(windows))]
+impl Injector {
+    pub fn new(_monitor: usize) -> anyhow::Result<Self> {
+        anyhow::bail!("remote input is only implemented on Windows for now")
+    }
+    pub fn apply(&mut self, _ev: InputEvent) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+pub fn enable_dpi_awareness() {}
 
 #[cfg(test)]
 mod tests {
@@ -48,6 +43,7 @@ mod tests {
         assert_eq!(to_pixels(0.0, 1920), 0);
         assert_eq!(to_pixels(1.0, 1920), 1919);
         assert_eq!(to_pixels(2.0, 1920), 1919);
+        assert_eq!(to_pixels(-1.0, 1920), 0);
         assert_eq!(to_pixels(0.5, 1081), 540);
     }
 }

@@ -3810,6 +3810,7 @@ dependencies = [
  "anyhow",
  "clap",
  "peerdesk-codec",
+ "peerdesk-input",
  "peerdesk-net",
  "peerdesk-proto",
  "peerdesk-stream",
@@ -3832,6 +3833,12 @@ dependencies = [
 [[package]]
 name = "peerdesk-input"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "peerdesk-proto",
+ "tracing",
+ "windows 0.62.2",
+]
 
 [[package]]
 name = "peerdesk-net"

@@ -94,6 +94,8 @@ pub enum ControlMessage {
     FrameAck {
         seq: u64,
     },
+    /// Remote mouse / keyboard input. Requires the `control` permission.
+    Input(InputEvent),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +170,12 @@ mod tests {
                 total_bytes: 10_000_000_000,
             }),
             ControlMessage::FileAccept { id: 7 },
+            ControlMessage::Input(InputEvent::Key {
+                scancode: 0x38,
+                extended: true,
+                down: true,
+            }),
+            ControlMessage::Input(InputEvent::MouseMove { x: 0.25, y: 1.0 }),
         ];
         for msg in messages {
             let bytes = msg.encode().unwrap();
@@ -293,4 +301,42 @@ mod video_tests {
         assert_eq!(payload, b"\0\0\0\x01h264");
         assert!(VideoFrameHeader::decode_from(&[5]).is_err());
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+}
+
+/// Input from the viewer, applied on the host.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum InputEvent {
+    /// Absolute position on the shared monitor, `0.0..=1.0` on both axes.
+    /// Normalised so viewer window size and stream scaling don't matter.
+    MouseMove {
+        x: f32,
+        y: f32,
+    },
+    MouseButton {
+        button: MouseButton,
+        down: bool,
+    },
+    /// Wheel delta in Windows units (120 = one notch). Positive `dy` scrolls up.
+    Wheel {
+        dx: i16,
+        dy: i16,
+    },
+    /// Physical key as a PC set-1 scancode. The host's keyboard layout turns it
+    /// into a character, so Turkish Q/F, AltGr etc. behave like a local keyboard.
+    Key {
+        scancode: u16,
+        extended: bool,
+        down: bool,
+    },
+    /// Release every key and button the viewer is holding (focus lost, disconnect).
+    ReleaseAll,
 }

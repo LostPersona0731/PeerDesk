@@ -21,9 +21,11 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use peerdesk_input::Injector;
 use peerdesk_net::{Node, NodeId, NodeOptions, PathKind, RelayChoice, Session, identity};
 use peerdesk_proto::{
-    ControlMessage, FileEntry, FileOffer, Permissions, RejectReason, ScreenRequest,
+    ControlMessage, FileEntry, FileOffer, InputEvent, MouseButton, Permissions, RejectReason,
+    ScreenRequest,
 };
 use peerdesk_stream::host::ScreenHost;
 use peerdesk_transfer::Hash;
@@ -142,6 +144,8 @@ async fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
+    // Real pixel coordinates for capture and input on scaled (125%, 150%) displays.
+    peerdesk_input::enable_dpi_awareness();
     let cli = Cli::parse();
     let key_path = cli.key.clone().unwrap_or_else(identity::default_key_path);
 
@@ -325,6 +329,11 @@ struct Chat {
     all_sent: tokio::sync::Notify,
     /// Our screen, while the peer is watching it.
     screen: std::sync::Mutex<Option<ScreenHost>>,
+    /// Monitor the peer is watching; remote input is mapped onto it.
+    screen_monitor: std::sync::atomic::AtomicU32,
+    /// Applies the peer's mouse and keyboard; releases everything when dropped.
+    input: std::sync::Mutex<Option<Injector>>,
+    input_error_shown: AtomicBool,
 }
 
 /// Single reader for all control messages; the terminal is the writer.
@@ -343,6 +352,9 @@ async fn chat(ctx: Arc<Ctx>, session: Session, stdin: Stdin, plan: Plan) -> Resu
         start: Instant::now(),
         all_sent: tokio::sync::Notify::new(),
         screen: std::sync::Mutex::new(None),
+        screen_monitor: std::sync::atomic::AtomicU32::new(0),
+        input: std::sync::Mutex::new(None),
+        input_error_shown: AtomicBool::new(false),
     });
 
     let reader = {
@@ -372,7 +384,9 @@ async fn chat(ctx: Arc<Ctx>, session: Session, stdin: Stdin, plan: Plan) -> Resu
         }
         None => None,
     };
-    println!("chat: type a message, /send <path>, /accept <n>, /reject <n>, /ping, /path, /quit");
+    println!(
+        "chat: type a message, /send <path>, /accept <n>, /reject <n>, /ping, /path, /quit\n      input: /move <x> <y>, /click [left|right], /scroll <n>, /key ControlLeft+KeyC, /type text"
+    );
 
     let writer = {
         let chat = chat.clone();
@@ -407,8 +421,9 @@ async fn chat(ctx: Arc<Ctx>, session: Session, stdin: Stdin, plan: Plan) -> Resu
         r = reader => r.map_err(anyhow::Error::from).and_then(|r| r),
         r = writer => r,
     };
-    // Stop sharing our screen and let the viewer drain.
+    // Stop sharing our screen and release any key or button the peer held.
     chat.screen.lock().unwrap().take();
+    chat.input.lock().unwrap().take();
     if let Some(v) = viewer {
         v.abort();
     }
@@ -435,6 +450,7 @@ impl Chat {
             "/ping" => self.send_ping().await?,
             "/path" => println!("{}", describe(&self.session)),
             "/send" if !arg.is_empty() => self.offer(vec![PathBuf::from(arg)]).await?,
+            "/move" | "/click" | "/scroll" | "/key" | "/type" => self.send_input(cmd, arg).await?,
             "/accept" => self.clone().accept(parse_id(arg)?).await?,
             "/reject" => {
                 let id = parse_id(arg)?;
@@ -452,6 +468,131 @@ impl Chat {
                     .send(&ControlMessage::Text(line.into()))
                     .await?
             }
+        }
+        Ok(())
+    }
+
+    /// Apply remote input, if the peer is allowed to control this machine.
+    fn on_input(&self, ev: InputEvent) {
+        if !self.session.granted().control {
+            self.input_error_once("peer sent input but has no control permission");
+            return;
+        }
+        let mut guard = self.input.lock().unwrap();
+        if guard.is_none() {
+            let monitor = self.screen_monitor.load(Ordering::Relaxed) as usize;
+            match Injector::new(monitor) {
+                Ok(i) => *guard = Some(i),
+                Err(e) => {
+                    self.input_error_once(&format!("remote input unavailable: {e:#}"));
+                    return;
+                }
+            }
+        }
+        if let Err(e) = guard.as_mut().expect("set above").apply(ev) {
+            self.input_error_once(&format!("{e:#}"));
+        }
+    }
+
+    fn input_error_once(&self, msg: &str) {
+        if !self.input_error_shown.swap(true, Ordering::Relaxed) {
+            println!("! {msg}");
+        }
+    }
+
+    /// Viewer-side test commands: send input events to the peer.
+    async fn send_input(&self, cmd: &str, arg: &str) -> Result<()> {
+        let mut events = Vec::new();
+        match cmd {
+            "/move" => {
+                let mut it = arg.split_whitespace().map(str::parse::<f32>);
+                let (Some(Ok(x)), Some(Ok(y))) = (it.next(), it.next()) else {
+                    bail!("usage: /move <x 0..1> <y 0..1>");
+                };
+                events.push(InputEvent::MouseMove { x, y });
+            }
+            "/click" => {
+                let button = match arg {
+                    "" | "left" => MouseButton::Left,
+                    "right" => MouseButton::Right,
+                    "middle" => MouseButton::Middle,
+                    other => bail!("unknown button {other:?}"),
+                };
+                events.push(InputEvent::MouseButton { button, down: true });
+                events.push(InputEvent::MouseButton {
+                    button,
+                    down: false,
+                });
+            }
+            "/scroll" => {
+                let notches: i16 = arg.parse().context("usage: /scroll <notches, + = up>")?;
+                events.push(InputEvent::Wheel {
+                    dx: 0,
+                    dy: notches.saturating_mul(120),
+                });
+            }
+            "/key" => {
+                // e.g. `ControlLeft+KeyC`: press in order, release in reverse.
+                let keys = arg
+                    .split('+')
+                    .map(|c| {
+                        peerdesk_input::code_to_scancode(c.trim())
+                            .with_context(|| format!("unknown key code {c:?}"))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                for &(scancode, extended) in &keys {
+                    events.push(InputEvent::Key {
+                        scancode,
+                        extended,
+                        down: true,
+                    });
+                }
+                for &(scancode, extended) in keys.iter().rev() {
+                    events.push(InputEvent::Key {
+                        scancode,
+                        extended,
+                        down: false,
+                    });
+                }
+            }
+            "/type" => {
+                for ch in arg.chars() {
+                    let (code, shift) = char_to_code(ch).with_context(|| {
+                        format!("/type supports a-z, 0-9 and space, not {ch:?}")
+                    })?;
+                    let (scancode, extended) =
+                        peerdesk_input::code_to_scancode(&code).expect("mapped codes exist");
+                    let shift_sc = peerdesk_input::code_to_scancode("ShiftLeft").expect("exists");
+                    if shift {
+                        events.push(InputEvent::Key {
+                            scancode: shift_sc.0,
+                            extended: false,
+                            down: true,
+                        });
+                    }
+                    events.push(InputEvent::Key {
+                        scancode,
+                        extended,
+                        down: true,
+                    });
+                    events.push(InputEvent::Key {
+                        scancode,
+                        extended,
+                        down: false,
+                    });
+                    if shift {
+                        events.push(InputEvent::Key {
+                            scancode: shift_sc.0,
+                            extended: false,
+                            down: false,
+                        });
+                    }
+                }
+            }
+            _ => unreachable!(),
+        }
+        for ev in events {
+            self.session.send(&ControlMessage::Input(ev)).await?;
         }
         Ok(())
     }
@@ -486,6 +627,10 @@ impl Chat {
                 self.finish_outgoing(id, "delivered and verified").await;
             }
             ControlMessage::StartScreen(req) => {
+                self.screen_monitor
+                    .store(req.monitor, std::sync::atomic::Ordering::Relaxed);
+                // Re-map input onto the newly shared monitor.
+                self.input.lock().unwrap().take();
                 let res = if self.session.granted().view {
                     ScreenHost::start(self.session.clone(), req)
                 } else {
@@ -530,6 +675,7 @@ impl Chat {
                 info.bitrate_kbps
             ),
             ControlMessage::ScreenStopped { reason } => println!("screen stopped: {reason}"),
+            ControlMessage::Input(ev) => self.on_input(ev),
             other => println!("< {other:?}"),
         }
         Ok(())
@@ -762,4 +908,16 @@ fn parse_resolution(s: &str) -> Result<(u32, u32), String> {
     let w = w.trim().parse().map_err(|_| format!("bad width {w:?}"))?;
     let h = h.trim().parse().map_err(|_| format!("bad height {h:?}"))?;
     Ok((w, h))
+}
+
+/// `/type` helper: character -> (KeyboardEvent.code, needs shift). Letters and
+/// digits sit on the same physical keys on US and Turkish Q layouts.
+fn char_to_code(ch: char) -> Option<(String, bool)> {
+    match ch {
+        'a'..='z' => Some((format!("Key{}", ch.to_ascii_uppercase()), false)),
+        'A'..='Z' => Some((format!("Key{ch}"), true)),
+        '0'..='9' => Some((format!("Digit{ch}"), false)),
+        ' ' => Some(("Space".into(), false)),
+        _ => None,
+    }
 }
