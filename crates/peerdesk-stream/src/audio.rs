@@ -43,6 +43,9 @@ impl AudioHost {
         })?;
         let sender = tokio::spawn(async move {
             while let Some(datagram) = rx.recv().await {
+                if !session.granted().audio {
+                    continue;
+                }
                 if let Err(e) = session.send_datagram(datagram) {
                     tracing::debug!("audio datagram dropped: {e:#}");
                 }

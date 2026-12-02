@@ -113,10 +113,35 @@
               <div class="pulse"><i data-icon="monitor" data-size="26"></i></div>
               <h1 id="h-peer"></h1>
               <p class="hero-sub">bu cihaza bağlı.</p>
-              <div class="chips center" id="h-perms"></div>
               <p class="muted" id="h-watch">Ekran şu an paylaşılmıyor.</p>
-              <p class="muted small">Dosya göndermek için dosyaları bu pencereye sürükle.</p>
-              <button class="danger" id="h-disconnect"><i data-icon="power" data-size="16"></i>Bağlantıyı kes</button>
+              <p class="h-hint">Neye izin verdiğini istediğin an değiştirebilirsin. Kapattığın şey hemen durur.</p>
+              <div class="tiles h-tiles">
+                <button class="tile" data-hperm="control">
+                  <span class="tile-icons"><i data-icon="mouse" data-size="20"></i><i data-icon="keyboard" data-size="20"></i></span>
+                  <strong>Fare ve klavye</strong><small>Bilgisayarını kontrol edebilir</small>
+                  <span class="tick"><i data-icon="check" data-size="13"></i></span>
+                </button>
+                <button class="tile" data-hperm="file_transfer">
+                  <span class="tile-icons"><i data-icon="folder" data-size="20"></i></span>
+                  <strong>Dosya aktarımı</strong><small>Dosya gönderip alabilir</small>
+                  <span class="tick"><i data-icon="check" data-size="13"></i></span>
+                </button>
+                <button class="tile" data-hperm="clipboard">
+                  <span class="tile-icons"><i data-icon="clipboard" data-size="20"></i></span>
+                  <strong>Kopyala / yapıştır</strong><small>Kopyalanan yazı paylaşılır</small>
+                  <span class="tick"><i data-icon="check" data-size="13"></i></span>
+                </button>
+                <button class="tile" data-hperm="audio">
+                  <span class="tile-icons"><i data-icon="volume" data-size="20"></i></span>
+                  <strong>Ses</strong><small>Bilgisayarının sesini duyar</small>
+                  <span class="tick"><i data-icon="check" data-size="13"></i></span>
+                </button>
+              </div>
+              <ul class="transfer-list compact h-transfers" id="h-transfers"></ul>
+              <div class="h-actions">
+                <button class="ghost" id="h-compact"><i data-icon="win-min" data-size="14"></i>Küçük çubuğa geç</button>
+                <button class="danger" id="h-disconnect"><i data-icon="power" data-size="16"></i>Bağlantıyı kes</button>
+              </div>
             </section>
           </div>
         </div>
@@ -137,8 +162,8 @@
             <span class="pill-rtt" id="v-rtt"></span>
           </div>
           <span class="pill-sep"></span>
-          <button class="pb" id="v-control" title="Fare ve klavye"><i data-icon="mouse" data-size="17"></i></button>
-          <button class="pb" id="v-audio" title="Ses"><i data-icon="volume" data-size="17"></i></button>
+          <span class="pb status" id="v-control"><i data-icon="mouse" data-size="17"></i></span>
+          <span class="pb status" id="v-audio"><i data-icon="volume" data-size="17"></i></span>
           <select class="pill-select" id="v-monitor" title="Ekran"></select>
           <select class="pill-select" id="v-fit" title="Görüntü boyutu">
             <option value="fit">Sığdır</option>
@@ -161,6 +186,21 @@
       </aside>
     </div>
 
+    <!-- Shared side: small always-on-top bar while someone is connected -->
+    <div id="host-bar" class="host-bar" hidden>
+      <div class="hb-peer" data-tauri-drag-region title="Sürükleyerek taşı">
+        <span class="live-dot" id="hb-dot"></span>
+        <div class="hb-text"><strong id="hb-peer"></strong><small id="hb-state">bağlı</small></div>
+      </div>
+      <span class="pill-sep"></span>
+      <button class="pb" data-hperm="control"><i data-icon="mouse" data-size="17"></i></button>
+      <button class="pb" data-hperm="file_transfer"><i data-icon="folder" data-size="17"></i></button>
+      <button class="pb" data-hperm="clipboard"><i data-icon="clipboard" data-size="17"></i></button>
+      <button class="pb" data-hperm="audio"><i data-icon="volume" data-size="17"></i></button>
+      <span class="pill-sep"></span>
+      <button class="pb" id="hb-expand" title="Pencereyi büyüt"><i data-icon="win-max" data-size="14"></i></button>
+      <button class="pb red" id="hb-disconnect" title="Bağlantıyı kes"><i data-icon="power" data-size="17"></i></button>
+    </div>
     <div id="drop-hint" class="drop-hint" hidden><i data-icon="download" data-size="34"></i>Göndermek için bırak</div>
 
     <!-- Settings -->

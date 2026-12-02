@@ -48,7 +48,7 @@ pub struct Session {
     conn: Connection,
     send: Mutex<SendStream>,
     recv: Mutex<RecvStream>,
-    granted: Permissions,
+    granted: std::sync::Mutex<Permissions>,
     peer: NodeId,
 }
 
@@ -111,7 +111,7 @@ pub(crate) async fn client_handshake(
         conn,
         send: Mutex::new(send),
         recv: Mutex::new(recv),
-        granted,
+        granted: std::sync::Mutex::new(granted),
         peer,
     })
 }
@@ -168,7 +168,13 @@ impl Session {
     }
 
     pub fn granted(&self) -> Permissions {
-        self.granted
+        *self.granted.lock().unwrap()
+    }
+
+    /// Change the permissions for the rest of the session. The host enforces
+    /// them; the viewer mirrors what the host announced.
+    pub fn set_granted(&self, granted: Permissions) {
+        *self.granted.lock().unwrap() = granted;
     }
 
     /// Currently selected network path and its RTT.
@@ -363,7 +369,7 @@ impl IncomingSession {
             conn,
             send: Mutex::new(send),
             recv: Mutex::new(recv),
-            granted,
+            granted: std::sync::Mutex::new(granted),
             peer,
         })
     }

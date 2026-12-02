@@ -798,6 +798,10 @@ impl Chat {
     async fn handle(self: Arc<Self>, msg: ControlMessage) -> Result<()> {
         match msg {
             ControlMessage::Text(t) => println!("< {t}"),
+            ControlMessage::PermissionsChanged(p) => {
+                self.session.set_granted(p);
+                println!("* permissions changed: {}", describe_permissions(p));
+            }
             ControlMessage::Ping { nonce } => {
                 self.session.send(&ControlMessage::Pong { nonce }).await?
             }

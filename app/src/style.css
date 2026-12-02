@@ -258,7 +258,34 @@ dialog.settings-modal[open] { display: grid; }
 .hosting h1 { font-size: 24px; margin-top: 18px; }
 .hosting .hero-sub { margin-top: 2px; }
 .hosting .chips { margin: 16px 0 14px; }
-.hosting button { margin-top: 18px; }
+.h-hint { color: var(--muted); font-size: 12.5px; margin-top: 18px !important; }
+.h-tiles { width: min(460px, 100%); margin-top: 10px; }
+.h-tiles .tile:not([aria-pressed=true]):not(:disabled) .tick { border-color: var(--red); }
+.h-transfers { width: min(460px, 100%); text-align: left; }
+.h-transfers:empty { display: none; }
+.h-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-top: 18px; }
+
+/* Compact host bar: the whole window becomes a small always-on-top strip. */
+.host-bar {
+  position: fixed; inset: 0; display: flex; align-items: center; gap: 2px; padding: 0 6px;
+  background: var(--side); user-select: none;
+}
+.hb-peer { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; height: 100%; padding-left: 6px; cursor: grab; }
+.hb-peer * { pointer-events: none; }
+.hb-text { display: grid; min-width: 0; line-height: 1.2; }
+.hb-text strong { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hb-text small { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.live-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--faint); }
+.live-dot.on { background: var(--green); box-shadow: 0 0 0 0 rgb(52 211 153 / .5); animation: live 1.6s infinite; }
+@keyframes live { 100% { box-shadow: 0 0 0 7px rgb(52 211 153 / 0); } }
+body.compact { background: transparent; }
+body.compact .app, body.compact #viewer, body.compact .toasts, body.compact .drop-hint { display: none !important; }
+body.compact .host-bar { display: flex !important; }
+/* Viewer: what the host allows, read only. */
+.pb.status { display: grid; place-items: center; cursor: default; }
+.pb.status:hover { background: transparent; color: var(--muted); }
+.pb.status.active:hover { background: var(--accent-soft); color: var(--text); }
+.pb.status.disabled { opacity: .3; }
 .pulse {
   width: 64px; height: 64px; border-radius: 20px; display: grid; place-items: center; color: var(--green);
   background: rgb(52 211 153 / .1); border: 1px solid rgb(52 211 153 / .35); animation: pulse 2s infinite;
@@ -308,6 +335,7 @@ dialog.settings-modal[open] { display: grid; }
   background: var(--red); transform: rotate(-40deg);
 }
 .pb:disabled { opacity: .3; }
+.host-bar .pb.off .ic { color: var(--faint); }
 .pb.red:hover { background: rgb(240 86 106 / .18); color: #ff8a98; }
 .pb.wc-close:hover { background: #c42b1c; color: #fff; }
 .pill-select {

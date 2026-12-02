@@ -51,6 +51,8 @@ pub struct SessionInfo {
     pub role: Role,
     pub peer: String,
     pub granted: Permissions,
+    /// What the viewer asked for: the most the host can switch on.
+    pub requested: Permissions,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -88,8 +90,8 @@ pub struct Active {
     incoming: Mutex<HashMap<u64, FileOffer>>,
     next_offer: AtomicU64,
     clipboard: Mutex<ClipboardState>,
-    /// Viewer muted the host's audio locally.
-    muted: Arc<std::sync::atomic::AtomicBool>,
+    /// What the viewer asked for; the host never grants more.
+    requested: Permissions,
 }
 
 #[derive(Default)]
@@ -215,9 +217,10 @@ impl Core {
             incoming.reject(RejectReason::UserDeclined).await;
             return Ok(());
         };
-        let granted = peerdesk_net::intersect(grant, incoming.requested);
+        let requested = incoming.requested;
+        let granted = peerdesk_net::intersect(grant, requested);
         let session = incoming.accept(granted).await?;
-        self.start_session(session, Role::Host).await;
+        self.start_session(session, Role::Host, requested).await;
         Ok(())
     }
 
@@ -246,16 +249,24 @@ impl Core {
                 });
             }
         };
-        Ok(self.start_session(session, Role::Viewer).await)
+        Ok(self
+            .start_session(session, Role::Viewer, Permissions::FULL)
+            .await)
     }
 
-    async fn start_session(self: &Arc<Self>, session: Session, role: Role) -> SessionInfo {
+    async fn start_session(
+        self: &Arc<Self>,
+        session: Session,
+        role: Role,
+        requested: Permissions,
+    ) -> SessionInfo {
         let node = self.node().await.expect("node exists while sessions run");
         let session = Arc::new(session);
         let info = SessionInfo {
             role,
             peer: session.peer().to_string(),
             granted: session.granted(),
+            requested,
         };
         let active = Arc::new(Active {
             session: session.clone(),
@@ -271,7 +282,7 @@ impl Core {
             incoming: Mutex::new(HashMap::new()),
             next_offer: AtomicU64::new(0),
             clipboard: Mutex::new(ClipboardState::default()),
-            muted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            requested,
         });
         *self.active.lock().unwrap() = Some(active.clone());
         let devices = {
@@ -300,9 +311,8 @@ impl Core {
             };
             me.end_session(&active, &reason).await;
         });
-        if session.granted().clipboard {
-            self.spawn_clipboard_sync();
-        }
+        // Runs all session long; sends only while the clipboard permission is on.
+        self.spawn_clipboard_sync();
         if role == Role::Host
             && let Some(node) = self.node.read().await.clone()
         {
@@ -437,6 +447,10 @@ impl Core {
                 self.emit("file-delivered", id);
             }
             ControlMessage::Text(t) => self.emit("text", t),
+            ControlMessage::PermissionsChanged(p) if a.role == Role::Viewer => {
+                s.set_granted(p);
+                self.emit("permissions", p);
+            }
             _ => {}
         }
         Ok(())
@@ -490,19 +504,33 @@ impl Core {
         });
         let mut tasks = vec![video];
         if settings.audio {
-            tasks.push(tauri::async_runtime::spawn(play_audio(
-                a.session.clone(),
-                a.muted.clone(),
-            )));
+            tasks.push(tauri::async_runtime::spawn(play_audio(a.session.clone())));
         }
         *a.view_tasks.lock().unwrap() = tasks;
         Ok(())
     }
 
-    /// Mute or unmute the host's audio on this side.
-    pub fn set_muted(&self, muted: bool) -> Result<()> {
-        self.active()?.muted.store(muted, Ordering::Relaxed);
-        Ok(())
+    /// Host: change what the viewer may do, effective immediately. Never more
+    /// than the viewer asked for; viewing the screen stays on.
+    pub async fn set_permissions(&self, wanted: Permissions) -> Result<Permissions> {
+        let a = self.active()?;
+        anyhow::ensure!(
+            a.role == Role::Host,
+            "only the shared side changes permissions"
+        );
+        let mut p = peerdesk_net::intersect(wanted, a.requested);
+        p.view = a.session.granted().view;
+        a.session.set_granted(p);
+        if !p.control {
+            // Dropping the injector releases every key and button still held.
+            #[cfg(windows)]
+            a.input.lock().unwrap().take();
+        }
+        a.session
+            .send(&ControlMessage::PermissionsChanged(p))
+            .await?;
+        self.emit("permissions", p);
+        Ok(p)
     }
 
     pub async fn request_keyframe(&self) -> Result<()> {
@@ -656,6 +684,7 @@ impl Core {
                     changed
                 };
                 if changed
+                    && a.session.granted().clipboard
                     && a.session
                         .send(&ControlMessage::Clipboard(text))
                         .await
@@ -703,7 +732,7 @@ impl Active {
 }
 
 /// Decode the host's audio datagrams and play them.
-async fn play_audio(session: Arc<Session>, muted: Arc<std::sync::atomic::AtomicBool>) {
+async fn play_audio(session: Arc<Session>) {
     let Ok(mut receiver) = AudioReceiver::new() else {
         return;
     };
@@ -714,7 +743,7 @@ async fn play_audio(session: Arc<Session>, muted: Arc<std::sync::atomic::AtomicB
     let mut pcm = Vec::new();
     while let Some(d) = session.recv_datagram().await {
         pcm.clear();
-        if receiver.on_datagram(&d, &mut pcm).is_some() && !muted.load(Ordering::Relaxed) {
+        if receiver.on_datagram(&d, &mut pcm).is_some() {
             #[cfg(windows)]
             playback.push(&pcm);
         }

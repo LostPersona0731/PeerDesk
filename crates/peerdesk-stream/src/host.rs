@@ -118,7 +118,9 @@ impl ScreenHost {
         });
 
         // Audio is best effort: no output device must not stop the video.
-        let audio = if req.audio && session.granted().audio {
+        // Captured whenever asked for; only sent while the audio permission is on,
+        // so the host can switch it on and off during the session.
+        let audio = if req.audio {
             match crate::audio::AudioHost::start(session.clone()) {
                 Ok(a) => Some(a),
                 Err(e) => {

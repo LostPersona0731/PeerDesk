@@ -1,6 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
+import {
+  currentMonitor,
+  getCurrentWindow,
+  LogicalSize,
+  PhysicalPosition,
+  type PhysicalSize,
+  UserAttentionType,
+} from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { hydrateIcons, icon } from "./icons";
 import { type Fit, Viewer } from "./viewer";
@@ -41,6 +48,8 @@ interface SessionInfo {
   role: "viewer" | "host";
   peer: string;
   granted: Permissions;
+  /** What the viewer asked for: the most the host can switch on. */
+  requested: Permissions;
 }
 interface MonitorDesc {
   index: number;
@@ -529,18 +538,6 @@ listen<{ request_id: number; peer: string; requested: Permissions }>("incoming",
 
 // ----- session -----
 
-const PERM_CHIPS: [keyof Permissions, string, string][] = [
-  ["view", "monitor", "Ekranı görüyor"],
-  ["control", "mouse", "Fare ve klavye"],
-  ["file_transfer", "folder", "Dosya aktarımı"],
-  ["clipboard", "clipboard", "Kopyala / yapıştır"],
-  ["audio", "volume", "Ses"],
-];
-
-/** Viewer-side switches, changeable during the session. */
-let controlOn = true;
-let audioOn = true;
-
 listen<SessionInfo>("session-started", async ({ payload }) => {
   session = payload;
   screen = null;
@@ -551,8 +548,6 @@ listen<SessionInfo>("session-started", async ({ payload }) => {
     $("#stage-msg").textContent = payload.granted.view ? "Görüntü bekleniyor…" : "Ekran izni verilmedi.";
     $("#stage-msg").hidden = false;
     $("#viewer").hidden = false;
-    controlOn = true;
-    audioOn = true;
     renderSwitches();
     viewer.attachInput();
     viewer.setFit(currentFit());
@@ -568,23 +563,18 @@ listen<SessionInfo>("session-started", async ({ payload }) => {
     $<HTMLCanvasElement>("#screen").focus();
   } else {
     $("#h-peer").textContent = nameOf(payload.peer);
-    const chips = $("#h-perms");
-    chips.replaceChildren();
-    for (const [k, ic, label] of PERM_CHIPS) {
-      if (!payload.granted[k]) continue;
-      const c = document.createElement("span");
-      c.className = "chip";
-      c.innerHTML = icon(ic, 13);
-      c.append(label);
-      chips.append(c);
-    }
-    $("#h-watch").textContent = "Ekran şu an paylaşılmıyor.";
+    $("#hb-peer").textContent = nameOf(payload.peer);
+    renderWatching(false);
+    renderHostPerms();
     showPage("hosting");
+    // The full window gives way to a small bar that stays on top.
+    await enterCompact();
   }
 });
 
-listen<string>("session-ended", ({ payload }) => {
+listen<string>("session-ended", async ({ payload }) => {
   session = null;
+  await leaveCompact();
   viewer.stop();
   setFullscreen(false);
   $("#viewer").hidden = true;
@@ -593,9 +583,127 @@ listen<string>("session-ended", ({ payload }) => {
   toast(payload === "disconnected" ? "Bağlantı kapatıldı." : `Bağlantı bitti: ${payload}`);
 });
 
-listen<boolean>("host-watching", ({ payload }) => {
-  $("#h-watch").textContent = payload ? "Ekranın şu an paylaşılıyor." : "Ekran şu an paylaşılmıyor.";
+listen<boolean>("host-watching", ({ payload }) => renderWatching(payload));
+
+function renderWatching(on: boolean) {
+  $("#h-watch").textContent = on ? "Ekranın şu an paylaşılıyor." : "Ekran şu an paylaşılmıyor.";
+  $("#hb-state").textContent = on ? "ekranını görüyor" : "bağlı";
+  $("#hb-dot").classList.toggle("on", on);
+}
+
+// ----- permissions (changed live by the shared side) -----
+
+const PERM_NAMES: Record<string, string> = {
+  control: "Fare ve klavye",
+  file_transfer: "Dosya aktarımı",
+  clipboard: "Kopyala / yapıştır",
+  audio: "Ses",
+};
+const LIVE_PERMS = ["control", "file_transfer", "clipboard", "audio"] as const;
+
+/** Host: switches on the hosting page and the small bar. */
+function renderHostPerms() {
+  if (session?.role !== "host") return;
+  for (const el of document.querySelectorAll<HTMLButtonElement>("[data-hperm]")) {
+    const k = el.dataset.hperm as (typeof LIVE_PERMS)[number];
+    const asked = session.requested[k];
+    const on = session.granted[k];
+    el.disabled = !asked;
+    el.setAttribute("aria-pressed", String(on));
+    el.classList.toggle("active", on);
+    el.classList.toggle("off", asked && !on);
+    el.title = !asked
+      ? `${PERM_NAMES[k]}: istenmedi`
+      : on
+        ? `${PERM_NAMES[k]} açık. Kapatmak için tıkla.`
+        : `${PERM_NAMES[k]} kapalı. Açmak için tıkla.`;
+  }
+}
+
+for (const el of document.querySelectorAll<HTMLButtonElement>("[data-hperm]")) {
+  el.onclick = async () => {
+    if (session?.role !== "host") return;
+    const k = el.dataset.hperm as (typeof LIVE_PERMS)[number];
+    const want = { ...session.granted, [k]: !session.granted[k] };
+    try {
+      session.granted = await invoke<Permissions>("set_permissions", { permissions: want });
+    } catch (e) {
+      toast(`Değiştirilemedi: ${e}`);
+    }
+    renderHostPerms();
+  };
+}
+
+listen<Permissions>("permissions", ({ payload }) => {
+  if (!session) return;
+  const before = session.granted;
+  session.granted = payload;
+  if (session.role === "host") {
+    renderHostPerms();
+    return;
+  }
+  // Viewer: tell what the other side changed.
+  for (const k of LIVE_PERMS) {
+    if (before[k] !== payload[k]) {
+      toast(`Karşı taraf şunu ${payload[k] ? "açtı" : "kapattı"}: ${PERM_NAMES[k]}`);
+    }
+  }
+  if (!payload.file_transfer) $("#float-transfers").hidden = true;
+  $("#v-files").hidden = !payload.file_transfer;
+  renderSwitches();
 });
+
+// ----- compact host bar -----
+
+const BAR = { w: 440, h: 52 };
+let saved: { size: PhysicalSize; pos: PhysicalPosition; max: boolean } | null = null;
+
+async function enterCompact() {
+  if (document.body.classList.contains("compact")) return;
+  try {
+    const max = await win.isMaximized();
+    saved = { size: await win.innerSize(), pos: await win.outerPosition(), max };
+    if (max) await win.unmaximize();
+    document.body.classList.add("compact");
+    $("#host-bar").hidden = false;
+    await win.setResizable(false);
+    await win.setMinSize(new LogicalSize(BAR.w, BAR.h));
+    await win.setSize(new LogicalSize(BAR.w, BAR.h));
+    await win.setAlwaysOnTop(true);
+    const mon = await currentMonitor();
+    if (mon) {
+      const sf = mon.scaleFactor;
+      const x = mon.position.x + (mon.size.width - BAR.w * sf) / 2;
+      const y = mon.position.y + 10 * sf;
+      await win.setPosition(new PhysicalPosition(Math.round(x), Math.round(y)));
+    }
+  } catch (e) {
+    console.warn("compact", e);
+  }
+}
+
+async function leaveCompact() {
+  if (!document.body.classList.contains("compact")) return;
+  document.body.classList.remove("compact");
+  $("#host-bar").hidden = true;
+  try {
+    await win.setAlwaysOnTop(false);
+    await win.setResizable(true);
+    await win.setMinSize(new LogicalSize(720, 520));
+    if (saved) {
+      await win.setSize(saved.size);
+      await win.setPosition(saved.pos);
+      if (saved.max) await win.maximize();
+    }
+  } catch (e) {
+    console.warn("expand", e);
+  }
+  saved = null;
+}
+
+$("#hb-expand").onclick = () => leaveCompact();
+$("#h-compact").onclick = () => enterCompact();
+$("#hb-disconnect").onclick = () => disconnect();
 
 listen<ScreenInfo>("screen-info", ({ payload }) => {
   screen = payload;
@@ -644,45 +752,28 @@ setInterval(() => session?.role === "viewer" && renderStats(), 1000);
 
 // ----- viewer toolbar -----
 
+/** Viewer: read-only lights for what the shared side allows right now. */
 function renderSwitches() {
   const g = session?.granted;
-  const ctl = $<HTMLButtonElement>("#v-control");
-  ctl.disabled = !g?.control;
-  ctl.classList.toggle("active", !!g?.control && controlOn);
-  ctl.classList.toggle("off", !!g?.control && !controlOn);
-  ctl.title = !g?.control
-    ? "Fare ve klavye izni verilmedi"
-    : controlOn
-      ? "Fare ve klavye açık: kapatmak için tıkla"
-      : "Fare ve klavye kapalı: sadece izliyorsun";
-  viewer.control = !!g?.control && controlOn;
+  const ctl = $("#v-control");
+  ctl.classList.toggle("active", !!g?.control);
+  ctl.classList.toggle("off", !g?.control);
+  ctl.title = g?.control
+    ? "Fare ve klavye: karşı taraf izin verdi"
+    : "Fare ve klavye kapalı: karşı taraf izin vermedi, sadece izliyorsun";
+  if (viewer.control && !g?.control) viewer.releaseAll();
+  viewer.control = !!g?.control;
 
-  const hasAudio = !!g?.audio && settings.audio && (screen?.audio ?? true);
-  const au = $<HTMLButtonElement>("#v-audio");
-  au.disabled = !hasAudio;
-  au.classList.toggle("active", hasAudio && audioOn);
-  au.classList.toggle("off", hasAudio && !audioOn);
-  au.title = !g?.audio
-    ? "Ses izni verilmedi"
-    : !settings.audio
-      ? "Ses aktarımı ayarlardan kapalı"
-      : audioOn
-        ? "Ses açık: kapatmak için tıkla"
-        : "Ses kapalı";
+  const au = $("#v-audio");
+  const on = !!g?.audio && settings.audio && (screen?.audio ?? true);
+  au.classList.toggle("active", on);
+  au.classList.toggle("off", !on);
+  au.title = !settings.audio
+    ? "Ses aktarımı senin ayarlarında kapalı"
+    : g?.audio
+      ? "Ses: karşı taraf izin verdi"
+      : "Ses kapalı: karşı taraf izin vermedi";
 }
-
-$("#v-control").onclick = () => {
-  if (controlOn) viewer.releaseAll();
-  controlOn = !controlOn;
-  renderSwitches();
-  $<HTMLCanvasElement>("#screen").focus();
-};
-$("#v-audio").onclick = async () => {
-  audioOn = !audioOn;
-  renderSwitches();
-  await invoke("set_muted", { muted: !audioOn }).catch((e) => toast(String(e)));
-  $<HTMLCanvasElement>("#screen").focus();
-};
 
 function currentFit(): Fit {
   const f = localStorage.getItem("fit");
@@ -815,6 +906,7 @@ function renderTransferList(list: HTMLElement) {
 function renderTransfers() {
   renderTransferList($("#transfer-list"));
   renderTransferList($("#float-list"));
+  renderTransferList($("#h-transfers"));
   $("#transfers-section").hidden = transfers.size === 0;
   if (transfers.size && session?.role === "viewer") $("#float-transfers").hidden = false;
 }
@@ -860,7 +952,9 @@ listen<number>("file-cancelled", ({ payload }) => {
   if (dlg.open && dlg.dataset.id === String(payload)) dlg.close();
 });
 
-listen<FileOffer>("file-offer", ({ payload }) => {
+listen<FileOffer>("file-offer", async ({ payload }) => {
+  // The small bar has no room for the question.
+  await leaveCompact();
   const dlg = $<HTMLDialogElement>("#file-dlg");
   dlg.dataset.id = String(payload.id);
   $("#f-summary").textContent = `${nameOf(session?.peer ?? "")} ${payload.files.length} dosya göndermek istiyor (${fmtBytes(payload.total_bytes)}).`;

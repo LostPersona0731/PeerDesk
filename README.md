@@ -42,7 +42,8 @@ npm run tauri build             # kurulum dosyası (NSIS)
 
 - **Bu cihaz**: ID her zaman görünür; karşı tarafa bu verilir. IP adresi hiçbir yerde gösterilmez.
 - **Bağlan**: karşı tarafın ID'sini yapıştır. Karşı tarafta onay penceresi açılır; ekran her zaman paylaşılır; fare/klavye, dosya, pano ve ses izinlerini o seçer. Parola açıksa önce parola sorulur.
-- **İzleme**: görüntü WebCodecs ile çözülür. Üstte kendiliğinden gizlenen araç çubuğu: bağlantı kalitesi ışığı ve gecikme, fare/klavye ve ses aç-kapa, ekran seçimi, görüntü boyutu (Sığdır: ekranın tamamı, kenarda siyah şerit; Uzat; Gerçek boyut), dosyalar, tam ekran (F11). Üzerine gelince fps, bant genişliği ve doğrudan / röle bilgisi görünür.
+- **Paylaşan taraf**: bağlantı kabul edilince pencere ekranın üstünde, her zaman önde duran küçük bir çubuğa dönüşür. Fare/klavye, dosya, pano ve ses buradan anında açılıp kapatılır; kapatılan şey hemen durur (basılı tuşlar bırakılır). Karşı tarafın istemediği izin açılamaz. Büyüt düğmesi tam pencereye döner.
+- **İzleme**: görüntü WebCodecs ile çözülür. Üstte kendiliğinden gizlenen araç çubuğu: bağlantı kalitesi ışığı ve gecikme, karşı tarafın verdiği izinlerin durumu (fare/klavye, ses; değişince bildirim gelir), ekran seçimi, görüntü boyutu (Sığdır: ekranın tamamı, kenarda siyah şerit; Uzat; Gerçek boyut), dosyalar, tam ekran (F11). Üzerine gelince fps, bant genişliği ve doğrudan / röle bilgisi görünür.
 - **Dosyalar**: bağlıyken dosyaları pencereye sürükle. Karşı taraf kabul edince gönderilir; inenler `İndirilenler\PeerDesk` klasörüne gider.
 - **Pano**: izin verildiyse kopyalanan metin iki yönde eşitlenir (bağlantıdan önceki içerik gönderilmez).
 - **Rehber ve ayarlar**: sık bağlanılan ID'ler isimle kaydedilir. Ayarlarda parola, gizli mod, kendi röle sunucusu, GPU kodlama, ses ve indirme klasörü.
@@ -114,7 +115,7 @@ Diğer seçenekler: `peerdesk id --regenerate` (yeni ID), `--relay <URL>` (kendi
 
 ## Güvenlik
 
-- **Onay her zaman gerekir.** `listen` her bağlantı isteğinde sorar: `y` tam izin, `v` sadece izleme, `n` ret. Verilecek izinler `--allow view,control,files,clipboard` ile sınırlanır.
+- **Onay her zaman gerekir.** `listen` her bağlantı isteğinde sorar: `y` tam izin, `v` sadece izleme, `n` ret. Verilecek izinler `--allow view,control,files,clipboard,audio` ile sınırlanır.
 - **Parola (isteğe bağlı ek kilit):** `--require-password` ile açılır, önce parola sonra onay istenir.
   - Tek kullanımlık parola: 6 hane, her açılışta ve her başarılı kullanımda değişir. `listen` ekrana yazar.
   - Kalıcı parola: `peerdesk password` ile belirlenir, `peerdesk password --clear` ile silinir. Sadece Argon2id hash'i saklanır.
