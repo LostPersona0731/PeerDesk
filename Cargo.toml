@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/shadow-lo/PeerDesk"
-rust-version = "1.85"
+rust-version = "1.91"
 
 [workspace.dependencies]
 peerdesk-proto = { path = "crates/peerdesk-proto" }
@@ -20,6 +20,10 @@ peerdesk-transfer = { path = "crates/peerdesk-transfer" }
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", features = ["use-std"] }
 thiserror = "2"
+iroh = "1.5"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "time", "sync"] }
+anyhow = "1"
+tracing = "0.1"
 
 [workspace.lints.rust]
 unsafe_code = "warn"

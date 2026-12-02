@@ -8,6 +8,13 @@ rust-version.workspace = true
 
 [dependencies]
 peerdesk-proto.workspace = true
+iroh.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

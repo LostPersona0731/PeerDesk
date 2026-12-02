@@ -17,6 +17,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde.workspace = true
 peerdesk-proto.workspace = true
+peerdesk-net.workspace = true
 
 [lints]
 workspace = true

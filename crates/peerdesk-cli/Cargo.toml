@@ -12,6 +12,11 @@ path = "src/main.rs"
 
 [dependencies]
 peerdesk-proto.workspace = true
+peerdesk-net.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+clap = { version = "4", features = ["derive"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [lints]
 workspace = true

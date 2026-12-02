@@ -8,7 +8,7 @@ Açık kaynaklı, sunucusuz (P2P) uzak masaüstü ve büyük dosya aktarım uygu
 - **Büyük dosya aktarımı**: BLAKE3 doğrulamalı, kaldığı yerden devam eden aktarım.
 - **Hafif**: Rust + Tauri.
 
-> Durum: **Aşama 0** — proje iskeleti. Ayrıntılı yol haritası için [PLAN.md](PLAN.md).
+> Durum: **Aşama 1** — ID ile P2P bağlantı (CLI). Ayrıntılı yol haritası için [PLAN.md](PLAN.md).
 
 ## Proje yapısı
 
@@ -36,6 +36,22 @@ npm install
 npm run tauri dev               # uygulamayı geliştirme modunda aç
 npm run tauri build             # kurulum dosyası (NSIS)
 ```
+
+## Bağlantı testi (CLI)
+
+İki bilgisayarda:
+
+```powershell
+# 1. bilgisayar: ID'yi göster ve bağlantı bekle
+cargo run -p peerdesk-cli -- listen
+
+# 2. bilgisayar: 1. bilgisayarın ID'sine bağlan
+cargo run -p peerdesk-cli -- connect <ID>
+```
+
+Bağlanınca ping süresi ve bağlantı türü (`direct P2P` veya `relay`) yazılır. Sonra yazdığın satırlar karşıya gider. Komutlar: `/ping`, `/path`, `/quit`.
+
+Diğer seçenekler: `peerdesk id --regenerate` (yeni ID), `--relay <URL>` (kendi relay sunucun), `--no-relay`.
 
 ## Gizlilik ve ağ
 

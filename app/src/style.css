@@ -66,3 +66,4 @@ button {
 }
 button:disabled, input:disabled { opacity: 0.5; cursor: not-allowed; }
 .brand { display: flex; align-items: center; gap: 10px; }
+.row .id { flex: 1; font-size: 12px; }
