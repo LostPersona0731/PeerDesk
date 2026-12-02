@@ -224,6 +224,19 @@ impl Session {
         Ok(Some(s.read_to_end(max).await?))
     }
 
+    /// Send an unreliable datagram (audio). Dropped silently when the path is
+    /// congested or the datagram does not fit.
+    pub fn send_datagram(&self, data: Vec<u8>) -> Result<()> {
+        self.conn
+            .send_datagram(bytes::Bytes::from(data))
+            .context("send datagram")
+    }
+
+    /// Next datagram; `None` once the connection is closed.
+    pub async fn recv_datagram(&self) -> Option<Vec<u8>> {
+        self.conn.read_datagram().await.ok().map(|b| b.to_vec())
+    }
+
     pub fn close(&self) {
         self.conn.close(0u32.into(), b"bye");
     }

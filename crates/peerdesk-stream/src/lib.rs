@@ -7,7 +7,10 @@
 //!
 //! Viewer: reads frame streams, acknowledges each, hands the payload to a decoder.
 
+pub mod audio;
 pub mod host;
+pub mod rate;
+mod usage;
 pub mod viewer;
 
 /// Frames sent but not yet acknowledged by the viewer.

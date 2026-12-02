@@ -91,6 +91,24 @@ impl Encoder for OpenH264Encoder {
         self.force_keyframe = true;
     }
 
+    #[allow(unsafe_code)]
+    fn set_bitrate(&mut self, kbps: u32) -> Result<()> {
+        use openh264_sys2::{ENCODER_OPTION_BITRATE, SBitrateInfo, SPATIAL_LAYER_ALL};
+        let mut info = SBitrateInfo {
+            iLayer: SPATIAL_LAYER_ALL,
+            iBitrate: i32::try_from(kbps.saturating_mul(1000)).unwrap_or(i32::MAX),
+        };
+        // SAFETY: plain C struct passed by pointer to the initialised encoder.
+        let rc = unsafe {
+            self.enc
+                .raw_api()
+                .set_option(ENCODER_OPTION_BITRATE, (&raw mut info).cast())
+        };
+        anyhow::ensure!(rc == 0, "openh264 rejected bitrate {kbps} kbit/s ({rc})");
+        self.cfg.bitrate_kbps = kbps;
+        Ok(())
+    }
+
     fn config(&self) -> EncoderConfig {
         self.cfg
     }

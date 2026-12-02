@@ -154,6 +154,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "arrayref"
+version = "0.3.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76a2e8124351fda1ef8aaaa3bbd7ebbcb486bbcd4225aca0aa0d84bb2db8fecb"
+
+[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3414,6 +3420,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "num-complex"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73f88a1307638156682bada9d7604135552957b7818057dcef22705b4d509495"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3828,6 +3843,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "peerdesk-audio"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tracing",
+ "unsafe-libopus",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "peerdesk-capture"
 version = "0.1.0"
 dependencies = [
@@ -3842,6 +3867,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "peerdesk-audio",
+ "peerdesk-capture",
  "peerdesk-codec",
  "peerdesk-input",
  "peerdesk-net",
@@ -3861,6 +3888,10 @@ dependencies = [
  "fast_image_resize",
  "openh264",
  "openh264-sys2",
+ "tracing",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "yuv",
 ]
 
 [[package]]
@@ -3879,6 +3910,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "argon2",
+ "bytes",
  "getrandom 0.3.4",
  "iroh",
  "peerdesk-proto",
@@ -3904,12 +3936,14 @@ name = "peerdesk-stream"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "peerdesk-audio",
  "peerdesk-capture",
  "peerdesk-codec",
  "peerdesk-net",
  "peerdesk-proto",
  "tokio",
  "tracing",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -6214,6 +6248,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "unsafe-libopus"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c757408e7256c910343c7b215c8c8b878948630eecc774baabcca0972376eb73"
+dependencies = [
+ "arrayref",
+ "num-complex",
+ "num-traits",
+]
+
+[[package]]
 name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7222,6 +7267,15 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "synstructure 0.14.0",
+]
+
+[[package]]
+name = "yuv"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2145858fb536669bf8eef4ddfdd3dee3504239af508c4468705c4dc4d518112"
+dependencies = [
+ "num-traits",
 ]
 
 [[package]]

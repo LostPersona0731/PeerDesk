@@ -15,6 +15,7 @@ peerdesk-net = { path = "crates/peerdesk-net" }
 peerdesk-capture = { path = "crates/peerdesk-capture" }
 peerdesk-codec = { path = "crates/peerdesk-codec" }
 peerdesk-input = { path = "crates/peerdesk-input" }
+peerdesk-audio = { path = "crates/peerdesk-audio" }
 peerdesk-transfer = { path = "crates/peerdesk-transfer" }
 peerdesk-stream = { path = "crates/peerdesk-stream" }
 

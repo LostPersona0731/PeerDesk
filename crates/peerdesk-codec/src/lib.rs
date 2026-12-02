@@ -4,9 +4,30 @@
 //! x264 and NVENC backends plug in behind the same [`Encoder`] trait later.
 
 mod h264;
+#[cfg(windows)]
+mod mf;
 mod scale;
 
 pub use h264::{OpenH264Decoder, OpenH264Encoder};
+/// Hybrid-GPU laptops (NVIDIA Optimus, AMD PowerXpress) run programs on the
+/// integrated GPU unless the executable exports these symbols. NVIDIA's
+/// encoder refuses to start otherwise. Executables export them with
+/// `/EXPORT:NvOptimusEnablement /EXPORT:AmdPowerXpressRequestHighPerformance`
+/// (see their build.rs).
+#[cfg(windows)]
+#[allow(unsafe_code, non_upper_case_globals)]
+#[unsafe(no_mangle)]
+#[used]
+pub static NvOptimusEnablement: u32 = 1;
+
+#[cfg(windows)]
+#[allow(unsafe_code, non_upper_case_globals)]
+#[unsafe(no_mangle)]
+#[used]
+pub static AmdPowerXpressRequestHighPerformance: u32 = 1;
+
+#[cfg(windows)]
+pub use mf::{MfEncoder, hardware_encoder_name, hardware_encoder_names};
 pub use scale::{Scaler, fit_within};
 
 /// Available encoder backends.
@@ -29,6 +50,10 @@ pub struct EncoderConfig {
     pub bitrate_kbps: u32,
     /// Encoder threads; 0 = automatic.
     pub threads: u16,
+    /// Use H.264 High profile (CABAC, 8x8 transform: ~10-15% smaller at the
+    /// same quality). Only if the viewer's decoder supports it; openh264's
+    /// decoder does not handle CABAC reliably. Ignored by openh264.
+    pub high_profile: bool,
 }
 
 /// One encoded H.264 access unit (Annex B).
@@ -44,6 +69,8 @@ pub trait Encoder: Send {
     fn encode(&mut self, bgra: &[u8], timestamp_ms: u64) -> anyhow::Result<Option<EncodedFrame>>;
     /// Force the next frame to be a keyframe (new viewer, decoder error).
     fn request_keyframe(&mut self);
+    /// Change the target bitrate on the fly (adaptive bitrate).
+    fn set_bitrate(&mut self, kbps: u32) -> anyhow::Result<()>;
     fn config(&self) -> EncoderConfig;
 }
 
@@ -75,6 +102,7 @@ mod tests {
             fps: 30,
             bitrate_kbps: 2_000,
             threads: 1,
+            high_profile: false,
         })
         .unwrap();
         let mut dec = OpenH264Decoder::new().unwrap();
@@ -102,5 +130,68 @@ mod tests {
             }
         }
         assert!(decoded >= 9, "decoded {decoded}");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod hw_tests {
+    use super::*;
+
+    /// Runs on machines with a GPU encoder; skipped (passes) elsewhere, e.g. CI.
+    #[test]
+    fn hardware_encode_decode_roundtrip() {
+        let Some(name) = hardware_encoder_name() else {
+            eprintln!("no hardware encoder, skipping");
+            return;
+        };
+        let (w, h) = (1280u32, 720u32);
+        let mut enc = match MfEncoder::new(EncoderConfig {
+            width: w,
+            height: h,
+            fps: 60,
+            bitrate_kbps: 8_000,
+            threads: 0,
+            high_profile: false,
+        }) {
+            Ok(e) => e,
+            Err(e) => panic!("{name} found but unusable: {e:#}"),
+        };
+        let mut dec = OpenH264Decoder::new().unwrap();
+        let mut rgba = Vec::new();
+        let (mut decoded, mut keyframes) = (0, 0);
+        let mut times = Vec::new();
+        for i in 0..60u32 {
+            if i == 30 {
+                enc.set_bitrate(4_000).unwrap();
+                enc.request_keyframe();
+            }
+            let mut bgra = vec![0u8; (w * h * 4) as usize];
+            for (p, px) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let x = (p as u32 % w + i * 8) % w;
+                px.copy_from_slice(&[(x % 256) as u8, 80, 200, 255]);
+            }
+            let t = std::time::Instant::now();
+            let Some(frame) = enc.encode(&bgra, u64::from(i) * 16).unwrap() else {
+                continue;
+            };
+            times.push(t.elapsed());
+            keyframes += u32::from(frame.keyframe);
+            if let Some((dw, dh)) = dec.decode_rgba(&frame.data, &mut rgba).unwrap() {
+                assert_eq!((dw, dh), (w, h));
+                decoded += 1;
+                let (r, g) = (rgba[0], rgba[1]);
+                assert!((175..=225).contains(&r), "red={r}");
+                assert!((55..=105).contains(&g), "green={g}");
+            }
+        }
+        times.sort();
+        eprintln!("available: {:?}", hardware_encoder_names());
+        eprintln!(
+            "{}: decoded {decoded}/60, {keyframes} keyframes, median encode {:?}",
+            enc.name(),
+            times[times.len() / 2]
+        );
+        assert!(decoded >= 55, "decoded {decoded}");
+        assert!(keyframes >= 2, "first frame and requested keyframe");
     }
 }

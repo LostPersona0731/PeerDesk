@@ -8,9 +8,15 @@ rust-version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+tracing.workspace = true
 openh264-sys2 = "0.9.10"
 openh264 = "0.9.10"
 fast_image_resize = "6.2"
+yuv = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant"] }
+windows-core = "0.62"
 
 [lints]
 workspace = true

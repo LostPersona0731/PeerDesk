@@ -26,8 +26,8 @@ use peerdesk_net::{
     Node, NodeId, NodeOptions, PathKind, Rejected, RelayChoice, Session, identity, security,
 };
 use peerdesk_proto::{
-    ControlMessage, FileEntry, FileOffer, InputEvent, MouseButton, Permissions, RejectReason,
-    ScreenRequest,
+    ControlMessage, EncoderPreference, FileEntry, FileOffer, InputEvent, MouseButton, Permissions,
+    RejectReason, ScreenRequest,
 };
 use peerdesk_stream::host::ScreenHost;
 use peerdesk_transfer::Hash;
@@ -136,9 +136,22 @@ enum Cmd {
         /// Downscale to fit, e.g. 1920x1080 (default: native resolution).
         #[arg(long, value_parser = parse_resolution)]
         max_res: Option<(u32, u32)>,
-        /// Video bitrate in kbit/s (default: automatic).
+        /// Maximum video bitrate in kbit/s (default: automatic). The host adapts
+        /// below this to the network.
         #[arg(long, default_value_t = 0)]
         bitrate: u32,
+        /// Ask the host to encode on its GPU (NVENC / AMF / Quick Sync) if it has one.
+        #[arg(long, value_enum, default_value = "cpu")]
+        encoder: EncoderArg,
+        /// Do not stream the host's system audio.
+        #[arg(long)]
+        no_audio: bool,
+        /// Receive the audio but do not play it here.
+        #[arg(long)]
+        mute: bool,
+        /// Save the received audio as a WAV file.
+        #[arg(long)]
+        record_audio: Option<PathBuf>,
         /// Save a PNG of the decoded stream after ~2 seconds.
         #[arg(long)]
         snapshot: Option<PathBuf>,
@@ -149,6 +162,12 @@ enum Cmd {
         #[arg(long)]
         seconds: Option<u64>,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum EncoderArg {
+    Cpu,
+    Gpu,
 }
 
 type Stdin = Arc<Mutex<tokio::io::Lines<BufReader<tokio::io::Stdin>>>>;
@@ -232,6 +251,10 @@ async fn main() -> Result<()> {
             fps,
             max_res,
             bitrate,
+            encoder,
+            no_audio,
+            mute,
+            record_audio,
             snapshot,
             record,
             seconds,
@@ -249,8 +272,20 @@ async fn main() -> Result<()> {
                         max_width,
                         max_height,
                         bitrate_kbps: bitrate,
+                        encoder: match encoder {
+                            EncoderArg::Cpu => EncoderPreference::Cpu,
+                            EncoderArg::Gpu => EncoderPreference::Gpu,
+                        },
+                        // This tool decodes with openh264, which lacks reliable CABAC.
+                        high_profile: false,
+                        audio: !no_audio,
                     },
-                    ViewOpts { snapshot, record },
+                    ViewOpts {
+                        snapshot,
+                        record,
+                        play_audio: !no_audio && !mute,
+                        record_audio,
+                    },
                 )),
                 seconds,
             };
@@ -819,16 +854,34 @@ impl Chat {
                 }
             }
             ControlMessage::ScreenStarted(info) => println!(
-                "screen: {}x{} (source {}x{}), up to {} fps, {} kbit/s",
+                "screen: {}x{} (source {}x{}), up to {} fps, max {} kbit/s, encoder: {}",
                 info.width,
                 info.height,
                 info.source_width,
                 info.source_height,
                 info.max_fps,
-                info.bitrate_kbps
+                info.bitrate_kbps,
+                info.encoder
             ),
             ControlMessage::ScreenStopped { reason } => println!("screen stopped: {reason}"),
             ControlMessage::Input(ev) => self.on_input(ev),
+            ControlMessage::HostStats(s) => {
+                let path = self.session.path();
+                println!(
+                    "host:  cpu {:.1}%  ram {} MB  target {:.1} Mbit/s  path {}{}",
+                    s.cpu_percent,
+                    s.memory_mb,
+                    f64::from(s.target_kbps) / 1000.0,
+                    match path.kind {
+                        PathKind::Direct => "direct P2P",
+                        PathKind::Relay => "relay",
+                        PathKind::Unknown => "unknown",
+                    },
+                    path.rtt
+                        .map(|r| format!(" rtt {:.1} ms", ms(r)))
+                        .unwrap_or_default()
+                );
+            }
             other => println!("< {other:?}"),
         }
         Ok(())

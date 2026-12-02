@@ -1,7 +1,8 @@
 use std::{
+    collections::VecDeque,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -13,15 +14,20 @@ use peerdesk_codec::{
     Encoder, EncoderConfig, OpenH264Encoder, Scaler, default_bitrate_kbps, fit_within,
 };
 use peerdesk_net::Session;
-use peerdesk_proto::{ControlMessage, ScreenInfo, ScreenRequest, VideoFrameHeader};
+use peerdesk_proto::EncoderPreference;
+use peerdesk_proto::{ControlMessage, HostStats, ScreenInfo, ScreenRequest, VideoFrameHeader};
 use tokio::sync::mpsc;
 
-use crate::MAX_IN_FLIGHT;
+use crate::{MAX_IN_FLIGHT, rate::RateController};
 
 #[derive(Default)]
 struct Flow {
     sent: u64,
     acked: u64,
+    /// Frames not yet acknowledged: (seq, handed to network at, bytes, keyframe).
+    pending: VecDeque<(u64, Instant, usize, bool)>,
+    /// Created with the encoder; `None` while the bitrate is fixed.
+    rate: Option<RateController>,
 }
 
 struct Shared {
@@ -29,6 +35,8 @@ struct Shared {
     flow_cond: Condvar,
     stop: AtomicBool,
     keyframe: AtomicBool,
+    /// Bitrate the adaptive controller wants; the encoder thread applies it.
+    target_kbps: AtomicU32,
 }
 
 /// A running screen share. Stops when dropped.
@@ -37,6 +45,8 @@ pub struct ScreenHost {
     encoder_thread: Option<thread::JoinHandle<()>>,
     sender_task: tokio::task::JoinHandle<()>,
     capturer: Option<Capturer>,
+    audio: Option<crate::audio::AudioHost>,
+    stats_task: tokio::task::JoinHandle<()>,
 }
 
 impl ScreenHost {
@@ -52,10 +62,37 @@ impl ScreenHost {
             flow_cond: Condvar::new(),
             stop: AtomicBool::new(false),
             keyframe: AtomicBool::new(false),
+            target_kbps: AtomicU32::new(0),
         });
 
         // Encoder thread -> async sender. Small buffer: flow control lives in `Flow`.
         let (tx, mut rx) = mpsc::channel::<Outgoing>(4);
+
+        // Once a second: what this machine spends on the share.
+        let stats_task = tokio::spawn({
+            let (session, shared) = (session.clone(), shared.clone());
+            async move {
+                let mut usage = crate::usage::Usage::new();
+                let mut tick = tokio::time::interval(Duration::from_secs(1));
+                tick.tick().await;
+                loop {
+                    tick.tick().await;
+                    let (cpu_percent, memory_mb) = usage.sample();
+                    let stats = HostStats {
+                        cpu_percent,
+                        memory_mb,
+                        target_kbps: shared.target_kbps.load(Ordering::Relaxed),
+                    };
+                    if session
+                        .send(&ControlMessage::HostStats(stats))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        });
 
         let sender_task = tokio::spawn({
             let session = session.clone();
@@ -80,12 +117,26 @@ impl ScreenHost {
             }
         });
 
+        // Audio is best effort: no output device must not stop the video.
+        let audio = if req.audio {
+            match crate::audio::AudioHost::start(session.clone()) {
+                Ok(a) => Some(a),
+                Err(e) => {
+                    tracing::warn!("system audio unavailable: {e:#}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let audio_on = audio.is_some();
+
         let encoder_thread = thread::Builder::new()
             .name("peerdesk-encoder".into())
             .spawn({
                 let shared = shared.clone();
                 move || {
-                    if let Err(e) = encode_loop(&shared, &slot, req, &tx) {
+                    if let Err(e) = encode_loop(&shared, &slot, req, audio_on, &tx) {
                         tracing::warn!("screen encoder stopped: {e:#}");
                         let _ = tx.blocking_send(Outgoing::Stopped(format!("{e:#}")));
                     }
@@ -97,13 +148,25 @@ impl ScreenHost {
             encoder_thread: Some(encoder_thread),
             sender_task,
             capturer: Some(capturer),
+            audio,
+            stats_task,
         })
     }
 
     /// Viewer acknowledged frame `seq`.
     pub fn on_ack(&self, seq: u64) {
+        let now = Instant::now();
         let mut flow = self.shared.flow.lock().unwrap();
         flow.acked = flow.acked.max(seq);
+        while flow.pending.front().is_some_and(|p| p.0 <= seq) {
+            let (_, sent_at, bytes, keyframe) = flow.pending.pop_front().expect("checked");
+            if let Some(rate) = flow.rate.as_mut()
+                && let Some(kbps) = rate.on_ack(now, now - sent_at, bytes, keyframe)
+            {
+                tracing::debug!("adaptive bitrate: {kbps} kbit/s");
+                self.shared.target_kbps.store(kbps, Ordering::Relaxed);
+            }
+        }
         drop(flow);
         self.shared.flow_cond.notify_all();
     }
@@ -119,6 +182,7 @@ impl ScreenHost {
     fn shutdown(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
         self.shared.flow_cond.notify_all();
+        self.audio.take();
         if let Some(c) = self.capturer.take() {
             c.stop();
         }
@@ -126,6 +190,7 @@ impl ScreenHost {
             let _ = t.join();
         }
         self.sender_task.abort();
+        self.stats_task.abort();
     }
 }
 
@@ -145,9 +210,10 @@ fn encode_loop(
     shared: &Shared,
     slot: &peerdesk_capture::FrameSlot,
     req: ScreenRequest,
+    audio: bool,
     tx: &mpsc::Sender<Outgoing>,
 ) -> Result<()> {
-    let mut encoder: Option<OpenH264Encoder> = None;
+    let mut encoder: Option<Box<dyn Encoder>> = None;
     let mut scaler = Scaler::new();
     let started = Instant::now();
     let threads = thread::available_parallelism()
@@ -187,13 +253,23 @@ fn encode_loop(
             } else {
                 req.bitrate_kbps
             };
-            encoder = Some(OpenH264Encoder::new(EncoderConfig {
+            let cfg = EncoderConfig {
                 width: w,
                 height: h,
                 fps,
                 bitrate_kbps,
                 threads,
-            })?);
+                high_profile: req.high_profile,
+            };
+            // Drop the old encoder first: a GPU encoder session is a limited resource.
+            drop(encoder.take());
+            let (enc, encoder_name) = create_encoder(req.encoder, cfg)?;
+            encoder = Some(enc);
+            {
+                let mut flow = shared.flow.lock().unwrap();
+                flow.rate = Some(RateController::new(bitrate_kbps));
+            }
+            shared.target_kbps.store(bitrate_kbps, Ordering::Relaxed);
             let _ = tx.blocking_send(Outgoing::Info(ScreenInfo {
                 width: w,
                 height: h,
@@ -201,11 +277,17 @@ fn encode_loop(
                 source_height: frame.height,
                 max_fps: req.max_fps,
                 bitrate_kbps,
+                encoder: encoder_name,
+                audio,
             }));
         }
         let enc = encoder.as_mut().expect("encoder configured above");
         if shared.keyframe.swap(false, Ordering::Relaxed) {
             enc.request_keyframe();
+        }
+        let target = shared.target_kbps.load(Ordering::Relaxed);
+        if target != 0 && target != enc.config().bitrate_kbps {
+            enc.set_bitrate(target)?;
         }
 
         let t0 = Instant::now();
@@ -222,7 +304,10 @@ fn encode_loop(
         let seq = {
             let mut flow = shared.flow.lock().unwrap();
             flow.sent += 1;
-            flow.sent
+            let seq = flow.sent;
+            flow.pending
+                .push_back((seq, Instant::now(), encoded.data.len(), encoded.keyframe));
+            seq
         };
         let header = VideoFrameHeader {
             seq,
@@ -238,4 +323,27 @@ fn encode_loop(
             return Ok(()); // session gone
         }
     }
+}
+
+/// GPU encoder if asked for and available, otherwise openh264.
+fn create_encoder(
+    pref: EncoderPreference,
+    cfg: EncoderConfig,
+) -> Result<(Box<dyn Encoder>, String)> {
+    #[cfg(windows)]
+    if pref == EncoderPreference::Gpu {
+        match peerdesk_codec::MfEncoder::new(cfg) {
+            Ok(enc) => {
+                let name = enc.name().to_owned();
+                return Ok((Box::new(enc), name));
+            }
+            Err(e) => tracing::warn!("GPU encoder unavailable, using CPU: {e:#}"),
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = pref;
+    Ok((
+        Box::new(OpenH264Encoder::new(cfg)?),
+        "openh264 (CPU)".to_owned(),
+    ))
 }

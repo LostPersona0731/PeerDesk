@@ -171,7 +171,7 @@ PeerDesk/
 | 3 | Ekran yayını: WGC, encode, frame-stream, WebCodecs | 1080p60, gecikme < ping + 40 ms |
 | 4 | Uzaktan kontrol: fare, scancode klavye, imleç | Türkçe klavye ve kısayollar doğru |
 | 5 | Güvenlik: onay, parola, izinler, güvenilir liste, relay-önce-onay | Onaysız bağlantı reddedilir, IP sızmaz |
-| 6 | Kalite: NVENC, adaptif bitrate, istatistikler, ses | Bant düşünce gecikme artmaz |
+| 6 | Kalite: donanım encoder (Media Foundation: NVENC/AMF/QSV), adaptif bitrate, istatistikler, ses (WASAPI + Opus, datagram) | Bant düşünce gecikme artmaz |
 | 7 | UI: adres defteri, sürükle-bırak, pano, çoklu monitör, logo | Kullanıcı testi |
 | 8 | İleri: Windows servisi (UAC/kilit ekranı), özel relay UI, DHT, Linux/macOS | — |
 

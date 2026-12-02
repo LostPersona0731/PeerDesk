@@ -16,7 +16,7 @@ pub const ALPN: &[u8] = b"peerdesk/2";
 pub const SESSION_ALPN: &[u8] = b"peerdesk-session/2";
 
 /// Bumped on every incompatible change to [`ControlMessage`].
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// What the connecting peer is allowed to do. Granted by the host on approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -114,6 +114,19 @@ pub enum ControlMessage {
     },
     /// Remote mouse / keyboard input. Requires the `control` permission.
     Input(InputEvent),
+    /// Host resource usage and stream state, once per second while streaming.
+    HostStats(HostStats),
+}
+
+/// What the sharing side reports about itself.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct HostStats {
+    /// PeerDesk process CPU, percent of the whole machine.
+    pub cpu_percent: f32,
+    /// PeerDesk process working set.
+    pub memory_mb: u32,
+    /// Current adaptive bitrate target.
+    pub target_kbps: u32,
 }
 
 /// Where and how to continue after approval.
@@ -231,8 +244,25 @@ pub struct ScreenRequest {
     /// Downscale so the stream fits in this box; 0 = native resolution.
     pub max_width: u32,
     pub max_height: u32,
-    /// 0 = choose automatically from resolution and fps.
+    /// Maximum bitrate; 0 = choose automatically from resolution and fps.
+    /// The host adapts below this to the network.
     pub bitrate_kbps: u32,
+    pub encoder: EncoderPreference,
+    /// The viewer's decoder handles H.264 High profile (CABAC). WebCodecs does,
+    /// the CLI's openh264 decoder does not.
+    pub high_profile: bool,
+    /// Also stream the host's system audio (what its speakers play).
+    pub audio: bool,
+}
+
+/// Which video encoder the viewer would like the host to use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum EncoderPreference {
+    /// CPU (openh264): works everywhere.
+    #[default]
+    Cpu,
+    /// GPU (NVENC / AMF / Quick Sync) if the host has one, else CPU.
+    Gpu,
 }
 
 impl Default for ScreenRequest {
@@ -243,11 +273,14 @@ impl Default for ScreenRequest {
             max_width: 0,
             max_height: 0,
             bitrate_kbps: 0,
+            encoder: EncoderPreference::Cpu,
+            high_profile: false,
+            audio: true,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenInfo {
     /// Encoded stream size.
     pub width: u32,
@@ -257,6 +290,10 @@ pub struct ScreenInfo {
     pub source_height: u32,
     pub max_fps: u16,
     pub bitrate_kbps: u32,
+    /// Encoder actually in use, e.g. "openh264 (CPU)" or "NVIDIA H.264 Encoder MFT".
+    pub encoder: String,
+    /// System audio is being streamed too.
+    pub audio: bool,
 }
 
 /// First byte of every unidirectional stream: what it carries.
@@ -318,8 +355,61 @@ impl VideoFrameHeader {
     }
 }
 
+/// First byte of every QUIC datagram: what it carries.
+pub const DATAGRAM_AUDIO: u8 = 1;
+
+/// One Opus packet (10 ms, 48 kHz stereo), sent as an unreliable datagram:
+/// a late audio packet is useless, so it is never retransmitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioPacketHeader {
+    pub seq: u32,
+    pub captured_unix_us: u64,
+}
+
+impl AudioPacketHeader {
+    pub const LEN: usize = 1 + 4 + 8;
+
+    /// `[DATAGRAM_AUDIO][seq u32 LE][captured_unix_us u64 LE][opus]`
+    pub fn encode_with(&self, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(Self::LEN + payload.len());
+        out.push(DATAGRAM_AUDIO);
+        out.extend_from_slice(&self.seq.to_le_bytes());
+        out.extend_from_slice(&self.captured_unix_us.to_le_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    /// Parse a whole datagram. `None` if it is not a well-formed audio packet.
+    pub fn decode(buf: &[u8]) -> Option<(Self, &[u8])> {
+        let (&kind, rest) = buf.split_first()?;
+        if kind != DATAGRAM_AUDIO {
+            return None;
+        }
+        let (seq, rest) = rest.split_first_chunk::<4>()?;
+        let (ts, payload) = rest.split_first_chunk::<8>()?;
+        Some((
+            Self {
+                seq: u32::from_le_bytes(*seq),
+                captured_unix_us: u64::from_le_bytes(*ts),
+            },
+            payload,
+        ))
+    }
+}
+
 #[cfg(test)]
 mod video_tests {
+
+    #[test]
+    fn audio_roundtrip() {
+        let h = AudioPacketHeader {
+            seq: 7,
+            captured_unix_us: 123_456,
+        };
+        let buf = h.encode_with(b"opus");
+        assert_eq!(AudioPacketHeader::decode(&buf), Some((h, &b"opus"[..])));
+        assert_eq!(AudioPacketHeader::decode(&buf[..5]), None);
+    }
     use super::*;
 
     #[test]

@@ -31,7 +31,7 @@ use anyhow::{Context, Result, bail};
 use iroh::{
     Endpoint, EndpointAddr, RelayMode, RelayUrl, SecretKey,
     address_lookup::{AddrFilter, MemoryLookup},
-    endpoint::{Connection, RecvStream, SendStream, presets},
+    endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, presets},
     protocol::{AcceptError, ProtocolHandler, Router},
 };
 use peerdesk_proto::{Permissions, SESSION_ALPN};
@@ -45,6 +45,8 @@ pub use session::{IncomingSession, PathInfo, PathKind, Rejected, Session};
 
 /// How long an approved peer has to show up on the session endpoint.
 const TICKET_TTL: Duration = Duration::from_secs(30);
+/// A session is considered dead after this long without any packet.
+pub const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Which relay servers to use for hole punching coordination and fallback.
 #[derive(Debug, Clone, Default)]
@@ -210,7 +212,18 @@ impl Node {
 
         let lookup = MemoryLookup::new();
         // Fresh key, nothing published: only approved peers learn its address.
+        // Notice a vanished peer (crash, cable pulled) within seconds instead of
+        // the default ~30 s, so held keys are released and the viewer can react.
+        let transport = QuicTransportConfig::builder()
+            .keep_alive_interval(Duration::from_secs(2))
+            .max_idle_timeout(Some(
+                SESSION_IDLE_TIMEOUT
+                    .try_into()
+                    .map_err(|e| anyhow::anyhow!("idle timeout: {e}"))?,
+            ))
+            .build();
         let mut session_ep = Endpoint::builder(presets::N0)
+            .transport_config(transport)
             .clear_address_lookup()
             .address_lookup(lookup.clone())
             .relay_mode(opts.relay.mode());

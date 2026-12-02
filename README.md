@@ -8,7 +8,7 @@ Açık kaynaklı, sunucusuz (P2P) uzak masaüstü ve büyük dosya aktarım uygu
 - **Büyük dosya aktarımı**: BLAKE3 doğrulamalı, kaldığı yerden devam eden aktarım.
 - **Hafif**: Rust + Tauri.
 
-> Durum: **Aşama 5** — P2P bağlantı, büyük dosya aktarımı, ekran yayını, uzaktan kontrol ve güvenlik (CLI). Ayrıntılı yol haritası için [PLAN.md](PLAN.md).
+> Durum: **Aşama 6** — P2P bağlantı, dosya aktarımı, ekran yayını (CPU/GPU), ses, uzaktan kontrol, güvenlik (CLI). Ayrıntılı yol haritası için [PLAN.md](PLAN.md).
 
 ## Proje yapısı
 
@@ -60,7 +60,16 @@ Karşı tarafın ekranını izlemek için (o tarafta `listen` açık olmalı):
 cargo run --release -p peerdesk-cli -- connect <ID> --view
 ```
 
-Saniyede bir FPS, bit hızı ve gecikme bilgisi yazılır. Seçenekler: `--fps 30`, `--max-res 1920x1080`, `--bitrate 20000` (kbit/s), `--monitor 2`, `--snapshot ekran.png`, `--record kayit.h264`, `--seconds 30`.
+Saniyede bir istatistik yazılır: FPS, bit hızı, encode/decode süresi, uçtan uca gecikme; paylaşan tarafın CPU, RAM, hedef bitrate değeri ve bağlantı türü; ses paketleri, kayıp ve tampon.
+
+Seçenekler: `--fps 30`, `--max-res 1920x1080`, `--bitrate 20000` (üst sınır, kbit/s), `--monitor 2`, `--snapshot ekran.png`, `--record kayit.h264`, `--seconds 30`.
+
+- **GPU encoder:** `--encoder gpu`. Paylaşan tarafta NVIDIA (NVENC), AMD veya Intel donanım encoder'ı varsa kullanılır, yoksa CPU'ya düşülür. Windows Media Foundation üzerinden çalışır, ek kurulum gerekmez. Çift GPU'lu laptoplarda NVIDIA tercih edilir.
+- **Adaptif bitrate:** gecikme artmaya başlayınca bitrate düşer, hat rahatlayınca yavaşça geri çıkar. Görüntü kalitesi düşer ama gecikme birikmez.
+- **Ses:** paylaşan bilgisayarın hoparlörden çıkan sesi (Opus, 128 kbit/s, 10 ms paketler) gider ve karşıda çalınır. Kayıp paketler tekrar gönderilmez, boşluk Opus ile kapatılır. `--no-audio` sesi kapatır, `--mute` sesi alır ama çalmaz, `--record-audio ses.wav` kaydeder.
+- **Kopma algılama:** karşı taraf aniden kaybolursa ~10 saniyede fark edilir; basılı tuşlar bırakılır.
+
+Not: n0'ın ücretsiz relay'leri az bant genişliği verir (testte ~1 Mbit/s). Relay üzerinden ve gizli modda görüntü düşük kalitede akar; doğrudan P2P'de bu sınır yoktur.
 
 Görüntü penceresi arayüz aşamasında gelecek. Şimdilik doğrulama için `--snapshot` ile PNG alınabilir.
 

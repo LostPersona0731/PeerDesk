@@ -11,12 +11,19 @@ use std::{
 use anyhow::{Context, Result};
 use peerdesk_codec::OpenH264Decoder;
 use peerdesk_net::Session;
-use peerdesk_stream::viewer::{ReceivedFrame, VideoReceiver};
+use peerdesk_stream::{
+    audio::AudioReceiver,
+    viewer::{ReceivedFrame, VideoReceiver},
+};
 
 #[derive(Debug, Clone, Default)]
 pub struct ViewOpts {
     pub snapshot: Option<PathBuf>,
     pub record: Option<PathBuf>,
+    /// Play the host's system audio here.
+    pub play_audio: bool,
+    /// Also save received audio as a WAV file.
+    pub record_audio: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -32,11 +39,16 @@ struct Window {
 
 /// Receive and decode until the session ends.
 pub async fn run_viewer(session: Arc<Session>, opts: ViewOpts) -> Result<()> {
-    let mut receiver = VideoReceiver::new(session);
+    let mut receiver = VideoReceiver::new(session.clone());
     // Decoding is CPU work: run it on a dedicated thread, keep only the newest
     // frames queued so a slow decoder never adds latency on the network side.
     let (tx, rx) = std::sync::mpsc::sync_channel::<ReceivedFrame>(8);
     let (err_tx, mut err_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let audio = tokio::spawn(audio_loop(
+        session.clone(),
+        opts.play_audio,
+        opts.record_audio.clone(),
+    ));
     let decoder = std::thread::Builder::new()
         .name("peerdesk-decoder".into())
         .spawn(move || decode_loop(rx, opts, err_tx))?;
@@ -54,7 +66,104 @@ pub async fn run_viewer(session: Arc<Session>, opts: ViewOpts) -> Result<()> {
     }
     drop(tx);
     decoder.join().ok();
+    audio.abort();
+    let _ = audio.await;
     Ok(())
+}
+
+/// Receive audio datagrams, decode, play and report once per second.
+async fn audio_loop(session: Arc<Session>, play: bool, record: Option<PathBuf>) {
+    let mut receiver = match AudioReceiver::new() {
+        Ok(r) => r,
+        Err(e) => return println!("audio: {e:#}"),
+    };
+    #[cfg(windows)]
+    let playback = if play {
+        match peerdesk_audio::Playback::start() {
+            Ok(p) => Some(p),
+            Err(e) => {
+                println!("audio: cannot play: {e:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    #[cfg(not(windows))]
+    let _ = play;
+    let mut wav = record.map(|p| (p, Vec::<i16>::new()));
+    let mut pcm = Vec::new();
+    let (mut win_packets, mut win_latency_us, mut last_lost) = (0u64, 0u64, 0u64);
+    let mut win_start = Instant::now();
+    // Saves the WAV when the session ends (the task is aborted then).
+    struct SaveOnDrop<'a>(&'a mut Option<(PathBuf, Vec<i16>)>);
+    impl Drop for SaveOnDrop<'_> {
+        fn drop(&mut self) {
+            if let Some((path, samples)) = self.0.take() {
+                match write_wav(&path, &samples) {
+                    Ok(()) => println!(
+                        "audio: saved {} s to {}",
+                        samples.len() / 96_000,
+                        path.display()
+                    ),
+                    Err(e) => println!("audio: cannot save {}: {e:#}", path.display()),
+                }
+            }
+        }
+    }
+    let guard = SaveOnDrop(&mut wav);
+
+    while let Some(datagram) = session.recv_datagram().await {
+        pcm.clear();
+        let Some(header) = receiver.on_datagram(&datagram, &mut pcm) else {
+            continue;
+        };
+        #[cfg(windows)]
+        if let Some(p) = &playback {
+            p.push(&pcm);
+        }
+        if let Some((_, samples)) = guard.0.as_mut() {
+            samples.extend_from_slice(&pcm);
+        }
+        win_packets += 1;
+        win_latency_us += peerdesk_capture::unix_us().saturating_sub(header.captured_unix_us);
+        if win_start.elapsed() >= Duration::from_secs(1) {
+            #[cfg(windows)]
+            let buffered = playback.as_ref().map_or(0, |p| p.buffered_ms());
+            #[cfg(not(windows))]
+            let buffered = 0;
+            println!(
+                "audio: {win_packets} packets  lost {}  network {:.1} ms  buffer {buffered} ms",
+                receiver.lost - last_lost,
+                win_latency_us as f64 / win_packets as f64 / 1000.0,
+            );
+            last_lost = receiver.lost;
+            (win_packets, win_latency_us) = (0, 0);
+            win_start = Instant::now();
+        }
+    }
+}
+
+/// 48 kHz stereo 16-bit PCM WAV.
+fn write_wav(path: &PathBuf, samples: &[i16]) -> Result<()> {
+    let data_len = (samples.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&48_000u32.to_le_bytes());
+    out.extend_from_slice(&(48_000u32 * 4).to_le_bytes());
+    out.extend_from_slice(&4u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    std::fs::write(path, out).with_context(|| format!("{}", path.display()))
 }
 
 fn decode_loop(
