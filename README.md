@@ -8,7 +8,7 @@ Açık kaynaklı, sunucusuz (P2P) uzak masaüstü ve büyük dosya aktarım uygu
 - **Büyük dosya aktarımı**: BLAKE3 doğrulamalı, kaldığı yerden devam eden aktarım.
 - **Hafif**: Rust + Tauri.
 
-> Durum: **Aşama 4** — P2P bağlantı, büyük dosya aktarımı, ekran yayını ve uzaktan kontrol (CLI). Ayrıntılı yol haritası için [PLAN.md](PLAN.md).
+> Durum: **Aşama 5** — P2P bağlantı, büyük dosya aktarımı, ekran yayını, uzaktan kontrol ve güvenlik (CLI). Ayrıntılı yol haritası için [PLAN.md](PLAN.md).
 
 ## Proje yapısı
 
@@ -94,9 +94,26 @@ Doğrudan göndermek için: `peerdesk connect <ID> --send <yol>`.
 
 Diğer seçenekler: `peerdesk id --regenerate` (yeni ID), `--relay <URL>` (kendi relay sunucun), `--no-relay`. `--downloads <klasör>` (indirme yeri).
 
+## Güvenlik
+
+- **Onay her zaman gerekir.** `listen` her bağlantı isteğinde sorar: `y` tam izin, `v` sadece izleme, `n` ret. Verilecek izinler `--allow view,control,files,clipboard` ile sınırlanır.
+- **Parola (isteğe bağlı ek kilit):** `--require-password` ile açılır, önce parola sonra onay istenir.
+  - Tek kullanımlık parola: 6 hane, her açılışta ve her başarılı kullanımda değişir. `listen` ekrana yazar.
+  - Kalıcı parola: `peerdesk password` ile belirlenir, `peerdesk password --clear` ile silinir. Sadece Argon2id hash'i saklanır.
+  - Bağlanan taraf `connect <ID> --password <parola>` kullanır ya da sorulunca yazar.
+- **Deneme sınırı:** aynı ID dakikada en fazla 5 istek atabilir. Yanlış parolalar ID'den bağımsız sayılır (dakikada 10), yeni ID üreterek deneme yapılamaz.
+- **Kimlik anahtarı** Windows DPAPI ile şifreli saklanır: başka kullanıcı veya başka bilgisayar dosyayı açamaz. Eski şifresiz dosyalar ilk açılışta otomatik şifrelenir.
+
 ## Gizlilik ve ağ
 
-Varsayılan olarak Iroh'un ücretsiz public relay ve discovery sunucuları kullanılır. Bu sunucular yalnızca meta veri (IP, Node ID, zaman) görür, içerik göremez. İleride ayarlardan kendi relay sunucunuzu tanımlayabileceksiniz.
+Kullanıcıya hiçbir yerde IP adresi gösterilmez, sadece ID görünür.
+
+- **Onaydan önce IP sızmaz.** ID'n (kapı) sadece relay üzerinden çalışır, IP ile bağlantısı hiç yoktur. Bağlantı isteği, parola ve onay bu kanaldan geçer. Tanımadığın biri ID'ni bilse bile IP adresini öğrenemez.
+- **Onaydan sonra doğrudan bağlantı.** Onaylayınca, her açılışta yeni anahtar alan ikinci bir uç noktanın adresi tek kullanımlık bir token ile karşıya verilir. Görüntü, kontrol ve dosyalar buradan, mümkünse doğrudan P2P akar.
+- **Gizli mod** (`--private`): onaydan sonra da her şey relay üzerinden gider, onayladığın kişi bile IP'ni göremez. Gecikme artar, hız relay ile sınırlıdır.
+- Doğrudan bağlantıda karşı taraf teknik araçlarla (ör. Wireshark) IP'ni görebilir. Bu her P2P bağlantıda böyledir. Bunu istemiyorsan gizli modu kullan.
+
+Varsayılan olarak Iroh'un ücretsiz public relay ve discovery sunucuları kullanılır. Bu sunucular yalnızca meta veri (IP, Node ID, zaman) görür, içerik göremez. `--relay <URL>` ile kendi relay sunucun kullanılabilir.
 
 ## Lisans
 

@@ -65,14 +65,15 @@ Ağ katmanı: **Iroh** (QUIC, hole punching, Node ID = public key).
 
 ### Kimlik ve erişim
 - Gizli anahtar Windows'ta **DPAPI** ile şifreli saklanır.
-- **Onay penceresi**: her yeni bağlantı için.
-- **Parola**: tek kullanımlık veya kalıcı (Argon2 ile hash).
-- **Güvenilir ID listesi**: listede olmayanlar sessizce reddedilebilir.
+- **Onay penceresi**: her bağlantı için zorunlu.
+- **Parola** (isteğe bağlı ek kilit, onaydan önce): tek kullanımlık ve/veya kalıcı (Argon2id hash).
+- Güvenilir ID listesi: şimdilik yok (karar: herkes her seferinde onaylanır).
 - **İzin seviyeleri**: sadece izleme / tam kontrol / dosya aktarımı / pano — ayrı ayrı.
 - **Hız sınırı**: aynı ID'den art arda denemeler engellenir.
 
 ### IP gizliliği
-- **Onaydan önce sadece relay**: bilinmeyen ID'ye doğrudan yol açılmaz, IP sızmaz. Onaydan sonra P2P'ye geçilir.
+- **Onaydan önce sadece relay**: kalıcı ID relay-only "kapı" endpoint'inde, IP transport'u yok. Onaydan sonra geçici anahtarlı oturum endpoint'ine tek kullanımlık token ile geçilir (P2P).
+- Arayüzde IP hiçbir zaman gösterilmez, sadece ID.
 - **Gizli mod** (opsiyonel): her zaman relay, IP kimseye görünmez.
 - Discovery'de sadece relay adresi yayınlanır, gerçek IP yayınlanmaz.
 - **ID yenileme**: tek tıkla yeni kimlik.

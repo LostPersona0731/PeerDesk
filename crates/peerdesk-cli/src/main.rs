@@ -22,7 +22,9 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use peerdesk_input::Injector;
-use peerdesk_net::{Node, NodeId, NodeOptions, PathKind, RelayChoice, Session, identity};
+use peerdesk_net::{
+    Node, NodeId, NodeOptions, PathKind, Rejected, RelayChoice, Session, identity, security,
+};
 use peerdesk_proto::{
     ControlMessage, FileEntry, FileOffer, InputEvent, MouseButton, Permissions, RejectReason,
     ScreenRequest,
@@ -68,6 +70,15 @@ struct Cli {
     #[arg(long, global = true, conflicts_with = "relays")]
     no_relay: bool,
 
+    /// Private mode: always go through the relay, even after approval, so the
+    /// peer never sees this machine's IP address. Slower.
+    #[arg(long, global = true, conflicts_with = "no_relay")]
+    private: bool,
+
+    /// Require the one-time or permanent password before the approval prompt.
+    #[arg(long, global = true)]
+    require_password: bool,
+
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -80,15 +91,30 @@ enum Cmd {
         #[arg(long)]
         regenerate: bool,
     },
+    /// Set (reads it from the console) or remove the permanent password.
+    Password {
+        #[arg(long)]
+        clear: bool,
+    },
     /// Wait for incoming connections.
     Listen {
         /// Accept every connection without asking (testing only).
         #[arg(long)]
         yes: bool,
+        /// What an accepted peer may do: view, control, files, clipboard.
+        #[arg(
+            long,
+            value_delimiter = ',',
+            default_value = "view,control,files,clipboard"
+        )]
+        allow: Vec<String>,
     },
     /// Connect to a peer by ID.
     Connect {
         id: String,
+        /// Password, if the peer requires one (otherwise asked interactively).
+        #[arg(long)]
+        password: Option<String>,
         /// Number of pings to send before entering chat.
         #[arg(long, default_value_t = 5)]
         pings: u32,
@@ -158,10 +184,21 @@ async fn main() -> Result<()> {
         println!("{}", key.public());
         return Ok(());
     }
+    // Settings live next to the identity, so test identities stay separate.
+    let config_dir = key_path
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(identity::default_config_dir);
+    if let Cmd::Password { clear } = cli.cmd {
+        return password_command(&config_dir, clear).await;
+    }
 
     let opts = NodeOptions {
         relay: relay_choice(&cli.relays, cli.no_relay)?,
         upload_limit: cli.limit_mbps.map(|mbps| (mbps * 1_000_000.0 / 8.0) as u64),
+        private: cli.private,
+        require_password: cli.require_password,
+        config_dir,
     };
     let data_dir = cli
         .data_dir
@@ -179,10 +216,14 @@ async fn main() -> Result<()> {
     let stdin: Stdin = Arc::new(Mutex::new(BufReader::new(tokio::io::stdin()).lines()));
 
     let res = match cli.cmd {
-        Cmd::Id { .. } => unreachable!(),
-        Cmd::Listen { yes } => listen(&ctx, stdin, yes).await,
+        Cmd::Id { .. } | Cmd::Password { .. } => unreachable!(),
+        Cmd::Listen { yes, allow } => match parse_permissions(&allow) {
+            Ok(allow) => listen(&ctx, stdin, yes, allow).await,
+            Err(e) => Err(e),
+        },
         Cmd::Connect {
             id,
+            password,
             pings,
             send,
             exit_after_send,
@@ -213,7 +254,7 @@ async fn main() -> Result<()> {
                 )),
                 seconds,
             };
-            connect(&ctx, stdin, peer, plan).await
+            connect(&ctx, stdin, peer, password, plan).await
         }
     };
     ctx.node.close().await;
@@ -255,35 +296,60 @@ async fn bind(
     Ok(node)
 }
 
-async fn listen(ctx: &Arc<Ctx>, stdin: Stdin, auto_accept: bool) -> Result<()> {
+async fn listen(ctx: &Arc<Ctx>, stdin: Stdin, auto_accept: bool, allow: Permissions) -> Result<()> {
+    let sec = ctx.node.security();
+    if sec.require_password() {
+        println!("one-time password: {}", sec.one_time_password());
+        if sec.has_permanent_password() {
+            println!("permanent password: set");
+        }
+    }
     println!("waiting for connections... (Ctrl+C to quit)");
-    while let Some(incoming) = ctx.node.accept().await {
-        let mut incoming = match incoming {
-            Ok(i) => i,
-            Err(e) => {
-                eprintln!("incoming connection failed: {e:#}");
-                continue;
-            }
-        };
+    while let Some(mut incoming) = ctx.node.accept().await {
         let peer = incoming.peer();
         println!(
             "\nconnection request from {peer} (PeerDesk {})",
             incoming.app_version
         );
+        let offered = peerdesk_net::intersect(allow, incoming.requested);
 
-        let accept = auto_accept || {
-            println!("accept? [y/N]");
+        let granted = if auto_accept {
+            Some(offered)
+        } else {
+            println!(
+                "accept? [y]es / [v]iew only / [N]o   (would grant: {})",
+                describe_permissions(offered)
+            );
             let line = stdin.lock().await.next_line().await?.unwrap_or_default();
-            matches!(line.trim(), "y" | "Y" | "e" | "E" | "yes" | "evet")
+            match line.trim() {
+                "y" | "Y" | "e" | "E" | "yes" | "evet" => Some(offered),
+                "v" | "V" | "i" | "I" => {
+                    Some(peerdesk_net::intersect(offered, Permissions::VIEW_ONLY))
+                }
+                _ => None,
+            }
         };
-        if !accept {
+        let Some(granted) = granted else {
             incoming.reject(RejectReason::UserDeclined).await;
             println!("rejected");
             continue;
-        }
+        };
 
-        let session = incoming.accept(Permissions::FULL).await?;
-        println!("connected to {}", peer.fmt_short());
+        let session = match incoming.accept(granted).await {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("connection failed: {e:#}");
+                continue;
+            }
+        };
+        println!(
+            "connected to {} ({})",
+            peer.fmt_short(),
+            describe_permissions(granted)
+        );
+        if sec.require_password() {
+            println!("next one-time password: {}", sec.one_time_password());
+        }
         // One peer at a time for the test tool.
         if let Err(e) = chat(ctx.clone(), session, stdin.clone(), Plan::default()).await {
             eprintln!("session ended: {e:#}");
@@ -303,11 +369,98 @@ struct Plan {
     seconds: Option<u64>,
 }
 
-async fn connect(ctx: &Arc<Ctx>, stdin: Stdin, peer: NodeId, plan: Plan) -> Result<()> {
-    println!("connecting to {}...", peer.fmt_short());
-    let session = ctx.node.connect(peer).await?;
-    println!("connected, permissions: {:?}", session.granted());
+async fn connect(
+    ctx: &Arc<Ctx>,
+    stdin: Stdin,
+    peer: NodeId,
+    mut password: Option<String>,
+    plan: Plan,
+) -> Result<()> {
+    let mut tries = 0;
+    let session = loop {
+        println!(
+            "connecting to {}... (waiting for approval)",
+            peer.fmt_short()
+        );
+        match ctx.node.connect(peer, password.take()).await {
+            Ok(s) => break s,
+            Err(e) => match e.downcast_ref::<Rejected>() {
+                Some(Rejected(
+                    reason @ (RejectReason::PasswordRequired | RejectReason::WrongPassword),
+                )) if tries < 3 => {
+                    tries += 1;
+                    if *reason == RejectReason::WrongPassword {
+                        println!("wrong password");
+                    }
+                    println!("password:");
+                    let line = stdin.lock().await.next_line().await?;
+                    match line.as_deref().map(str::trim) {
+                        Some(p) if !p.is_empty() => password = Some(p.to_owned()),
+                        _ => return Err(e),
+                    }
+                }
+                _ => return Err(e),
+            },
+        }
+    };
+    println!("connected ({})", describe_permissions(session.granted()));
     chat(ctx.clone(), session, stdin, plan).await
+}
+
+/// `peerdesk password [--clear]`.
+async fn password_command(config_dir: &std::path::Path, clear: bool) -> Result<()> {
+    if clear {
+        if security::clear_permanent_password(config_dir)? {
+            println!("permanent password removed");
+        } else {
+            println!("no permanent password was set");
+        }
+        return Ok(());
+    }
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    println!("new permanent password (at least 8 characters):");
+    let first = lines.next_line().await?.unwrap_or_default();
+    println!("repeat:");
+    let second = lines.next_line().await?.unwrap_or_default();
+    if first != second {
+        bail!("passwords do not match");
+    }
+    security::set_permanent_password(config_dir, first.trim_end_matches(['\r', '\n']))?;
+    println!("permanent password saved (only its Argon2 hash is stored)");
+    println!("it is used when listening with --require-password");
+    Ok(())
+}
+
+fn parse_permissions(list: &[String]) -> Result<Permissions> {
+    let mut p = Permissions::default();
+    for item in list {
+        match item.trim() {
+            "view" => p.view = true,
+            "control" => p.control = true,
+            "files" => p.file_transfer = true,
+            "clipboard" => p.clipboard = true,
+            "" => {}
+            other => bail!("unknown permission {other:?} (use view, control, files, clipboard)"),
+        }
+    }
+    Ok(p)
+}
+
+fn describe_permissions(p: Permissions) -> String {
+    let parts: Vec<&str> = [
+        (p.view, "view"),
+        (p.control, "control"),
+        (p.file_transfer, "files"),
+        (p.clipboard, "clipboard"),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect();
+    if parts.is_empty() {
+        "nothing".into()
+    } else {
+        parts.join(", ")
+    }
 }
 
 /// Per-session transfer bookkeeping.
@@ -691,7 +844,7 @@ impl Chat {
             .ctx
             .node
             .transfer()
-            .prepare(self.session.peer(), &paths)
+            .prepare(self.session.remote(), &paths)
             .await?;
         let id = {
             let mut t = self.transfers.lock().await;
@@ -825,7 +978,7 @@ impl Chat {
         let started = Instant::now();
         // Stop as soon as the session drops instead of waiting for a QUIC idle timeout.
         let res = tokio::select! {
-            r = transfer.download(self.session.peer(), root, |n| done.store(n, Ordering::Relaxed)) => r,
+            r = transfer.download(self.session.remote(), root, |n| done.store(n, Ordering::Relaxed)) => r,
             _ = self.session.closed() => Err(anyhow::anyhow!("peer disconnected")),
         };
         finished.store(true, Ordering::Relaxed);

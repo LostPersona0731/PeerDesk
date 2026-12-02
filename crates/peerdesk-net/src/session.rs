@@ -1,15 +1,30 @@
-use std::time::Duration;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, bail};
-use iroh::endpoint::{Connection, RecvStream, SendStream};
-use peerdesk_proto::{ControlMessage, PROTOCOL_VERSION, Permissions, RejectReason};
-use tokio::sync::Mutex;
+use iroh::{
+    EndpointAddr,
+    endpoint::{Connection, RecvStream, SendStream},
+};
+use peerdesk_proto::{
+    ControlMessage, PROTOCOL_VERSION, Permissions, RejectReason, SESSION_ALPN, SessionTicket,
+};
+use tokio::sync::{Mutex, oneshot};
 
-use crate::NodeId;
+use crate::{JoinedConn, NodeId, PendingTicket, Shared, TICKET_TTL};
 
 /// Upper bound for one control message; anything larger is a protocol error.
 const MAX_FRAME: usize = 64 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+/// The host may be waiting for a human to click "accept".
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The host refused the connection request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("connection rejected: {0:?}")]
+pub struct Rejected(pub RejectReason);
 
 /// How traffic currently flows to the peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,44 +43,127 @@ pub struct PathInfo {
     pub rtt: Option<Duration>,
 }
 
-/// An established, handshaken peer session.
+/// An approved peer session, running on the session endpoints.
 pub struct Session {
     conn: Connection,
     send: Mutex<SendStream>,
     recv: Mutex<RecvStream>,
     granted: Permissions,
+    peer: NodeId,
+}
+
+/// Viewer side: knock on the doorbell, then move to the host's session endpoint.
+pub(crate) async fn client_handshake(
+    door: Connection,
+    shared: &Arc<Shared>,
+    password: Option<String>,
+) -> Result<Session> {
+    let peer = door.remote_id();
+    let (mut send, mut recv) = door.open_bi().await.context("open control stream")?;
+    write_msg(
+        &mut send,
+        &ControlMessage::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            requested: Permissions::FULL,
+            password,
+        },
+    )
+    .await?;
+
+    let reply = tokio::time::timeout(APPROVAL_TIMEOUT, read_msg(&mut recv))
+        .await
+        .context("peer did not answer the connection request")?
+        .context("peer closed the connection request")?;
+    let (granted, ticket) = match reply {
+        ControlMessage::Accepted { granted, ticket } => (granted, ticket),
+        ControlMessage::Rejected { reason } => return Err(Rejected(reason).into()),
+        other => bail!("unexpected handshake reply: {other:?}"),
+    };
+
+    let host_addr: EndpointAddr =
+        postcard::from_bytes(&ticket.addr).context("invalid session address")?;
+    shared.remember(host_addr.clone());
+    let conn = shared
+        .session_ep
+        .connect(host_addr, SESSION_ALPN)
+        .await
+        .context("could not reach the host's session endpoint")?;
+    let (mut send, mut recv) = conn.open_bi().await.context("open session stream")?;
+    write_msg(
+        &mut send,
+        &ControlMessage::Join {
+            token: ticket.token,
+            addr: postcard::to_stdvec(&shared.session_ep.addr())?,
+        },
+    )
+    .await?;
+    match tokio::time::timeout(HANDSHAKE_TIMEOUT, read_msg(&mut recv))
+        .await
+        .context("host did not confirm the session")??
+    {
+        ControlMessage::Joined => {}
+        ControlMessage::Rejected { reason } => return Err(Rejected(reason).into()),
+        other => bail!("unexpected join reply: {other:?}"),
+    }
+    door.close(0u32.into(), b"moved to session");
+    Ok(Session {
+        conn,
+        send: Mutex::new(send),
+        recv: Mutex::new(recv),
+        granted,
+        peer,
+    })
+}
+
+/// Host side, session endpoint: check the ticket and hand the connection to
+/// the waiting [`IncomingSession::accept`].
+pub(crate) async fn accept_join(conn: Connection, shared: &Shared) -> Result<()> {
+    let (mut send, mut recv) = tokio::time::timeout(HANDSHAKE_TIMEOUT, conn.accept_bi())
+        .await
+        .context("no session stream")??;
+    let msg = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_msg(&mut recv))
+        .await
+        .context("no join message")??;
+    let ControlMessage::Join { token, addr } = msg else {
+        conn.close(2u32.into(), b"protocol");
+        bail!("expected join, got {msg:?}");
+    };
+    let pending = shared.tickets.lock().unwrap().remove(&token);
+    let Some(pending) = pending.filter(|p| p.expires > Instant::now()) else {
+        let _ = write_msg(
+            &mut send,
+            &ControlMessage::Rejected {
+                reason: RejectReason::InvalidTicket,
+            },
+        )
+        .await;
+        let _ = send.finish();
+        let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+        conn.close(1u32.into(), b"invalid ticket");
+        bail!("invalid or expired ticket");
+    };
+    // Lets file transfers dial the peer back; ignore addresses for other keys.
+    if let Ok(addr) = postcard::from_bytes::<EndpointAddr>(&addr)
+        && addr.id == conn.remote_id()
+    {
+        shared.remember(addr);
+    }
+    write_msg(&mut send, &ControlMessage::Joined).await?;
+    if pending.tx.send(JoinedConn { conn, send, recv }).is_err() {
+        bail!("host stopped waiting for the session");
+    }
+    Ok(())
 }
 
 impl Session {
-    pub(crate) async fn client_handshake(conn: Connection) -> Result<Self> {
-        let (mut send, mut recv) = conn.open_bi().await.context("open control stream")?;
-        write_msg(
-            &mut send,
-            &ControlMessage::Hello {
-                protocol_version: PROTOCOL_VERSION,
-                app_version: env!("CARGO_PKG_VERSION").into(),
-                requested: Permissions::FULL,
-            },
-        )
-        .await?;
-
-        // The host may be waiting for a human to click "accept".
-        let reply = tokio::time::timeout(Duration::from_secs(120), read_msg(&mut recv))
-            .await
-            .context("peer did not answer the connection request")??;
-        match reply {
-            ControlMessage::Accepted { granted } => Ok(Self {
-                conn,
-                send: Mutex::new(send),
-                recv: Mutex::new(recv),
-                granted,
-            }),
-            ControlMessage::Rejected { reason } => bail!("connection rejected: {reason:?}"),
-            other => bail!("unexpected handshake reply: {other:?}"),
-        }
+    /// The peer's permanent PeerDesk ID.
+    pub fn peer(&self) -> NodeId {
+        self.peer
     }
 
-    pub fn peer(&self) -> NodeId {
+    /// The peer's session endpoint ID: what file transfers are keyed on.
+    pub fn remote(&self) -> NodeId {
         self.conn.remote_id()
     }
 
@@ -136,17 +234,21 @@ impl Session {
     }
 }
 
-/// A peer that wants to connect; the host decides whether to accept.
+/// A connection request that passed the version and password checks; the
+/// host user decides whether to accept. Still relay-only at this point.
 pub struct IncomingSession {
     conn: Connection,
     send: SendStream,
-    recv: RecvStream,
+    /// Kept so the stream stays open until we answer.
+    _recv: RecvStream,
+    shared: Arc<Shared>,
     pub app_version: String,
     pub requested: Permissions,
 }
 
 impl IncomingSession {
-    pub(crate) async fn from_connection(conn: Connection) -> Result<Self> {
+    /// Read the hello and run the automatic checks. `Ok(None)` = refused.
+    pub(crate) async fn handshake(conn: Connection, shared: Arc<Shared>) -> Result<Option<Self>> {
         let (send, mut recv) = tokio::time::timeout(HANDSHAKE_TIMEOUT, conn.accept_bi())
             .await
             .context("peer did not open control stream")??;
@@ -157,35 +259,99 @@ impl IncomingSession {
             protocol_version,
             app_version,
             requested,
+            password,
         } = hello
         else {
             bail!("expected hello, got {hello:?}");
         };
+        let peer = conn.remote_id();
         let mut this = Self {
             conn,
             send,
-            recv,
+            _recv: recv,
+            shared,
             app_version,
             requested,
         };
         if protocol_version != PROTOCOL_VERSION {
             this.reject(RejectReason::IncompatibleVersion).await;
-            bail!("peer speaks protocol v{protocol_version}, we speak v{PROTOCOL_VERSION}");
+            tracing::info!(
+                "{} speaks protocol v{protocol_version}, we speak v{PROTOCOL_VERSION}",
+                peer.fmt_short()
+            );
+            return Ok(None);
         }
-        Ok(this)
+        if let Err(reason) = this.shared.security.check(peer, password.as_deref()) {
+            if reason != RejectReason::PasswordRequired {
+                tracing::warn!("refused {}: {reason:?}", peer.fmt_short());
+            }
+            this.reject(reason).await;
+            return Ok(None);
+        }
+        Ok(Some(this))
     }
 
+    /// The requesting peer's permanent PeerDesk ID.
     pub fn peer(&self) -> NodeId {
         self.conn.remote_id()
     }
 
+    /// Approve: send a ticket for the session endpoint and wait for the peer
+    /// to arrive there. Only now does the peer learn how to reach us directly.
     pub async fn accept(mut self, granted: Permissions) -> Result<Session> {
-        write_msg(&mut self.send, &ControlMessage::Accepted { granted }).await?;
+        let shared = self.shared.clone();
+        // Give the session endpoint a moment to know its relay and addresses.
+        let _ = tokio::time::timeout(Duration::from_secs(5), shared.session_ep.online()).await;
+
+        let mut token = [0u8; 32];
+        getrandom::fill(&mut token).map_err(|e| anyhow::anyhow!("random: {e}"))?;
+        let (tx, mut rx) = oneshot::channel();
+        {
+            let mut tickets = shared.tickets.lock().unwrap();
+            let now = Instant::now();
+            tickets.retain(|_, p| p.expires > now);
+            tickets.insert(
+                token,
+                PendingTicket {
+                    expires: now + TICKET_TTL,
+                    tx,
+                },
+            );
+        }
+        let ticket = SessionTicket {
+            addr: postcard::to_stdvec(&shared.session_ep.addr())?,
+            token,
+        };
+        write_msg(
+            &mut self.send,
+            &ControlMessage::Accepted { granted, ticket },
+        )
+        .await?;
+
+        let joined = tokio::select! {
+            biased;
+            r = &mut rx => r.ok(),
+            _ = tokio::time::sleep(TICKET_TTL) => None,
+            // The peer drops the doorbell connection as soon as it has joined,
+            // which can race the hand-over below.
+            _ = self.conn.closed() => tokio::time::timeout(Duration::from_secs(5), &mut rx)
+                .await
+                .ok()
+                .and_then(Result::ok),
+        };
+        shared.tickets.lock().unwrap().remove(&token);
+        let Some(JoinedConn { conn, send, recv }) = joined else {
+            self.conn.close(1u32.into(), b"no session");
+            bail!("peer did not join the session");
+        };
+        let peer = self.conn.remote_id();
+        self.conn.close(0u32.into(), b"moved to session");
         Ok(Session {
-            conn: self.conn,
-            send: Mutex::new(self.send),
-            recv: Mutex::new(self.recv),
+            conn,
+            send: Mutex::new(send),
+            recv: Mutex::new(recv),
             granted,
+            peer,
         })
     }
 

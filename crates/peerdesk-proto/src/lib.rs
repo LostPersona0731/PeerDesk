@@ -6,11 +6,17 @@
 
 use serde::{Deserialize, Serialize};
 
-/// ALPN identifier negotiated during the QUIC handshake.
-pub const ALPN: &[u8] = b"peerdesk/1";
+/// ALPN of the public "doorbell" endpoint (the user's ID). Relay-only: the
+/// connection request, password check and approval happen here, so nobody
+/// learns our IP address before the user accepts.
+pub const ALPN: &[u8] = b"peerdesk/2";
+
+/// ALPN of the session endpoint (ephemeral key, direct P2P allowed). Its
+/// address is only handed out in [`SessionTicket`] after approval.
+pub const SESSION_ALPN: &[u8] = b"peerdesk-session/2";
 
 /// Bumped on every incompatible change to [`ControlMessage`].
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// What the connecting peer is allowed to do. Granted by the host on approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -45,11 +51,23 @@ pub enum ControlMessage {
         protocol_version: u16,
         app_version: String,
         requested: Permissions,
+        /// Sent only over the encrypted connection to the verified host ID.
+        password: Option<String>,
     },
-    /// Host's answer after the approval dialog / password check.
+    /// Host's answer after the password check and approval dialog. The
+    /// session continues on a new connection to `ticket.addr`.
     Accepted {
         granted: Permissions,
+        ticket: SessionTicket,
     },
+    /// First message on the session endpoint.
+    Join {
+        token: [u8; 32],
+        /// Joiner's session endpoint address (postcard `EndpointAddr`).
+        addr: Vec<u8>,
+    },
+    /// Host confirmed the ticket; the control stream continues.
+    Joined,
     Rejected {
         reason: RejectReason,
     },
@@ -98,6 +116,15 @@ pub enum ControlMessage {
     Input(InputEvent),
 }
 
+/// Where and how to continue after approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionTicket {
+    /// Host's session endpoint address (postcard `EndpointAddr`).
+    pub addr: Vec<u8>,
+    /// Single-use secret proving the approval; expires quickly.
+    pub token: [u8; 32],
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileOffer {
     pub id: u64,
@@ -119,6 +146,8 @@ pub struct FileEntry {
 pub enum RejectReason {
     UserDeclined,
     WrongPassword,
+    PasswordRequired,
+    InvalidTicket,
     NotTrusted,
     RateLimited,
     IncompatibleVersion,
@@ -151,10 +180,20 @@ mod tests {
                 protocol_version: PROTOCOL_VERSION,
                 app_version: "0.1.0".into(),
                 requested: Permissions::FULL,
+                password: Some("123456".into()),
             },
             ControlMessage::Accepted {
                 granted: Permissions::VIEW_ONLY,
+                ticket: SessionTicket {
+                    addr: vec![1, 2, 3],
+                    token: [7; 32],
+                },
             },
+            ControlMessage::Join {
+                token: [7; 32],
+                addr: vec![4, 5],
+            },
+            ControlMessage::Joined,
             ControlMessage::Rejected {
                 reason: RejectReason::NotTrusted,
             },
