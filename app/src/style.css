@@ -437,3 +437,14 @@ dialog.req { width: min(500px, 94vw); }
   .set-body { padding: 22px; }
   .pill-name, .pill-rtt { display: none; }
 }
+
+/* ----- update ----- */
+.update-bar {
+  position: fixed; right: 18px; bottom: 18px; z-index: 25; display: flex; align-items: center; gap: 10px;
+  padding: 8px 8px 8px 14px; border-radius: 14px; background: var(--card-hi); border: 1px solid var(--border-hi);
+  box-shadow: 0 12px 34px rgb(0 0 0 / .45); font-size: 13px;
+}
+.update-bar > .ic { color: var(--accent); }
+.update-bar .primary { padding: 7px 14px; }
+.update-bar button:disabled { opacity: .6; }
+body.compact .update-bar, #viewer:not([hidden]) ~ .update-bar { display: none !important; }

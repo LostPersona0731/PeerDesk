@@ -235,7 +235,7 @@ cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings   # CI bunu ister
 cargo test --workspace
 cd app; npm install; npm run tauri dev                  # geliştirme
-cd app; npm run tauri build                             # target/release/bundle/nsis/PeerDesk_0.1.0_x64-setup.exe
+cd app; npm run tauri build                             # target/release/bundle/nsis/PeerDesk_<sürüm>_x64-setup.exe
 cargo build --release -p peerdesk-cli                   # target/release/peerdesk.exe
 ```
 
@@ -245,6 +245,14 @@ cargo build --release -p peerdesk-cli                   # target/release/peerdes
 - Uygulama + CLI: `peerdesk listen --yes --allow view,files` (paylaşan) veya `peerdesk connect <ID>` (izleyen; `/move 0.5 0.5`, `/send <yol>` gibi komutlar stdin'den).
 - Arayüzü otomatik sürmek için: `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333` ile başlat, Chrome DevTools Protocol ile `Runtime.evaluate` / `Page.captureScreenshot` kullan. Kullanıcının kendi açık uygulaması varsa ayrıca `WEBVIEW2_USER_DATA_FOLDER` farklı bir klasör olmalı.
 - Çalışan bir `peerdesk-app.exe` derlemeyi kilitler: Windows çalışan exe'nin yeniden adlandırılmasına izin verir, derlemeden önce adını değiştir (kullanıcının açık uygulamasını kapatma).
+
+### Sürüm ve otomatik güncelleme
+
+- Sürüm tek yerde: workspace `Cargo.toml` (tauri.conf.json'da sürüm yok, oradan alınır); `app/package.json` aynı tutulur.
+- `tauri-plugin-updater` + `tauri-plugin-process`. Uç nokta: `https://github.com/shadow-lo/PeerDesk-releases/releases/latest/download/latest.json`. Ana repo gizli olduğu için kurulum dosyaları ayrı, herkese açık `PeerDesk-releases` reposunda.
+- Uygulama açılışta kontrol eder (`app/src/update.ts`), bağlantı yokken tek tıkla kurar (NSIS passive) ve yeniden açılır.
+- Yayın: `v*` etiketi gönderilince `.github/workflows/release.yml` (tauri-action) derler, imzalar, PeerDesk-releases'e yükler. Repo gizli değerleri: `TAURI_SIGNING_PRIVATE_KEY`, `RELEASES_TOKEN`.
+- İmza anahtarı repoda değil, kullanıcının bilgisayarında (`%USERPROFILE%\.peerdesk-signing\updater.key`). Kaybolursa kurulu uygulamalar güncellenemez.
 
 ### Bilinen eksikler / sıradaki küçük işler
 

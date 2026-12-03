@@ -10,6 +10,7 @@ import {
 } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { hydrateIcons, icon } from "./icons";
+import { checkForUpdate } from "./update";
 import { type Fit, Viewer } from "./viewer";
 
 // ----- types (mirror the Rust side) -----
@@ -1021,6 +1022,7 @@ async function init() {
     }
     renderDevices();
   }, 30_000);
+  void checkForUpdate(() => session !== null);
 }
 
 init().catch((e) => toast(String(e), 10_000));

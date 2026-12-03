@@ -1,0 +1,63 @@
+name: Release
+
+# Push a tag like v0.2.0 (matching the version in Cargo.toml) to build, sign
+# and publish the installer to the public PeerDesk-releases repository.
+# Installed apps find it there through latest.json and update themselves.
+
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches version
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "v$version" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match Cargo.toml version $version"
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Test
+        run: cargo test --workspace
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          # Fine-grained token with "Contents: read and write" on PeerDesk-releases.
+          GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        with:
+          projectPath: app
+          owner: shadow-lo
+          repo: PeerDesk-releases
+          tagName: ${{ github.ref_name }}
+          releaseName: PeerDesk ${{ github.ref_name }}
+          releaseBody: |
+            Kurulum: `PeerDesk_..._x64-setup.exe` dosyasını indirip çalıştır.
+            Kurulu uygulama bu sürümü açılışta kendisi bulur ve günceller.
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true

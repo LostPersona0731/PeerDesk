@@ -23,6 +23,8 @@
     "core:window:allow-set-resizable",
     "core:window:allow-set-min-size",
     "core:window:allow-unmaximize",
-    "core:window:allow-maximize"
+    "core:window:allow-maximize",
+    "updater:default",
+    "process:allow-restart"
   ]
 }

@@ -201,6 +201,8 @@ pub fn run() {
     peerdesk_input::enable_dpi_awareness();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let core = Core::new(app.handle().clone());
             app.manage(core.clone());

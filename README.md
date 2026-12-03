@@ -10,6 +10,18 @@ Açık kaynaklı, sunucusuz (P2P) uzak masaüstü ve büyük dosya aktarım uygu
 
 > Durum: **Aşama 7** — masaüstü uygulaması: ID ile bağlanma, onay penceresi, izleme ve kontrol, ses, dosya sürükle-bırak, pano, çoklu ekran, rehber. Ayrıntılı yol haritası için [PLAN.md](PLAN.md).
 
+## Kurulum ve güncelleme
+
+Kurulum dosyası: [PeerDesk-releases](https://github.com/shadow-lo/PeerDesk-releases/releases/latest). Uygulama her açılışta yeni sürümü kontrol eder; varsa sağ altta "Güncelle" çıkar, tek tıkla indirir, kurar ve yeniden açılır. Bağlantı sırasında güncelleme yapılmaz. Güncellemeler imzalıdır, imzası tutmayan dosya kurulmaz.
+
+### Yeni sürüm yayınlamak
+
+1. `Cargo.toml` (workspace) ve `app/package.json` içindeki sürümü artır, commit'le.
+2. Aynı sürümle etiket gönder: `git tag v0.2.1; git push origin v0.2.1`.
+3. GitHub Actions (`.github/workflows/release.yml`) derler, imzalar ve PeerDesk-releases'e yükler (`latest.json` dahil).
+
+Gerekli repo gizli değerleri: `TAURI_SIGNING_PRIVATE_KEY` (imza anahtarı) ve `RELEASES_TOKEN` (PeerDesk-releases'e yazma izni olan token). İmza anahtarı kaybolursa kurulu uygulamalar yeni sürümü kabul etmez: yedeği saklanmalı.
+
 ## Proje yapısı
 
 | Klasör | İçerik |
