@@ -8,7 +8,7 @@
 
 Karşı tarafın ID'sini yaz, o onaylasın, bağlan. Arada şirket sunucusu yok, hesap yok, abonelik yok.
 
-[**İndir (Windows)**](https://github.com/shadow-lo/PeerDesk-releases) · [Nasıl çalışır](#nasıl-çalışır) · [Güvenlik](#güvenlik-ve-gizlilik) · [Geliştirme](#geliştirme)
+[**İndir (Windows)**](https://github.com/shadow-lo/PeerDesk-releases/releases/latest) · [Nasıl çalışır](#nasıl-çalışır) · [Güvenlik](#güvenlik-ve-gizlilik) · [Geliştirme](#geliştirme)
 
 <img src="docs/screenshots/home.png" alt="PeerDesk ana ekranı" width="820" />
 
@@ -87,7 +87,7 @@ Ağ katmanı [Iroh](https://iroh.computer) (QUIC + TLS 1.3). Varsayılan olarak 
 
 ## Kurulum
 
-1. [PeerDesk-releases](https://github.com/shadow-lo/PeerDesk-releases) sayfasından [`PeerDesk-setup.exe`](https://github.com/shadow-lo/PeerDesk-releases/releases/latest/download/PeerDesk-setup.exe) dosyasını indir ve çalıştır.
+1. [Son sürüm](https://github.com/shadow-lo/PeerDesk-releases/releases/latest) sayfasından `PeerDesk-setup.exe` dosyasını indir ve çalıştır.
 2. Bağlanacak iki bilgisayarda da PeerDesk kurulu olmalı (aynı sürüm).
 3. Sonraki sürümler uygulama açılırken kendiliğinden bulunur: "Güncelle"ye tıklaman yeterli.
 
