@@ -1,9 +1,35 @@
-# PeerDesk — Proje Planı
+# PeerDesk — Proje Planı ve Durum
 
 Açık kaynaklı, P2P çalışan uzak masaüstü ve büyük dosya aktarım uygulaması.
 Farklı şehirlerdeki iki kişinin düşük gecikmeyle, yüksek görüntü kalitesiyle ve uçtan uca şifreli bağlanabilmesi hedeflenir.
 
-> Logo: `logos/peerdesk-1a.svg` (uygulama ikonları buradan üretilir: `npx tauri icon src-tauri/icons/logo.svg`).
+> Bu dosya projeyi devralan biri (insan veya yapay zekâ) için tek başına yeterli bağlam olacak şekilde tutulur. Kullanıcıya yönelik anlatım [README.md](README.md) içinde.
+
+- Repo: `github.com/shadow-lo/PeerDesk`, dal `main`. Lisans AGPL-3.0-or-later.
+- Platform: şimdilik sadece Windows 10/11 (x64).
+- Logo: `logos/peerdesk-1a.svg` (uygulama ikonları buradan üretilir: `npx tauri icon src-tauri/icons/logo.svg`).
+
+---
+
+## 0. Mevcut durum (özet)
+
+**Aşama 0–7 tamamlandı**, son kod commit'i: `a8aaebe` (paylaşan taraf izinleri canlı yönetir). Sıradaki iş: iki farklı şehirde iki bilgisayarla gerçek kullanıcı testi, sonra Aşama 8.
+
+Çalışan özellikler (tek bilgisayarda iki kimlikle uçtan uca test edildi):
+
+- ID ile bağlanma, onay penceresi, isteğe bağlı parola (tek kullanımlık / kalıcı), deneme sınırı.
+- Onaydan önce IP sızmaz (kapı uç noktası sadece relay). Gizli mod: her şey relay üzerinden.
+- Ekran yayını: WGC yakalama, H.264 (CPU openh264 veya Media Foundation donanım encoder: NVENC/AMF/QSV), WebCodecs decode. Yerelde doğrudan bağlantıda 46–48 fps ölçüldü.
+- Adaptif bitrate, kare onayı (FrameAck) ile gecikme kontrolü, host istatistikleri.
+- Uzaktan kontrol: fare + scancode klavye (Türkçe Q/F, AltGr), oransal koordinat, kopunca tuşlar bırakılır.
+- Ses: WASAPI loopback, Opus 128 kbit/s, 10 ms paket, QUIC datagram.
+- Dosya aktarımı: iroh-blobs, BLAKE3, kaldığı yerden devam, sürükle-bırak, iki yön.
+- Pano: metin, iki yön, 700 ms yoklama, bağlantıdan önceki içerik gönderilmez.
+- Çoklu monitör seçimi, görüntü boyutu modları (Sığdır / Uzat / Gerçek boyut), tam ekran (F11).
+- Paylaşan taraf, bağlantı süresince izinleri anında açıp kapatır (fare/klavye, dosya, pano, ses) — her zaman önde duran küçük çubuktan.
+- Cihaz geçmişi (son 5 + sabitlenenler), isimlendirme, ayarlar penceresi, NSIS kurulum dosyası.
+
+Doğrulanmamış / riskli: sesin kulakla kontrolü, pano ve kontrolün iki ayrı bilgisayarda denenmesi, gerçek internet (CGNAT, iki şehir) üzerinde hole punching ve relay performansı.
 
 ---
 
@@ -27,101 +53,124 @@ Farklı şehirlerdeki iki kişinin düşük gecikmeyle, yüksek görüntü kalit
 
 ---
 
-## 2. Bağlantı Mimarisi
+## 2. Bağlantı mimarisi
 
-Ağ katmanı: **Iroh** (QUIC, hole punching, Node ID = public key).
+Ağ katmanı: **Iroh 1.5** (QUIC, hole punching, Node ID = public key).
 
-### Varsayılan (ücretsiz)
+### İki uç nokta (IP gizliliği için)
 
-- Iroh varsayılan ayarlar: n0'ın ücretsiz public relay ve discovery sunucuları.
-- Relay çoğunlukla sadece bağlantı kurulurken kullanılır; hole punching başarılı olunca trafik doğrudan P2P akar.
-- Trafik her durumda **uçtan uca şifreli** (QUIC + TLS 1.3). Relay içeriği göremez.
+1. **Kapı (doorbell)**: kalıcı kimlik anahtarı, **sadece relay** (IP transport'u yok), ALPN `peerdesk/2`. Bağlantı isteği (`Hello`), parola ve onay buradan geçer. Karşı taraf ID'yi bilse bile IP öğrenemez.
+2. **Oturum (session)**: her açılışta yeni anahtar, ALPN `peerdesk-session/2`. Onaydan sonra adresi tek kullanımlık bir `SessionTicket` ile verilir, izleyen `Join` ile bağlanır. Görüntü, kontrol, ses ve dosyalar buradan, mümkünse doğrudan P2P akar. Gizli modda bu da relay-only.
 
-### Bağımlılık riski ve çözümü
+Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışır.
 
-- Iroh kütüphanesi açık kaynak (MIT/Apache), sonsuza kadar ücretsiz.
-- n0 sunucuları ileride ücretli olur veya kapanırsa: **Ayarlar → Özel relay adresi** alanına kendi `iroh-relay` adresimiz yazılır. Kod değişmez.
-- Kendi relay seçenekleri: Oracle Cloud Always Free VM, kendi VPS, veya port açık bir arkadaş bilgisayarı.
-- İleride: Mainline DHT ile discovery (tamamen merkeziyetsiz), web hosting ile sinyal servisi.
+### Varsayılan altyapı
+
+- n0'ın ücretsiz public relay ve discovery sunucuları. İçeriği göremezler, sadece meta veri (IP, Node ID, zaman).
+- Kendi relay: Ayarlar → Ağ → özel relay adresi (`iroh-relay`). Kod değişmez.
+- n0 relay'leri yavaş (testte ~1 Mbit/s): relay üzerinden görüntü düşük kalitede akar.
 
 ### Bağlantı sırası
 
 1. LAN / IPv6 doğrudan
-2. UPnP / NAT-PMP port açma (Iroh `portmapper`)
+2. UPnP / NAT-PMP (Iroh `portmapper`)
 3. Hole punching
-4. Relay (n0 veya özel relay)
-
-### Bilinen sınır
+4. Relay
 
 İki taraf da CGNAT / symmetric NAT arkasındaysa ve IPv6 yoksa relay zorunludur.
 
 ---
 
-## 3. Güvenlik
+## 3. Protokol (`crates/peerdesk-proto`)
 
-### Şifreleme
-- QUIC + TLS 1.3, uçtan uca. Anahtarlar sadece iki uçta.
-- n0 / relay sadece meta veri görür: IP, Node ID, zaman, trafik miktarı.
-
-### Kimlik ve erişim
-- Gizli anahtar Windows'ta **DPAPI** ile şifreli saklanır.
-- **Onay penceresi**: her bağlantı için zorunlu.
-- **Parola** (isteğe bağlı ek kilit, onaydan önce): tek kullanımlık ve/veya kalıcı (Argon2id hash).
-- Güvenilir ID listesi: şimdilik yok (karar: herkes her seferinde onaylanır).
-- **İzin seviyeleri**: sadece izleme / tam kontrol / dosya aktarımı / pano — ayrı ayrı.
-- **Hız sınırı**: aynı ID'den art arda denemeler engellenir.
-
-### IP gizliliği
-- **Onaydan önce sadece relay**: kalıcı ID relay-only "kapı" endpoint'inde, IP transport'u yok. Onaydan sonra geçici anahtarlı oturum endpoint'ine tek kullanımlık token ile geçilir (P2P).
-- Arayüzde IP hiçbir zaman gösterilmez, sadece ID.
-- **Gizli mod** (opsiyonel): her zaman relay, IP kimseye görünmez.
-- Discovery'de sadece relay adresi yayınlanır, gerçek IP yayınlanmaz.
-- **ID yenileme**: tek tıkla yeni kimlik.
-
-### Dağıtım
-- İmzalı güncellemeler (Tauri updater, minisign).
+- Serileştirme: `serde` + `postcard`. Kontrol mesajları uzunluk önekli çerçevelerle bi-stream üzerinde.
+- `PROTOCOL_VERSION = 6`. Sürüm uyuşmazsa bağlantı `incompatible` ile reddedilir; protokol değişince **iki tarafa da yeni sürüm kurulmalı**.
+- `Permissions { view, control, file_transfer, clipboard, audio }`. Verilen izin = paylaşanın seçtiği ∩ izleyenin istediği (`peerdesk_net::intersect`).
+- Önemli `ControlMessage` grupları:
+  - El sıkışma: `Hello`, `Accepted`, `Join`, `Joined`, `Rejected`, `Ping/Pong`.
+  - Ekran: `StartScreen(ScreenRequest)`, `StopScreen`, `ScreenStarted(ScreenInfo)`, `ScreenStopped`, `RequestKeyframe`, `FrameAck`, `HostStats`.
+  - Girdi: `Input(InputEvent)` (fare hareketi oransal 0..1, düğme, tekerlek, scancode tuş, `ReleaseAll`).
+  - Dosya: `FileOffer`, `FileAccept`, `FileCancel`, `FileDone`.
+  - Diğer: `Clipboard(String)`, `Text(String)`, `PermissionsChanged(Permissions)` (v6: paylaşan izinleri oturum içinde değiştirir; `view` hep açık kalır, istenenden fazlası verilemez).
+- Video: her kare ayrı QUIC uni-stream (head-of-line blocking yok). Ses: QUIC datagram.
 
 ---
 
-## 4. Teknoloji Seçimleri
+## 4. Güvenlik
+
+- QUIC + TLS 1.3, uçtan uca. Anahtarlar sadece iki uçta.
+- Kimlik anahtarı Windows'ta **DPAPI** ile şifreli (`%APPDATA%\PeerDesk\identity.key`).
+- **Onay penceresi** her bağlantıda zorunlu. Ekran görme her zaman verilir; fare/klavye, dosya, pano, ses ayrı ayrı seçilir.
+- **Paylaşan taraf her şeyi yönetir**: izinler bağlantı süresince küçük çubuktan değiştirilir ve hemen uygulanır. Kontrol kapanınca injector bırakılır (basılı tuşlar serbest kalır), ses paketleri gönderilmez, pano eşitlemesi durur, dosya teklifleri reddedilir. İzleyen taraf izin değiştiremez, sadece durumu görür.
+- **Parola** (onaydan önce, isteğe bağlı): 6 haneli tek kullanımlık (her kullanımda yenilenir) ve/veya kalıcı (Argon2id hash).
+- **Deneme sınırı**: aynı ID dakikada 5 istek; yanlış parolalar ID'den bağımsız dakikada 10.
+- **IP hiçbir zaman arayüzde gösterilmez**, her yerde sadece ID görünür (kesin kural).
+- Güvenilir ID listesi yok (karar: herkes her seferinde onaylanır).
+
+---
+
+## 5. Teknoloji seçimleri
 
 | Katman | Seçim | Not |
 |---|---|---|
-| Dil | Rust | GC yok, düşük kaynak |
-| Arayüz | Tauri 2 | WebView2, hafif |
-| Ağ | `iroh` (QUIC) | Kontrol: bi-stream, video: kare başına uni-stream |
-| Dosya aktarımı | `iroh-blobs` | BLAKE3 doğrulama, resume, klasör |
-| Ekran yakalama | Windows.Graphics.Capture (`windows-capture`) | İmleç ayrı gönderilir |
-| Ses | WASAPI loopback + Opus | |
-| Encode (varsayılan) | CPU: x264 (AGPL sayesinde) / openh264 yedek | |
-| Encode (opsiyonel) | NVENC, ileride AMF / QuickSync | Donanım algılanırsa önerilir |
-| Decode | WebCodecs `VideoDecoder` | Yedek: native (Media Foundation + wgpu) |
-| Rust → UI video taşıma | `tauri::ipc::Channel` (binary) | JSON/base64 yok |
-| Girdi | `SendInput` + **scancode** | Türkçe Q/F, AltGr doğru çalışır |
-| Serileştirme | `serde` + `postcard` | ALPN: `peerdesk/1` |
+| Dil | Rust 2024, MSRV 1.91 | GC yok, düşük kaynak |
+| Arayüz | Tauri 2.12 + WebView2, TypeScript + Vite (framework yok) | MSRV 1.91 yüzünden tauri 2.13'e geçilemiyor; npm `@tauri-apps/api` `~2.12.0`'a sabit |
+| Ağ | `iroh` 1.5 | Kontrol: bi-stream, video: kare başına uni-stream, ses: datagram |
+| Dosya aktarımı | `iroh-blobs` 0.105 | BLAKE3, resume, klasör |
+| Ekran yakalama | Windows.Graphics.Capture | Sadece ekran değişince kare; tek "son kare" yuvası |
+| Encode (CPU) | `openh264` | Varsayılan |
+| Encode (GPU) | Media Foundation donanım MFT (NVENC / AMF / QSV) | Ayarlardan; yoksa CPU'ya düşer |
+| Decode | WebCodecs `VideoDecoder` (`avc1.640034`, Annex B) | |
+| Rust → UI video | `tauri::ipc::Channel`, ham ikili | Çerçeve: `[key u8][w u32][h u32][captured_us u64][annexb]` |
+| Ses | WASAPI loopback + Opus (`unsafe-libopus`) | Çalma Rust tarafında, WebView'de değil |
+| Girdi | `SendInput` + scancode | Türkçe Q/F, AltGr doğru |
+| Pano | `arboard` | Sadece metin, 60 KB üstü gönderilmez |
 
 ---
 
-## 5. Performans Stratejisi
+## 6. Proje yapısı
 
-### Video
+```
+PeerDesk/
+  crates/
+    peerdesk-proto      # mesaj tipleri, ALPN'ler, protokol sürümü, Permissions
+    peerdesk-net        # Node (kapı + oturum uç noktaları), Session, kimlik/DPAPI, parola, deneme sınırı
+    peerdesk-capture    # WGC ekran yakalama
+    peerdesk-codec      # H.264 encoder: openh264 (h264.rs), Media Foundation (mf.rs), ölçekleme
+    peerdesk-audio      # WASAPI loopback yakalama/çalma, Opus
+    peerdesk-input      # SendInput, scancode eşleme, Injector (Drop'ta release_all)
+    peerdesk-transfer   # iroh-blobs sarmalayıcı, hız limiti, dosya adları
+    peerdesk-stream     # yayın: host.rs (yakala+encode+gönder), viewer.rs, audio.rs, rate.rs (adaptif bitrate)
+    peerdesk-cli        # GUI'siz test aracı: `peerdesk listen | connect | id | password`
+  app/
+    index.html          # tüm arayüz iskeleti (kenar çubuğu, ana sayfa, paylaşım sayfası, izleyici, diyaloglar, host çubuğu)
+    src/main.ts         # arayüz mantığı, olay dinleyicileri
+    src/viewer.ts       # WebCodecs decode, fare/klavye yakalama, görüntü boyutu modları
+    src/icons.ts        # satır içi SVG ikonlar
+    src/style.css       # koyu tema
+    src-tauri/src/core.rs      # Core: düğüm, oturum, olaylar, ekran/ses/pano/dosya işleri
+    src-tauri/src/lib.rs       # Tauri komutları
+    src-tauri/src/settings.rs  # settings.json, cihaz geçmişi
+  logos/                # logo kaynakları
+```
+
+### Uygulama iç yapısı (app/src-tauri)
+
+- `Core` tek bir aktif oturum (`Active`) tutar. Rol: `Host` (paylaşan) veya `Viewer` (izleyen).
+- Tauri komutları: `app_info`, `get_settings`, `save_settings`, `update_device`, `remove_device`, `node_info`, `start_node`, `set_password`, `respond_incoming`, `connect`, `disconnect`, `start_view`, `request_keyframe`, `set_permissions` (sadece host), `send_input`, `send_key`, `send_files`, `answer_files`, `open_downloads`.
+- Arayüze giden olaylar: `incoming`, `session-started` (`{role, peer, granted, requested}`), `session-ended`, `permissions`, `host-watching`, `screen-info`, `screen-stopped`, `host-stats`, `file-*` (offer, sending, accepted, progress, received, delivered, cancelled, failed), `text`.
+- Ayarlar: `%APPDATA%\PeerDesk\settings.json` (`devices: [{id, name, last_seen, pinned}]`, sabitlenmemiş 30 kayıt tutulur; eski `contacts` alanı sabitlenmiş cihaza taşınır). Veri: `%LOCALAPPDATA%\PeerDesk`.
+- Pencere: dekorasyonsuz (kendi başlık çubuğu), 1200x800, en az 720x520. Paylaşan taraf bağlanınca pencere 440x52 (mantıksal) "her zaman önde" çubuğa küçülür; dosya teklifinde ve bağlantı bitince eski boyutuna döner. Pencere izinleri `capabilities/default.json` içinde.
+
+---
+
+## 7. Performans stratejisi
+
 - Kare sadece ekran değişince gelir (WGC), boşta CPU ~%0.
-- Dinamik FPS: sabit ekranda 5-15, hareket varsa 30-60.
-- Yayın çözünürlüğü ayarlanabilir (4K → 1080p).
-- Encoder: B-frame yok, düşük gecikme, CBR/VBV, periyodik intra-refresh.
-- Her kare ayrı QUIC uni-stream; yeni kare gelince geciken eski stream `reset` edilir. Head-of-line blocking yok, kayıp parçalar QUIC ile kurtarılır.
-
-### Ağ önceliği
-1. Girdi (fare/klavye) ve kontrol mesajları
-2. İmleç konumu
-3. Ses
-4. Video
-5. Dosya aktarımı (kalan bant genişliği, ayarlanabilir hız limiti)
-
-### Adaptif bitrate
-RTT ve kayıp artınca bitrate düşer, gecikme artmaz.
-
-### Hedefler
+- Encoder: B-frame yok, düşük gecikme. Her kare kendi QUIC uni-stream'inde; stream'ler açılış sırasıyla okunur.
+- Adaptif bitrate: kare onaylarından ölçülen gecikme artınca bitrate düşer, rahatlayınca yavaşça çıkar.
+- İzleyici decoder geride kalırsa delta kareleri atar, gecikme birikmez.
+- Ağ önceliği: girdi ve kontrol > ses > video > dosya (dosya için ayarlanabilir hız limiti).
 
 | Metrik | Hedef |
 |---|---|
@@ -129,67 +178,80 @@ RTT ve kayıp artınca bitrate düşer, gecikme artmaz.
 | CPU (boşta) | ~%0 |
 | CPU (1080p normal kullanım) | %3-8 |
 | RAM | 50-150 MB |
-| Uygulama boyutu | < 15 MB |
+| Uygulama boyutu | < 15 MB (kurulum şu an ~5.5 MB) |
 
-### Bitrate referansı (H.264)
-
-| Çözünürlük | Bitrate |
+| Çözünürlük | H.264 bitrate |
 |---|---|
 | 1080p60 | 15-25 Mbps |
 | 1440p60 | 25-40 Mbps |
 | 4K60 | 40-80 Mbps |
 
-### Ölçüm (ilk günden)
-Debug panelinde: gecikme, encode süresi/kare, CPU, RAM, Mbps, kare kaybı, P2P/relay durumu.
-
 ---
 
-## 6. Proje Yapısı
+## 8. Yol haritası
 
-```
-PeerDesk/
-  crates/
-    peerdesk-proto      # mesaj tipleri, ALPN, protokol sürümü
-    peerdesk-net        # iroh endpoint, bağlantı, stream öncelikleri
-    peerdesk-capture    # ekran + imleç + ses yakalama
-    peerdesk-codec      # Encoder/Decoder trait: x264 | openh264 | nvenc
-    peerdesk-input      # SendInput, scancode, koordinat ölçekleme
-    peerdesk-transfer   # iroh-blobs sarmalayıcı
-    peerdesk-cli        # GUI'siz test aracı
-  app/                  # Tauri uygulaması (src-tauri + web UI)
-```
-
----
-
-## 7. Yol Haritası
-
-| Aşama | İçerik | Bitti kriteri |
+| Aşama | İçerik | Durum |
 |---|---|---|
-| 0 | Workspace, CI, lisans, README, Tauri iskeleti | `cargo build` ve CI geçer |
-| 1 | Iroh bağlantı + CLI: ID, ping, metin, P2P/relay bilgisi | İki şehir arası bağlantı, RTT ölçülür |
-| 2 | Dosya aktarımı (iroh-blobs) + resume | 10 GB dosya kesilip devam ettirilerek aktarılır |
-| 3 | Ekran yayını: WGC, encode, frame-stream, WebCodecs | 1080p60, gecikme < ping + 40 ms |
-| 4 | Uzaktan kontrol: fare, scancode klavye, imleç | Türkçe klavye ve kısayollar doğru |
-| 5 | Güvenlik: onay, parola, izinler, güvenilir liste, relay-önce-onay | Onaysız bağlantı reddedilir, IP sızmaz |
-| 6 | Kalite: donanım encoder (Media Foundation: NVENC/AMF/QSV), adaptif bitrate, istatistikler, ses (WASAPI + Opus, datagram) | Bant düşünce gecikme artmaz |
-| 7 | UI: adres defteri, sürükle-bırak, pano, çoklu monitör, logo (uygulama hazır; iki şehir kullanıcı testi bekliyor) | Kullanıcı testi |
-| 8 | İleri: Windows servisi (UAC/kilit ekranı), özel relay UI, DHT, Linux/macOS | — |
+| 0 | Workspace, CI, lisans, README, Tauri iskeleti | Bitti |
+| 1 | Iroh bağlantı + CLI: ID, ping, metin, P2P/relay bilgisi | Bitti |
+| 2 | Dosya aktarımı (iroh-blobs) + resume | Bitti |
+| 3 | Ekran yayını: WGC, encode, frame-stream, WebCodecs | Bitti |
+| 4 | Uzaktan kontrol: fare, scancode klavye | Bitti |
+| 5 | Güvenlik: onay, parola, izinler, deneme sınırı, relay-önce-onay | Bitti |
+| 6 | Kalite: donanım encoder, adaptif bitrate, istatistik, ses | Bitti |
+| 7 | Masaüstü uygulaması: arayüz, cihaz geçmişi, sürükle-bırak, pano, çoklu monitör, canlı izin yönetimi | Bitti; iki şehir kullanıcı testi bekliyor |
+| 8 | İleri: Windows servisi (UAC / kilit ekranı), kısa ID (DHT ile; kullanıcı henüz karar vermedi), imzalı otomatik güncelleme, özel relay kolaylığı, Linux/macOS | Başlamadı |
 
 ---
 
-## 8. Riskler
+## 9. Riskler
 
-- **CGNAT / symmetric NAT**: relay gerekir.
+- **CGNAT / symmetric NAT**: relay gerekir, n0 relay'leri yavaş.
 - **n0 bağımlılığı**: özel relay ayarı ile çözülür.
-- **Fiziksel gecikme**: ping sıfırlanamaz.
-- **CPU encode sınırı**: 4K60 hareketli içerikte NVENC veya düşük çözünürlük.
-- **4:2:0 renk**: metin bulanıklığı; ileride NVENC 4:4:4 (decode desteği araştırılacak).
-- **UAC / güvenli masaüstü**: servis modu gerekir (Aşama 8).
-- **WebView IPC bant genişliği**: Aşama 3'te ölçülecek, yetmezse native render.
+- **4:2:0 renk**: metin bulanıklığı; ileride 4:4:4 araştırılabilir.
+- **UAC / güvenli masaüstü / yönetici pencereleri**: girdi gönderilemez, servis modu gerekir (Aşama 8).
+- **Protokol uyumu**: her protokol değişikliğinde iki tarafın da güncellenmesi gerekir.
 
 ---
 
-## 9. Lisans
+## 10. Devralan için notlar
 
-**AGPL-3.0-or-later.** x264 kullanımına izin verir, türev projelerin açık kalmasını sağlar.
-Bağımlılıklar uyumlu: Iroh (MIT/Apache-2.0), openh264 (BSD-2), Tauri (MIT/Apache-2.0).
+### Kurallar (kullanıcının kesin istekleri)
+
+- **Commit mesajlarında, PR açıklamalarında ve projedeki hiçbir dosyada yapay zekâ aracının adı, imzası veya `Co-Authored-By` satırı olmaz.** Commit'ler kullanıcının adıyla atılır.
+- **IP adresi hiçbir zaman kullanıcıya gösterilmez**, sadece ID.
+- Arayüz ve README Türkçe; kod, yorumlar ve commit mesajları İngilizce.
+- Güvenlik kararları paylaşan tarafta: izleyen taraf izin açıp kapatamaz, sadece görür.
+- Arayüz koyu tema (Notion benzeri), sade, responsive (≤960 px kenar çubuğu kayar, ≤760 px dar düzen).
+
+### Geliştirme
+
+```powershell
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings   # CI bunu ister
+cargo test --workspace
+cd app; npm install; npm run tauri dev                  # geliştirme
+cd app; npm run tauri build                             # target/release/bundle/nsis/PeerDesk_0.1.0_x64-setup.exe
+cargo build --release -p peerdesk-cli                   # target/release/peerdesk.exe
+```
+
+### Tek bilgisayarda test yöntemi
+
+- İkinci kimlik: `APPDATA` ve `LOCALAPPDATA` ortam değişkenlerini boş bir klasöre yönlendirip CLI'yi veya uygulamayı çalıştır.
+- Uygulama + CLI: `peerdesk listen --yes --allow view,files` (paylaşan) veya `peerdesk connect <ID>` (izleyen; `/move 0.5 0.5`, `/send <yol>` gibi komutlar stdin'den).
+- Arayüzü otomatik sürmek için: `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333` ile başlat, Chrome DevTools Protocol ile `Runtime.evaluate` / `Page.captureScreenshot` kullan. Kullanıcının kendi açık uygulaması varsa ayrıca `WEBVIEW2_USER_DATA_FOLDER` farklı bir klasör olmalı.
+- Çalışan bir `peerdesk-app.exe` derlemeyi kilitler: Windows çalışan exe'nin yeniden adlandırılmasına izin verir, derlemeden önce adını değiştir (kullanıcının açık uygulamasını kapatma).
+
+### Bilinen eksikler / sıradaki küçük işler
+
+- Paylaşan dosya iznini kapatınca o an süren aktarım kesilmez, sadece yenileri engellenir.
+- Host çubuğu sabit genişlikte; çok uzun cihaz adları kısaltılır.
+- İzleyen taraf sesi kendi ayarından (Ayarlar → Medya) tamamen kapatabilir, oturum içinde ayrı sessize alma düğmesi yok.
+- Uygulama tek oturum destekler (aynı anda bir bağlantı).
+
+---
+
+## 11. Lisans
+
+**AGPL-3.0-or-later.** Türev projelerin açık kalmasını sağlar.
+Bağımlılıklar uyumlu: Iroh (MIT/Apache-2.0), openh264 (BSD-2), Tauri (MIT/Apache-2.0), Opus (BSD).

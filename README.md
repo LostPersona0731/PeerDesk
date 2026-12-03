@@ -81,7 +81,7 @@ Seçenekler: `--fps 30`, `--max-res 1920x1080`, `--bitrate 20000` (üst sınır,
 
 Not: n0'ın ücretsiz relay'leri az bant genişliği verir (testte ~1 Mbit/s). Relay üzerinden ve gizli modda görüntü düşük kalitede akar; doğrudan P2P'de bu sınır yoktur.
 
-Görüntü penceresi arayüz aşamasında gelecek. Şimdilik doğrulama için `--snapshot` ile PNG alınabilir.
+CLI'de görüntü penceresi yok; görüntüyü doğrulamak için `--snapshot` ile PNG alınabilir. Görüntülü kullanım için masaüstü uygulamasını kullan.
 
 ### Uzaktan kontrol
 
