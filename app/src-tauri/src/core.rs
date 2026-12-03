@@ -22,7 +22,10 @@ use peerdesk_proto::{
 use peerdesk_stream::{audio::AudioReceiver, host::ScreenHost, viewer::VideoReceiver};
 use peerdesk_transfer::Hash;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, ipc::Channel, ipc::InvokeResponseBody};
+use tauri::{
+    AppHandle, Emitter, Manager as _, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    ipc::Channel, ipc::InvokeResponseBody,
+};
 use tokio::sync::RwLock;
 
 use crate::settings::Settings;
@@ -70,7 +73,14 @@ pub struct Core {
     pending: Mutex<HashMap<u64, IncomingSession>>,
     active: Mutex<Option<Arc<Active>>>,
     next_id: AtomicU64,
+    /// Fires to give up the connection request in progress.
+    cancel_connect: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
+
+/// Window labels: the small bar shown while someone is connected to us, and
+/// the viewer's pointer drawn on our screen.
+pub const BAR_WINDOW: &str = "hostbar";
+const POINTER_WINDOW: &str = "pointer";
 
 /// The one connected session.
 pub struct Active {
@@ -83,6 +93,9 @@ pub struct Active {
     monitor: std::sync::atomic::AtomicU32,
     #[cfg(windows)]
     input: Mutex<Option<peerdesk_input::Injector>>,
+    /// Notices the person at this computer using the mouse.
+    #[cfg(windows)]
+    local_mouse: Mutex<Option<peerdesk_input::LocalMouseWatch>>,
     // Viewer side.
     view_tasks: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
     // Files, both directions.
@@ -109,6 +122,7 @@ impl Core {
             pending: Mutex::new(HashMap::new()),
             active: Mutex::new(None),
             next_id: AtomicU64::new(1),
+            cancel_connect: Mutex::new(None),
         })
     }
 
@@ -197,8 +211,17 @@ impl Core {
             app_version: incoming.app_version.clone(),
             requested: incoming.requested,
         };
+        let gone = incoming.closed();
         self.pending.lock().unwrap().insert(request_id, incoming);
         self.emit("incoming", event);
+        // The requester may give up before we answer: close the question.
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            gone.await;
+            if me.pending.lock().unwrap().remove(&request_id).is_some() {
+                me.emit("incoming-cancelled", request_id);
+            }
+        });
     }
 
     /// The user answered the approval dialog.
@@ -236,7 +259,18 @@ impl Core {
         }
         let peer: NodeId = peerdesk_net::parse_node_id(peer)?;
         let node = self.node().await?;
-        let session = match node.connect(peer, password).await {
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        *self.cancel_connect.lock().unwrap() = Some(cancel);
+        // Dropping the attempt closes the request on the other side too.
+        let attempt = tokio::select! {
+            r = node.connect(peer, password) => Some(r),
+            _ = cancelled => None,
+        };
+        self.cancel_connect.lock().unwrap().take();
+        let Some(attempt) = attempt else {
+            bail!("cancelled");
+        };
+        let session = match attempt {
             Ok(s) => s,
             Err(e) => {
                 return Err(match e.downcast_ref::<Rejected>() {
@@ -252,6 +286,13 @@ impl Core {
         Ok(self
             .start_session(session, Role::Viewer, Permissions::FULL)
             .await)
+    }
+
+    /// Give up the connection request that is waiting for an answer.
+    pub fn cancel_connect(&self) {
+        if let Some(cancel) = self.cancel_connect.lock().unwrap().take() {
+            let _ = cancel.send(());
+        }
     }
 
     async fn start_session(
@@ -277,6 +318,8 @@ impl Core {
             monitor: std::sync::atomic::AtomicU32::new(0),
             #[cfg(windows)]
             input: Mutex::new(None),
+            #[cfg(windows)]
+            local_mouse: Mutex::new(None),
             view_tasks: Mutex::new(Vec::new()),
             outgoing: Mutex::new(HashMap::new()),
             incoming: Mutex::new(HashMap::new()),
@@ -286,8 +329,10 @@ impl Core {
         });
         *self.active.lock().unwrap() = Some(active.clone());
         if role == Role::Host {
-            // The other side must not see (or be able to aim at) this window.
+            // The other side must not see (or be able to aim at) our windows.
             self.hide_from_capture(true);
+            self.open_bar();
+            self.spawn_local_priority(&active);
         }
         let devices = {
             let mut s = self.settings.lock().unwrap();
@@ -337,7 +382,14 @@ impl Core {
         }
         active.shutdown();
         if active.role == Role::Host {
+            for label in [BAR_WINDOW, POINTER_WINDOW] {
+                if let Some(w) = self.app.get_webview_window(label) {
+                    let _ = w.destroy();
+                }
+            }
             self.hide_from_capture(false);
+            // Back to where the person was before the connection.
+            self.show_main();
         }
         self.emit("session-ended", reason.to_string());
     }
@@ -345,30 +397,161 @@ impl Core {
     /// Keep PeerDesk's own window out of every screen capture, including the
     /// one we stream: the viewer then sees what is behind it. Remote clicks on
     /// it are dropped separately by the input injector.
-    #[cfg(windows)]
-    #[allow(unsafe_code)]
     fn hide_from_capture(&self, hide: bool) {
-        use tauri::Manager as _;
-        use windows::Win32::{
-            Foundation::HWND,
-            UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE},
-        };
-        let Some(Ok(hwnd)) = self.app.get_webview_window("main").map(|w| w.hwnd()) else {
-            return;
-        };
-        let affinity = if hide {
-            WDA_EXCLUDEFROMCAPTURE
-        } else {
-            WDA_NONE
-        };
-        // SAFETY: a live top-level window handle owned by this process.
-        if let Err(e) = unsafe { SetWindowDisplayAffinity(HWND(hwnd.0), affinity) } {
-            tracing::warn!("window capture exclusion: {e}");
+        for w in self.app.webview_windows().values() {
+            exclude_from_capture(w, hide);
         }
     }
 
-    #[cfg(not(windows))]
-    fn hide_from_capture(&self, _hide: bool) {}
+    /// The small always-on-top bar: who is connected, live permission
+    /// switches, disconnect. The main window keeps its state, minimized.
+    fn open_bar(&self) {
+        if let Some(main) = self.app.get_webview_window("main") {
+            let _ = main.minimize();
+        }
+        if self.app.get_webview_window(BAR_WINDOW).is_some() {
+            return;
+        }
+        let (w, h) = (360.0, 52.0);
+        let mut b =
+            WebviewWindowBuilder::new(&self.app, BAR_WINDOW, WebviewUrl::App("bar.html".into()))
+                .title("PeerDesk")
+                .inner_size(w, h)
+                .resizable(false)
+                .decorations(false)
+                .transparent(true)
+                .shadow(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .focused(false);
+        if let Ok(Some(m)) = self.app.primary_monitor() {
+            let sf = m.scale_factor();
+            let x = f64::from(m.position().x) / sf + (f64::from(m.size().width) / sf - w) / 2.0;
+            let y = f64::from(m.position().y) / sf + 10.0;
+            b = b.position(x, y);
+        }
+        match b.build() {
+            Ok(win) => exclude_from_capture(&win, true),
+            Err(e) => tracing::warn!("host bar: {e}"),
+        }
+    }
+
+    /// Draw (or hide) the viewer's pointer on our screen. Only while the viewer
+    /// has no control: with control, it moves the real cursor.
+    fn show_pointer(&self, a: &Active, x: f32, y: f32, visible: bool) {
+        let visible = visible && !a.session.granted().control;
+        let existing = self.app.get_webview_window(POINTER_WINDOW);
+        if !visible {
+            if let Some(w) = existing {
+                let _ = w.emit_to(POINTER_WINDOW, "pointer-visible", false);
+            }
+            return;
+        }
+        #[cfg(windows)]
+        {
+            let Ok(rect) =
+                peerdesk_input::monitor_rect(a.monitor.load(Ordering::Relaxed) as usize)
+            else {
+                return;
+            };
+            let px = rect.x + (x.clamp(0.0, 1.0) * rect.width as f32) as i32;
+            let py = rect.y + (y.clamp(0.0, 1.0) * rect.height as f32) as i32;
+            let w = match existing {
+                Some(w) => w,
+                None => {
+                    let built = WebviewWindowBuilder::new(
+                        &self.app,
+                        POINTER_WINDOW,
+                        WebviewUrl::App("pointer.html".into()),
+                    )
+                    .title("PeerDesk")
+                    .inner_size(220.0, 48.0)
+                    .resizable(false)
+                    .decorations(false)
+                    .transparent(true)
+                    .shadow(false)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .focused(false)
+                    .visible(false)
+                    .build();
+                    let Ok(w) = built else {
+                        return tracing::warn!("pointer window could not be created");
+                    };
+                    let _ = w.set_ignore_cursor_events(true);
+                    exclude_from_capture(&w, true);
+                    let _ = w.set_position(tauri::PhysicalPosition::new(px, py));
+                    let _ = w.show();
+                    w
+                }
+            };
+            let _ = w.set_position(tauri::PhysicalPosition::new(px, py));
+            let _ = w.emit_to(POINTER_WINDOW, "pointer-visible", true);
+        }
+        #[cfg(not(windows))]
+        let _ = (x, y);
+    }
+
+    /// Host: pause remote input while the person here uses the mouse, and
+    /// tell the viewer so it knows why nothing happens.
+    fn spawn_local_priority(self: &Arc<Self>, active: &Arc<Active>) {
+        #[cfg(windows)]
+        {
+            match peerdesk_input::LocalMouseWatch::start() {
+                Ok(w) => *active.local_mouse.lock().unwrap() = Some(w),
+                Err(e) => return tracing::warn!("{e:#}"),
+            }
+            let me = self.clone();
+            let active = active.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut busy = false;
+                loop {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    let current = me
+                        .active
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .is_some_and(|a| Arc::ptr_eq(a, &active));
+                    if !current {
+                        break;
+                    }
+                    let now =
+                        active.session.granted().control && peerdesk_input::local_mouse_active();
+                    if now != busy {
+                        busy = now;
+                        if busy && let Some(i) = active.input.lock().unwrap().as_mut() {
+                            i.release_all();
+                        }
+                        let _ = active.session.send(&ControlMessage::HostBusy(busy)).await;
+                        me.emit("local-priority", busy);
+                    }
+                }
+            });
+        }
+        #[cfg(not(windows))]
+        let _ = (self, active);
+    }
+
+    /// For the host bar, which opens after the session started.
+    pub fn session_info(&self) -> Option<SessionInfo> {
+        let a = self.active.lock().unwrap().clone()?;
+        Some(SessionInfo {
+            role: a.role,
+            peer: a.session.peer().to_string(),
+            granted: a.session.granted(),
+            requested: a.requested,
+        })
+    }
+
+    /// Bring the main window back (e.g. a question needs answering there).
+    pub fn show_main(&self) {
+        if let Some(w) = self.app.get_webview_window("main") {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    }
 
     pub fn active(&self) -> Result<Arc<Active>> {
         self.active
@@ -464,6 +647,8 @@ impl Core {
                     s.send(&ControlMessage::FileCancel { id: offer.id }).await?;
                 } else {
                     a.incoming.lock().unwrap().insert(offer.id, offer.clone());
+                    // The question is asked in the main window.
+                    self.show_main();
                     self.emit("file-offer", offer);
                 }
             }
@@ -485,6 +670,12 @@ impl Core {
             ControlMessage::PermissionsChanged(p) if a.role == Role::Viewer => {
                 s.set_granted(p);
                 self.emit("permissions", p);
+            }
+            ControlMessage::ViewerPointer { x, y, visible } if a.role == Role::Host => {
+                self.show_pointer(a, x, y, visible);
+            }
+            ControlMessage::HostBusy(busy) if a.role == Role::Viewer => {
+                self.emit("host-busy", busy);
             }
             _ => {}
         }
@@ -565,6 +756,9 @@ impl Core {
             // Dropping the injector releases every key and button still held.
             #[cfg(windows)]
             a.input.lock().unwrap().take();
+        } else {
+            // The viewer now moves the real cursor.
+            self.show_pointer(&a, 0.0, 0.0, false);
         }
         a.session
             .send(&ControlMessage::PermissionsChanged(p))
@@ -577,6 +771,15 @@ impl Core {
         self.active()?
             .session
             .send(&ControlMessage::RequestKeyframe)
+            .await
+    }
+
+    /// Viewer: where our mouse is over the remote screen (when not controlling).
+    pub async fn send_pointer(&self, x: f32, y: f32, visible: bool) -> Result<()> {
+        let a = self.active()?;
+        anyhow::ensure!(a.role == Role::Viewer, "not viewing");
+        a.session
+            .send(&ControlMessage::ViewerPointer { x, y, visible })
             .await
     }
 
@@ -762,6 +965,8 @@ impl Active {
         self.screen.lock().unwrap().take();
         #[cfg(windows)]
         self.input.lock().unwrap().take();
+        #[cfg(windows)]
+        self.local_mouse.lock().unwrap().take();
         for t in self.view_tasks.lock().unwrap().drain(..) {
             t.abort();
         }
@@ -770,6 +975,31 @@ impl Active {
         }
     }
 }
+
+/// Keep a window out of every screen capture, including the one we stream:
+/// the viewer sees what is behind it. Remote clicks on it are dropped
+/// separately by the input injector.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn exclude_from_capture(w: &WebviewWindow, hide: bool) {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE},
+    };
+    let Ok(hwnd) = w.hwnd() else { return };
+    let affinity = if hide {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    };
+    // SAFETY: a live top-level window handle owned by this process.
+    if let Err(e) = unsafe { SetWindowDisplayAffinity(HWND(hwnd.0), affinity) } {
+        tracing::warn!("window capture exclusion: {e}");
+    }
+}
+
+#[cfg(not(windows))]
+fn exclude_from_capture(_w: &WebviewWindow, _hide: bool) {}
 
 /// Decode the host's audio datagrams and play them.
 async fn play_audio(session: Arc<Session>) {

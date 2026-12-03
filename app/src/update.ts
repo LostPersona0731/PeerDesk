@@ -1,11 +1,23 @@
-// Checks for a new version at start-up and installs it on request.
+// Checks for a new version at start-up and asks to install it, listing
+// what is new (the release notes, one item per "- " line).
 
+import { getVersion } from "@tauri-apps/api/app";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 
 const $ = (sel: string) => document.querySelector<HTMLElement>(sel)!;
 
-/** `busy`: true while a connection is open; the update waits until it ends. */
+/** Release notes as short bullet points; headings and blank lines dropped. */
+export function noteItems(body: string | undefined): string[] {
+  return (body ?? "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => /^[-*•]\s+/.test(l))
+    .map((l) => l.replace(/^[-*•]\s+/, "").replace(/\*\*(.+?)\*\*/g, "$1").replace(/`(.+?)`/g, "$1"))
+    .slice(0, 12);
+}
+
+/** `busy`: true while a connection is open; installing waits until it ends. */
 export async function checkForUpdate(busy: () => boolean) {
   let update: Update | null;
   try {
@@ -17,19 +29,39 @@ export async function checkForUpdate(busy: () => boolean) {
   }
   if (!update) return;
 
-  const bar = $("#update-bar");
-  const text = $("#ub-text");
-  const install = $("#ub-install") as HTMLButtonElement;
-  text.textContent = `Yeni sürüm var: ${update.version}`;
-  bar.hidden = false;
-  $("#ub-later").onclick = () => (bar.hidden = true);
+  const dlg = $("#update-dlg") as HTMLDialogElement;
+  const install = $("#up-install") as HTMLButtonElement;
+  const later = $("#up-later") as HTMLButtonElement;
+  const current = await getVersion().catch(() => "");
+  $("#up-sub").textContent = current
+    ? `PeerDesk ${update.version} hazır. Şu an ${current} kullanıyorsun.`
+    : `PeerDesk ${update.version} hazır.`;
 
+  const items = noteItems(update.body);
+  const list = $("#up-notes");
+  list.replaceChildren();
+  for (const text of items) {
+    const li = document.createElement("li");
+    li.textContent = text;
+    list.append(li);
+  }
+  $("#up-notes-head").hidden = items.length === 0;
+  list.hidden = items.length === 0;
+
+  const err = $("#up-error");
+  later.onclick = () => dlg.close();
   install.onclick = async () => {
+    err.hidden = true;
     if (busy()) {
-      text.textContent = "Önce bağlantıyı kapat, sonra güncelle.";
+      err.textContent = "Önce bağlantıyı kapat, sonra güncelle.";
+      err.hidden = false;
       return;
     }
     install.disabled = true;
+    later.disabled = true;
+    $("#up-progress").hidden = false;
+    const status = $("#up-status");
+    const bar = $("#up-bar");
     let total = 0;
     let done = 0;
     try {
@@ -37,14 +69,28 @@ export async function checkForUpdate(busy: () => boolean) {
         if (ev.event === "Started") total = ev.data.contentLength ?? 0;
         if (ev.event === "Progress") {
           done += ev.data.chunkLength;
-          text.textContent = total ? `İndiriliyor… %${Math.floor((done / total) * 100)}` : "İndiriliyor…";
+          const pct = total ? Math.floor((done / total) * 100) : 0;
+          bar.style.width = `${pct}%`;
+          status.textContent = total ? `İndiriliyor… %${pct}` : "İndiriliyor…";
         }
-        if (ev.event === "Finished") text.textContent = "Kuruluyor…";
+        if (ev.event === "Finished") {
+          bar.style.width = "100%";
+          status.textContent = "Kuruluyor, uygulama yeniden açılacak…";
+        }
       });
       await relaunch();
     } catch (e) {
-      text.textContent = `Güncellenemedi: ${e}`;
+      err.textContent = `Güncellenemedi: ${e}`;
+      err.hidden = false;
+      $("#up-progress").hidden = true;
       install.disabled = false;
+      later.disabled = false;
     }
   };
+  // Never on top of a question or an open connection.
+  const show = () => {
+    if (busy() || document.querySelector("dialog[open]")) return setTimeout(show, 2000);
+    dlg.showModal();
+  };
+  show();
 }

@@ -44,6 +44,15 @@
             </div>
             <label class="switch" title="Her zaman röle üzerinden bağlan"><input type="checkbox" id="q-private" /><span></span></label>
           </div>
+          <button class="quick-row link-row" id="open-transfers" title="Gönderilen ve alınan dosyalar">
+            <div class="q-icon blue"><i data-icon="transfer" data-size="16"></i></div>
+            <div class="q-text">
+              <strong>Aktarılan dosyalar</strong>
+              <span id="transfers-text">Henüz aktarım yok</span>
+            </div>
+            <span class="q-badge" id="transfers-badge" hidden></span>
+            <i data-icon="chevron" data-size="16"></i>
+          </button>
         </div>
 
         <div class="side-section">
@@ -77,11 +86,20 @@
             <section class="hero">
               <h1><span id="greeting">Merhaba</span>, <span class="accent">nereye bağlanalım?</span></h1>
               <p class="hero-sub">Karşı tarafın ID'sini gir. Bağlantı uçtan uca şifreli ve cihazdan cihaza gider; araya sunucu girmez.</p>
-              <div class="connect-box">
+              <div class="busy-box" id="busy-box" hidden>
+                <span class="live-dot on"></span>
+                <div class="busy-text">
+                  <strong>Şu an bağlantın var</strong>
+                  <span id="busy-peer"></span>
+                </div>
+                <button class="danger" id="busy-disconnect"><i data-icon="power" data-size="16"></i>Bağlantıyı kes</button>
+              </div>
+              <div class="connect-box" id="connect-box">
                 <i data-icon="monitor" data-size="20"></i>
                 <input id="peer-id" placeholder="Uzak cihazın ID'si" autocomplete="off" spellcheck="false" />
                 <button class="primary" id="connect">Bağlan <i data-icon="arrow" data-size="16"></i></button>
               </div>
+              <p class="wait" id="connect-wait" hidden>Karşı tarafın onayı bekleniyor…</p>
               <p class="error" id="connect-error" hidden></p>
               <div class="chips">
                 <span class="chip" id="chip-status"><i data-icon="globe" data-size="13"></i><span>Ağ başlatılıyor…</span></span>
@@ -90,13 +108,6 @@
               </div>
             </section>
 
-            <div id="transfers-section" hidden>
-              <div class="section-head">
-                <h2>Aktarımlar</h2>
-                <button class="ghost small" id="open-downloads"><i data-icon="folder" data-size="15"></i>İndirilenler</button>
-              </div>
-              <ul class="transfer-list" id="transfer-list"></ul>
-            </div>
 
             <div>
               <div class="section-head">
@@ -107,43 +118,6 @@
             </div>
           </div>
 
-          <!-- Someone is connected to us -->
-          <div class="page" id="page-hosting" hidden>
-            <section class="hosting">
-              <div class="pulse"><i data-icon="monitor" data-size="26"></i></div>
-              <h1 id="h-peer"></h1>
-              <p class="hero-sub">bu cihaza bağlı.</p>
-              <p class="muted" id="h-watch">Ekran şu an paylaşılmıyor.</p>
-              <p class="h-hint">Neye izin verdiğini istediğin an değiştirebilirsin. Kapattığın şey hemen durur.</p>
-              <div class="tiles h-tiles">
-                <button class="tile" data-hperm="control">
-                  <span class="tile-icons"><i data-icon="mouse" data-size="20"></i><i data-icon="keyboard" data-size="20"></i></span>
-                  <strong>Fare ve klavye</strong><small>Bilgisayarını kontrol edebilir</small>
-                  <span class="tick"><i data-icon="check" data-size="13"></i></span>
-                </button>
-                <button class="tile" data-hperm="file_transfer">
-                  <span class="tile-icons"><i data-icon="folder" data-size="20"></i></span>
-                  <strong>Dosya aktarımı</strong><small>Dosya gönderip alabilir</small>
-                  <span class="tick"><i data-icon="check" data-size="13"></i></span>
-                </button>
-                <button class="tile" data-hperm="clipboard">
-                  <span class="tile-icons"><i data-icon="clipboard" data-size="20"></i></span>
-                  <strong>Kopyala / yapıştır</strong><small>Kopyalanan yazı paylaşılır</small>
-                  <span class="tick"><i data-icon="check" data-size="13"></i></span>
-                </button>
-                <button class="tile" data-hperm="audio">
-                  <span class="tile-icons"><i data-icon="volume" data-size="20"></i></span>
-                  <strong>Ses</strong><small>Bilgisayarının sesini duyar</small>
-                  <span class="tick"><i data-icon="check" data-size="13"></i></span>
-                </button>
-              </div>
-              <ul class="transfer-list compact h-transfers" id="h-transfers"></ul>
-              <div class="h-actions">
-                <button class="ghost" id="h-compact"><i data-icon="win-min" data-size="14"></i>Küçük çubuğa geç</button>
-                <button class="danger" id="h-disconnect"><i data-icon="power" data-size="16"></i>Bağlantıyı kes</button>
-              </div>
-            </section>
-          </div>
         </div>
       </section>
     </div>
@@ -153,6 +127,7 @@
       <div class="stage" id="stage" data-fit="fit">
         <canvas id="screen" tabindex="0"></canvas>
         <div class="stage-msg" id="stage-msg">Görüntü bekleniyor…</div>
+        <div class="stage-busy" id="stage-busy" hidden><i data-icon="mouse" data-size="15"></i>Karşı taraf faresini kullanıyor, kontrol bekliyor…</div>
       </div>
       <div class="pill-wrap" id="pill-wrap">
         <div class="pill" id="pill">
@@ -186,21 +161,6 @@
       </aside>
     </div>
 
-    <!-- Shared side: small always-on-top bar while someone is connected -->
-    <div id="host-bar" class="host-bar" hidden>
-      <div class="hb-peer" data-tauri-drag-region title="Sürükleyerek taşı">
-        <span class="live-dot" id="hb-dot"></span>
-        <div class="hb-text"><strong id="hb-peer"></strong><small id="hb-state">bağlı</small></div>
-      </div>
-      <span class="pill-sep"></span>
-      <button class="pb" data-hperm="control"><i data-icon="mouse" data-size="17"></i></button>
-      <button class="pb" data-hperm="file_transfer"><i data-icon="folder" data-size="17"></i></button>
-      <button class="pb" data-hperm="clipboard"><i data-icon="clipboard" data-size="17"></i></button>
-      <button class="pb" data-hperm="audio"><i data-icon="volume" data-size="17"></i></button>
-      <span class="pill-sep"></span>
-      <button class="pb" id="hb-expand" title="Pencereyi büyüt"><i data-icon="win-max" data-size="14"></i></button>
-      <button class="pb red" id="hb-disconnect" title="Bağlantıyı kes"><i data-icon="power" data-size="17"></i></button>
-    </div>
     <div id="drop-hint" class="drop-hint" hidden><i data-icon="download" data-size="34"></i>Göndermek için bırak</div>
 
     <!-- Settings -->
@@ -367,12 +327,37 @@
       </div>
     </dialog>
 
-    <div id="update-bar" class="update-bar" hidden>
-      <i data-icon="download" data-size="17"></i>
-      <span class="ub-text" id="ub-text"></span>
-      <button class="primary" id="ub-install">Güncelle</button>
-      <button class="pb" id="ub-later" title="Sonra"><i data-icon="x" data-size="15"></i></button>
-    </div>
+    <dialog id="transfers-dlg" class="list-modal">
+      <div class="lm-head">
+        <div class="dlg-icon tint-blue"><i data-icon="transfer"></i></div>
+        <div class="lm-title">
+          <h2>Aktarılan dosyalar</h2>
+          <p class="muted small">Gönderdiğin ve aldığın dosyalar. Alınanlar indirme klasörüne kaydedilir.</p>
+        </div>
+        <button class="icon-btn" id="td-close" title="Kapat"><i data-icon="x" data-size="18"></i></button>
+      </div>
+      <ul class="transfer-list td-list" id="td-list"></ul>
+      <p class="empty td-empty" id="td-empty">Henüz dosya aktarımı yok. Bağlantı sırasında dosyaları pencereye sürükleyerek gönderebilirsin.</p>
+      <div class="actions">
+        <button class="ghost" id="td-clear"><i data-icon="trash" data-size="15"></i>Geçmişi temizle</button>
+        <span class="tb-fill"></span>
+        <button class="ghost" id="td-open"><i data-icon="folder" data-size="15"></i>İndirme klasörü</button>
+      </div>
+    </dialog>
+
+    <dialog id="update-dlg" class="update-dlg">
+      <div class="dlg-icon tint-purple"><i data-icon="sparkle"></i></div>
+      <h2 id="up-title">Güncelleme geldi</h2>
+      <p class="muted" id="up-sub"></p>
+      <div class="up-notes-head" id="up-notes-head">Yenilikler</div>
+      <ul class="up-notes" id="up-notes"></ul>
+      <div class="up-progress" id="up-progress" hidden><div class="bar"><div id="up-bar"></div></div><span id="up-status"></span></div>
+      <p class="error" id="up-error" hidden></p>
+      <div class="actions">
+        <button class="ghost" id="up-later">Sonra</button>
+        <button class="primary" id="up-install"><i data-icon="download" data-size="16"></i>Şimdi güncelle</button>
+      </div>
+    </dialog>
     <div id="toasts" class="toasts"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

@@ -26,7 +26,10 @@ Farklı şehirlerdeki iki kişinin düşük gecikmeyle, yüksek görüntü kalit
 - Dosya aktarımı: iroh-blobs, BLAKE3, kaldığı yerden devam, sürükle-bırak, iki yön.
 - Pano: metin, iki yön, 700 ms yoklama, bağlantıdan önceki içerik gönderilmez.
 - Çoklu monitör seçimi, görüntü boyutu modları (Sığdır / Uzat / Gerçek boyut), tam ekran (F11).
-- Paylaşan taraf, bağlantı süresince izinleri anında açıp kapatır (fare/klavye, dosya, pano, ses) — her zaman önde duran küçük çubuktan.
+- Paylaşan taraf, bağlantı süresince izinleri anında açıp kapatır (fare/klavye, dosya, pano, ses) — her zaman önde duran ayrı küçük çubuk penceresinden.
+- İzleyen sadece izlerken faresi paylaşan ekranda ayrı imleç olarak çizilir; kontrol açıkken paylaşan fareyi oynatırsa uzaktan girdi 1,5 sn durur.
+- Bağlantı isteği iptal edilebilir; isteyen vazgeçince onay penceresi kendiliğinden kapanır.
+- Aktarım geçmişi kalıcı (kenar çubuğu → Aktarılan dosyalar), açılışta güncelleme penceresi yenilikleri listeler.
 - Cihaz geçmişi (son 5 + sabitlenenler), isimlendirme, ayarlar penceresi, NSIS kurulum dosyası.
 
 Doğrulanmamış / riskli: sesin kulakla kontrolü, pano ve kontrolün iki ayrı bilgisayarda denenmesi, gerçek internet (CGNAT, iki şehir) üzerinde hole punching ve relay performansı.
@@ -84,7 +87,7 @@ Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışı
 ## 3. Protokol (`crates/peerdesk-proto`)
 
 - Serileştirme: `serde` + `postcard`. Kontrol mesajları uzunluk önekli çerçevelerle bi-stream üzerinde.
-- `PROTOCOL_VERSION = 7` (v7: ses datagramı `[önceki uzunluk u16][önceki opus][şimdiki opus]`). Sürüm uyuşmazsa bağlantı `incompatible` ile reddedilir; protokol değişince **iki tarafa da yeni sürüm kurulmalı**.
+- `PROTOCOL_VERSION = 8` (v8: `ViewerPointer`, `HostBusy`; v7: ses datagramı `[önceki uzunluk u16][önceki opus][şimdiki opus]`). Sürüm uyuşmazsa bağlantı `incompatible` ile reddedilir; protokol değişince **iki tarafa da yeni sürüm kurulmalı**.
 - `Permissions { view, control, file_transfer, clipboard, audio }`. Verilen izin = paylaşanın seçtiği ∩ izleyenin istediği (`peerdesk_net::intersect`).
 - Önemli `ControlMessage` grupları:
   - El sıkışma: `Hello`, `Accepted`, `Join`, `Joined`, `Rejected`, `Ping/Pong`.
@@ -92,6 +95,7 @@ Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışı
   - Girdi: `Input(InputEvent)` (fare hareketi oransal 0..1, düğme, tekerlek, scancode tuş, `ReleaseAll`).
   - Dosya: `FileOffer`, `FileAccept`, `FileCancel`, `FileDone`.
   - Diğer: `Clipboard(String)`, `Text(String)`, `PermissionsChanged(Permissions)` (v6: paylaşan izinleri oturum içinde değiştirir; `view` hep açık kalır, istenenden fazlası verilemez).
+  - İmleç: `ViewerPointer { x, y, visible }` (izleyen kontrolsüzken farenin oransal yeri, ~kare başına bir), `HostBusy(bool)` (paylaşan fareyi kullanıyor, uzaktan girdi bekliyor).
 - Video: her kare ayrı QUIC uni-stream (head-of-line blocking yok). Ses: QUIC datagram.
 
 ---
@@ -103,7 +107,9 @@ Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışı
 - **Onay penceresi** her bağlantıda zorunlu. Ekran görme her zaman verilir; fare/klavye, dosya, pano, ses ayrı ayrı seçilir.
 - **Paylaşan taraf her şeyi yönetir**: izinler bağlantı süresince küçük çubuktan değiştirilir ve hemen uygulanır. Kontrol kapanınca injector bırakılır (basılı tuşlar serbest kalır), ses paketleri gönderilmez, pano eşitlemesi durur, dosya teklifleri reddedilir. İzleyen taraf izin değiştiremez, sadece durumu görür.
 - **PeerDesk penceresi korunur**: paylaşan tarafta oturum boyunca `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` ile pencere görüntüden çıkarılır. `peerdesk-input` Injector, bu sürecin penceresi üzerindeki tıklama/tekerleği, odak ondayken tuşları ve basılı düğmeyle pencereye sürüklemeyi (dosya bırakıp dışarı gönderme) atar.
-- **İmleç**: izleyen kontrol ederken WGC imleç çizmez (iki imleç görünmesin); izin değişince yakalama aynı kare yuvasına yeniden başlatılır (`Capturer::restart`).
+- **İmleç**: izleyen kontrol ederken WGC imleç çizmez (iki imleç görünmesin); izin değişince yakalama aynı kare yuvasına yeniden başlatılır (`Capturer::restart`). İzleyen kontrolsüzken onun faresi paylaşan tarafta `pointer` penceresiyle çizilir (tıklama geçirir, yakalamadan hariç).
+- **Paylaşanın önceliği**: `peerdesk_input::LocalMouseWatch` (WH_MOUSE_LL kancası, `LLMHF_INJECTED` olmayan olaylar) paylaşanın fare kullanımını izler; son 1,5 sn içinde kullandıysa `Injector` uzaktan girdiyi atar (sadece bırakmalar geçer), izleyene `HostBusy` gider.
+- Paylaşanın bütün PeerDesk pencereleri (ana, `hostbar`, `pointer`) oturum boyunca yakalamadan hariçtir.
 - **Parola** (onaydan önce, isteğe bağlı): 6 haneli tek kullanımlık (her kullanımda yenilenir) ve/veya kalıcı (Argon2id hash).
 - **Deneme sınırı**: aynı ID dakikada 5 istek; yanlış parolalar ID'den bağımsız dakikada 10.
 - **IP hiçbir zaman arayüzde gösterilmez**, her yerde sadece ID görünür (kesin kural).
@@ -159,10 +165,11 @@ PeerDesk/
 ### Uygulama iç yapısı (app/src-tauri)
 
 - `Core` tek bir aktif oturum (`Active`) tutar. Rol: `Host` (paylaşan) veya `Viewer` (izleyen).
-- Tauri komutları: `app_info`, `get_settings`, `save_settings`, `update_device`, `remove_device`, `node_info`, `start_node`, `set_password`, `respond_incoming`, `connect`, `disconnect`, `start_view`, `request_keyframe`, `set_permissions` (sadece host), `send_input`, `send_key`, `send_files`, `answer_files`, `open_downloads`.
-- Arayüze giden olaylar: `incoming`, `session-started` (`{role, peer, granted, requested}`), `session-ended`, `permissions`, `host-watching`, `screen-info`, `screen-stopped`, `host-stats`, `file-*` (offer, sending, accepted, progress, received, delivered, cancelled, failed), `text`.
+- Tauri komutları: `app_info`, `get_settings`, `save_settings`, `update_device`, `remove_device`, `node_info`, `start_node`, `set_password`, `respond_incoming`, `connect`, `cancel_connect`, `session_info`, `show_main`, `send_pointer`, `disconnect`, `start_view`, `request_keyframe`, `set_permissions` (sadece host), `send_input`, `send_key`, `send_files`, `answer_files`, `open_downloads`.
+- Arayüze giden olaylar: `incoming`, `incoming-cancelled`, `local-priority`, `host-busy`, `pointer-visible` (sadece pointer penceresine), `session-started` (`{role, peer, granted, requested}`), `session-ended`, `permissions`, `host-watching`, `screen-info`, `screen-stopped`, `host-stats`, `file-*` (offer, sending, accepted, progress, received, delivered, cancelled, failed), `text`.
 - Ayarlar: `%APPDATA%\PeerDesk\settings.json` (`devices: [{id, name, last_seen, pinned}]`, sabitlenmemiş 30 kayıt tutulur; eski `contacts` alanı sabitlenmiş cihaza taşınır). Veri: `%LOCALAPPDATA%\PeerDesk`.
-- Pencere: dekorasyonsuz (kendi başlık çubuğu), 1200x800, en az 720x520. Paylaşan taraf bağlanınca pencere 440x52 (mantıksal) "her zaman önde" çubuğa küçülür; dosya teklifinde ve bağlantı bitince eski boyutuna döner. Pencere izinleri `capabilities/default.json` içinde.
+- Pencereler (Vite çok sayfalı: `index.html`, `bar.html`, `pointer.html`): ana pencere dekorasyonsuz, 1200x800, en az 720x520. Paylaşan taraf bağlanınca ana pencere simge durumuna küçülür (içindeki iş kalır, ana sayfada "Şu an bağlantın var" görünür) ve Rust tarafı `hostbar` penceresini (360x52, şeffaf, hep önde, görev çubuğunda yok) açar; dosya teklifinde ve bağlantı bitince ana pencere geri gelir. Pencere izinleri `capabilities/default.json` içinde (üç pencere için).
+- Aktarım geçmişi arayüzde `localStorage` (`transfers`, en fazla 200) içinde tutulur.
 
 ---
 
@@ -249,6 +256,7 @@ cargo build --release -p peerdesk-cli                   # target/release/peerdes
 ### Sürüm ve otomatik güncelleme
 
 - Sürüm tek yerde: workspace `Cargo.toml` (tauri.conf.json'da sürüm yok, oradan alınır); `app/package.json` aynı tutulur.
+- Yenilikler `CHANGELOG.md` içinde, sürüm başlığı `## 0.3.0`, maddeler `- ` ile. İş akışı o bölümü sürüm notu yapar (yoksa yayın durur); uygulama güncelleme penceresinde bu maddeleri listeler.
 - `tauri-plugin-updater` + `tauri-plugin-process`. Uç nokta: `https://github.com/shadow-lo/PeerDesk/releases/latest/download/latest.json` (repo herkese açık; sürümler bu reponun GitHub Releases'inde).
 - Uygulama açılışta kontrol eder (`app/src/update.ts`), bağlantı yokken tek tıkla kurar (NSIS passive) ve yeniden açılır.
 - Yayın: `v*` etiketi gönderilince `.github/workflows/release.yml` (tauri-action) derler, imzalar, bu reponun Releases'ine yükler. Repo gizli değeri: `TAURI_SIGNING_PRIVATE_KEY` (yükleme için yerleşik `GITHUB_TOKEN` yeter). İndirme sayfası `shadow-lo/PeerDesk-releases`: aynı iş akışı kurulum dosyasını oraya da `PeerDesk-setup.exe` adıyla kopyalar; bunun için `RELEASES_TOKEN` gizli değeri gerekir (yoksa adım atlanır).
@@ -258,6 +266,7 @@ cargo build --release -p peerdesk-cli                   # target/release/peerdes
 
 - Paylaşan dosya iznini kapatınca o an süren aktarım kesilmez, sadece yenileri engellenir.
 - Host çubuğu sabit genişlikte; çok uzun cihaz adları kısaltılır.
+- Paylaşanın öncelik özelliği sadece fareye bakar; paylaşan klavyede yazarken uzaktan girdi durmaz.
 - İzleyen taraf sesi kendi ayarından (Ayarlar → Medya) tamamen kapatabilir, oturum içinde ayrı sessize alma düğmesi yok.
 - Uygulama tek oturum destekler (aynı anda bir bağlantı).
 

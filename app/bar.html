@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <title>PeerDesk</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body class="bar-window">
+    <div class="host-bar">
+      <div class="hb-peer" data-tauri-drag-region title="Sürükleyerek taşı">
+        <span class="live-dot" id="hb-dot"></span>
+        <div class="hb-text"><strong id="hb-peer"></strong><small id="hb-state">bağlı</small></div>
+      </div>
+      <span class="pill-sep"></span>
+      <button class="pb" data-hperm="control"><i data-icon="mouse" data-size="17"></i></button>
+      <button class="pb" data-hperm="file_transfer"><i data-icon="folder" data-size="17"></i></button>
+      <button class="pb" data-hperm="clipboard"><i data-icon="clipboard" data-size="17"></i></button>
+      <button class="pb" data-hperm="audio"><i data-icon="volume" data-size="17"></i></button>
+      <span class="pill-sep"></span>
+      <button class="pb red" id="hb-disconnect" title="Bağlantıyı kes"><i data-icon="power" data-size="17"></i></button>
+    </div>
+    <script type="module" src="/src/bar.ts"></script>
+  </body>
+</html>

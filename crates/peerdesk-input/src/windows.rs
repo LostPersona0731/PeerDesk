@@ -1,10 +1,19 @@
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Result, bail};
 use peerdesk_proto::{InputEvent, MouseButton};
 use windows::Win32::{
-    Foundation::{HWND, LPARAM, POINT, RECT},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
+    System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
         Input::KeyboardAndMouse::{
@@ -16,9 +25,11 @@ use windows::Win32::{
             MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
         },
         WindowsAndMessaging::{
-            GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
-            GetWindowThreadProcessId, MONITORINFOF_PRIMARY, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+            CallNextHookEx, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetMessageW,
+            GetSystemMetrics, GetWindowThreadProcessId, HC_ACTION, LLMHF_INJECTED,
+            MONITORINFOF_PRIMARY, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SM_CXVIRTUALSCREEN,
+            SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetWindowsHookExW,
+            UnhookWindowsHookEx, WH_MOUSE_LL, WM_QUIT, WindowFromPoint,
         },
     },
 };
@@ -101,6 +112,91 @@ pub fn monitor_rect(index: usize) -> Result<MonitorRect> {
     })
 }
 
+/// How long the local mouse must be still before remote input resumes.
+pub const LOCAL_PRIORITY: Duration = Duration::from_millis(1500);
+
+/// Milliseconds since [`epoch`] of the last mouse event made by a person at
+/// this computer (not injected); 0 = none yet.
+static LAST_LOCAL_MOUSE: AtomicU64 = AtomicU64::new(0);
+
+fn epoch() -> Instant {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
+/// Has the person at this computer used the mouse within [`LOCAL_PRIORITY`]?
+/// Only meaningful while a [`LocalMouseWatch`] runs.
+pub fn local_mouse_active() -> bool {
+    let last = LAST_LOCAL_MOUSE.load(Ordering::Relaxed);
+    last != 0 && epoch().elapsed().as_millis() as u64 - last < LOCAL_PRIORITY.as_millis() as u64
+}
+
+/// Notices mouse use by the person at this computer, told apart from our
+/// own injected input by Windows' `LLMHF_INJECTED` flag. Stops when dropped.
+pub struct LocalMouseWatch {
+    thread_id: u32,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl LocalMouseWatch {
+    #[allow(unsafe_code)]
+    pub fn start() -> Result<Self> {
+        unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            if code == HC_ACTION as i32 {
+                // SAFETY: for HC_ACTION, lparam points to a MSLLHOOKSTRUCT.
+                let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+                if info.flags & LLMHF_INJECTED == 0 {
+                    let now = epoch().elapsed().as_millis() as u64;
+                    LAST_LOCAL_MOUSE.store(now.max(1), Ordering::Relaxed);
+                }
+            }
+            // SAFETY: passing the event on, as every hook must.
+            unsafe { CallNextHookEx(None, code, wparam, lparam) }
+        }
+
+        epoch();
+        LAST_LOCAL_MOUSE.store(0, Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("local-mouse".into())
+            .spawn(move || {
+                // SAFETY: the hook lives on this thread, which pumps messages
+                // (required for low-level hooks) until WM_QUIT, then unhooks.
+                unsafe {
+                    let module = GetModuleHandleW(None).ok();
+                    let hooked = SetWindowsHookExW(WH_MOUSE_LL, Some(hook), module.map(Into::into), 0);
+                    let _ = tx.send(hooked.is_ok().then(|| GetCurrentThreadId()));
+                    let Ok(hooked) = hooked else { return };
+                    let mut msg = MSG::default();
+                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
+                    let _ = UnhookWindowsHookEx(hooked);
+                }
+            })?;
+        match rx.recv() {
+            Ok(Some(thread_id)) => Ok(Self {
+                thread_id,
+                thread: Some(thread),
+            }),
+            _ => {
+                let _ = thread.join();
+                bail!("could not watch the local mouse")
+            }
+        }
+    }
+}
+
+impl Drop for LocalMouseWatch {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        // SAFETY: posting to the hook thread we started; it exits on WM_QUIT.
+        let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        LAST_LOCAL_MOUSE.store(0, Ordering::Relaxed);
+    }
+}
+
 /// Applies remote input to this machine. Releases everything it pressed when dropped,
 /// so a disconnect can never leave a key or mouse button stuck.
 ///
@@ -129,6 +225,20 @@ impl Injector {
     }
 
     pub fn apply(&mut self, ev: InputEvent) -> Result<()> {
+        // The person at this computer comes first: while they use the mouse,
+        // remote input waits (only releases of what we hold get through).
+        if local_mouse_active() {
+            let release = matches!(
+                ev,
+                InputEvent::MouseButton { down: false, .. }
+                    | InputEvent::Key { down: false, .. }
+                    | InputEvent::ReleaseAll
+            );
+            if !release {
+                self.release_all();
+                return Ok(());
+            }
+        }
         match ev {
             InputEvent::MouseMove { x, y } => {
                 if !self.buttons.is_empty() && is_own_window(self.pixel(x, y)) {

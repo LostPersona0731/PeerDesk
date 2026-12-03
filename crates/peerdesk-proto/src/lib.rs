@@ -16,7 +16,7 @@ pub const ALPN: &[u8] = b"peerdesk/2";
 pub const SESSION_ALPN: &[u8] = b"peerdesk-session/2";
 
 /// Bumped on every incompatible change to [`ControlMessage`].
-pub const PROTOCOL_VERSION: u16 = 7;
+pub const PROTOCOL_VERSION: u16 = 8;
 
 /// What the connecting peer is allowed to do. Granted by the host on approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -125,6 +125,13 @@ pub enum ControlMessage {
     /// Host changed what the viewer may do during the session (never more
     /// than the viewer asked for). `view` stays granted.
     PermissionsChanged(Permissions),
+    /// Viewer without the `control` permission: where its mouse is on the
+    /// shared monitor (`0.0..=1.0`), so the host sees what it points at.
+    /// `visible: false` when the mouse left the remote screen.
+    ViewerPointer { x: f32, y: f32, visible: bool },
+    /// Host: the person at the shared computer is using its mouse. Remote
+    /// input pauses until the mouse has been still for a moment.
+    HostBusy(bool),
 }
 
 /// What the sharing side reports about itself.

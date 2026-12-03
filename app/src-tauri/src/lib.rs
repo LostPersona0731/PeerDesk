@@ -130,6 +130,26 @@ async fn connect(
 }
 
 #[tauri::command]
+fn cancel_connect(core: State<'_, Arc<Core>>) {
+    core.cancel_connect();
+}
+
+#[tauri::command]
+fn session_info(core: State<'_, Arc<Core>>) -> Option<SessionInfo> {
+    core.session_info()
+}
+
+#[tauri::command]
+fn show_main(core: State<'_, Arc<Core>>) {
+    core.show_main();
+}
+
+#[tauri::command]
+async fn send_pointer(core: State<'_, Arc<Core>>, x: f32, y: f32, visible: bool) -> R<()> {
+    core.send_pointer(x, y, visible).await.map_err(err)
+}
+
+#[tauri::command]
 async fn disconnect(core: State<'_, Arc<Core>>) -> R<()> {
     core.disconnect().await.map_err(err)
 }
@@ -224,6 +244,10 @@ pub fn run() {
             set_password,
             respond_incoming,
             connect,
+            cancel_connect,
+            session_info,
+            show_main,
+            send_pointer,
             disconnect,
             start_view,
             request_keyframe,

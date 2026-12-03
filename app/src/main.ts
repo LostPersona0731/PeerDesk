@@ -1,13 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import {
-  currentMonitor,
-  getCurrentWindow,
-  LogicalSize,
-  PhysicalPosition,
-  type PhysicalSize,
-  UserAttentionType,
-} from "@tauri-apps/api/window";
+import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { hydrateIcons, icon } from "./icons";
 import { checkForUpdate } from "./update";
@@ -152,12 +145,16 @@ const RECENT = 5;
 
 // ----- window -----
 
-type Page = "home" | "hosting";
-
-function showPage(page: Page) {
-  $("#page-home").hidden = page !== "home";
-  $("#page-hosting").hidden = page !== "hosting";
-  if (page === "home") $("#greeting").textContent = greeting();
+/** Home: while someone is connected to us, the connect box gives way to a note. */
+function renderHome() {
+  const host = session?.role === "host";
+  $("#connect-box").hidden = host;
+  $("#busy-box").hidden = !host;
+  if (host) {
+    $("#busy-peer").textContent = `${nameOf(session!.peer)} bu cihaza bağlı. İzinleri ekranın üstündeki çubuktan yönetebilirsin.`;
+    $("#connect-error").hidden = true;
+  }
+  $("#greeting").textContent = greeting();
 }
 
 for (const b of document.querySelectorAll<HTMLElement>(".wc-min")) b.onclick = () => win.minimize();
@@ -350,8 +347,8 @@ listen<Device[]>("devices", ({ payload }) => {
 let connecting = false;
 
 function connectTo(id: string) {
+  if (session) return toast("Zaten bir bağlantı açık.");
   input("#peer-id").value = id;
-  showPage("home");
   connect(id);
 }
 
@@ -359,7 +356,12 @@ async function connect(peer: string, password?: string) {
   peer = peer.trim();
   const errEl = $("#connect-error");
   errEl.hidden = true;
-  if (!peer || connecting) return;
+  if (connecting) {
+    // The button reads "Vazgeç" while waiting.
+    invoke("cancel_connect").catch(() => {});
+    return;
+  }
+  if (!peer) return;
   if (peer === node?.id) {
     errEl.textContent = "Bu senin kendi ID'n.";
     errEl.hidden = false;
@@ -367,13 +369,16 @@ async function connect(peer: string, password?: string) {
   }
   connecting = true;
   const btn = $<HTMLButtonElement>("#connect");
-  btn.disabled = true;
-  btn.textContent = "Onay bekleniyor…";
+  btn.textContent = "Vazgeç";
+  btn.classList.replace("primary", "ghost");
+  $("#connect-wait").hidden = false;
   try {
     await invoke<SessionInfo>("connect", { peer, password: password ?? null });
   } catch (e) {
     const code = String(e);
-    if (code === "password_required" || code === "wrong_password") {
+    if (code === "cancelled") {
+      toast("Bağlantı isteği iptal edildi.");
+    } else if (code === "password_required" || code === "wrong_password") {
       askPassword(peer, code === "wrong_password");
     } else {
       errEl.textContent = ERRORS[code] ?? `Bağlanılamadı: ${code}`;
@@ -381,7 +386,8 @@ async function connect(peer: string, password?: string) {
     }
   } finally {
     connecting = false;
-    btn.disabled = false;
+    $("#connect-wait").hidden = true;
+    btn.classList.replace("ghost", "primary");
     btn.innerHTML = `Bağlan ${icon("arrow", 16)}`;
   }
 }
@@ -493,8 +499,17 @@ $("#s-clear-password").onclick = async () => {
 
 // ----- incoming requests -----
 
+listen<number>("incoming-cancelled", ({ payload }) => {
+  const dlg = $<HTMLDialogElement>("#incoming-dlg");
+  if (dlg.open && dlg.dataset.id === String(payload)) {
+    dlg.close();
+    toast("Karşı taraf bağlantı isteğinden vazgeçti.");
+  }
+});
+
 listen<{ request_id: number; peer: string; requested: Permissions }>("incoming", async ({ payload }) => {
   const dlg = $<HTMLDialogElement>("#incoming-dlg");
+  dlg.dataset.id = String(payload.request_id);
   $("#in-peer").textContent = nameOf(payload.peer);
   $("#in-id").textContent = payload.peer;
   const tiles = [...dlg.querySelectorAll<HTMLButtonElement>(".tile")];
@@ -541,6 +556,7 @@ listen<{ request_id: number; peer: string; requested: Permissions }>("incoming",
 
 listen<SessionInfo>("session-started", async ({ payload }) => {
   session = payload;
+  run = Date.now();
   screen = null;
   stats = null;
   if (payload.role === "viewer") {
@@ -563,34 +579,23 @@ listen<SessionInfo>("session-started", async ({ payload }) => {
     }
     $<HTMLCanvasElement>("#screen").focus();
   } else {
-    $("#h-peer").textContent = nameOf(payload.peer);
-    $("#hb-peer").textContent = nameOf(payload.peer);
-    renderWatching(false);
-    renderHostPerms();
-    showPage("hosting");
-    // The full window gives way to a small bar that stays on top.
-    await enterCompact();
+    // The small bar on top of the screen (its own window) takes over; this
+    // window keeps whatever was going on in it.
+    renderHome();
   }
 });
 
 listen<string>("session-ended", async ({ payload }) => {
   session = null;
-  await leaveCompact();
   viewer.stop();
   setFullscreen(false);
   $("#viewer").hidden = true;
   $("#float-transfers").hidden = true;
-  showPage("home");
+  $("#stage-busy").hidden = true;
+  renderHome();
   toast(payload === "disconnected" ? "Bağlantı kapatıldı." : `Bağlantı bitti: ${payload}`);
 });
 
-listen<boolean>("host-watching", ({ payload }) => renderWatching(payload));
-
-function renderWatching(on: boolean) {
-  $("#h-watch").textContent = on ? "Ekranın şu an paylaşılıyor." : "Ekran şu an paylaşılmıyor.";
-  $("#hb-state").textContent = on ? "ekranını görüyor" : "bağlı";
-  $("#hb-dot").classList.toggle("on", on);
-}
 
 // ----- permissions (changed live by the shared side) -----
 
@@ -602,47 +607,12 @@ const PERM_NAMES: Record<string, string> = {
 };
 const LIVE_PERMS = ["control", "file_transfer", "clipboard", "audio"] as const;
 
-/** Host: switches on the hosting page and the small bar. */
-function renderHostPerms() {
-  if (session?.role !== "host") return;
-  for (const el of document.querySelectorAll<HTMLButtonElement>("[data-hperm]")) {
-    const k = el.dataset.hperm as (typeof LIVE_PERMS)[number];
-    const asked = session.requested[k];
-    const on = session.granted[k];
-    el.disabled = !asked;
-    el.setAttribute("aria-pressed", String(on));
-    el.classList.toggle("active", on);
-    el.classList.toggle("off", asked && !on);
-    el.title = !asked
-      ? `${PERM_NAMES[k]}: istenmedi`
-      : on
-        ? `${PERM_NAMES[k]} açık. Kapatmak için tıkla.`
-        : `${PERM_NAMES[k]} kapalı. Açmak için tıkla.`;
-  }
-}
-
-for (const el of document.querySelectorAll<HTMLButtonElement>("[data-hperm]")) {
-  el.onclick = async () => {
-    if (session?.role !== "host") return;
-    const k = el.dataset.hperm as (typeof LIVE_PERMS)[number];
-    const want = { ...session.granted, [k]: !session.granted[k] };
-    try {
-      session.granted = await invoke<Permissions>("set_permissions", { permissions: want });
-    } catch (e) {
-      toast(`Değiştirilemedi: ${e}`);
-    }
-    renderHostPerms();
-  };
-}
 
 listen<Permissions>("permissions", ({ payload }) => {
   if (!session) return;
   const before = session.granted;
   session.granted = payload;
-  if (session.role === "host") {
-    renderHostPerms();
-    return;
-  }
+  if (session.role === "host") return;
   // Viewer: tell what the other side changed.
   for (const k of LIVE_PERMS) {
     if (before[k] !== payload[k]) {
@@ -654,57 +624,6 @@ listen<Permissions>("permissions", ({ payload }) => {
   renderSwitches();
 });
 
-// ----- compact host bar -----
-
-const BAR = { w: 440, h: 52 };
-let saved: { size: PhysicalSize; pos: PhysicalPosition; max: boolean } | null = null;
-
-async function enterCompact() {
-  if (document.body.classList.contains("compact")) return;
-  try {
-    const max = await win.isMaximized();
-    saved = { size: await win.innerSize(), pos: await win.outerPosition(), max };
-    if (max) await win.unmaximize();
-    document.body.classList.add("compact");
-    $("#host-bar").hidden = false;
-    await win.setResizable(false);
-    await win.setMinSize(new LogicalSize(BAR.w, BAR.h));
-    await win.setSize(new LogicalSize(BAR.w, BAR.h));
-    await win.setAlwaysOnTop(true);
-    const mon = await currentMonitor();
-    if (mon) {
-      const sf = mon.scaleFactor;
-      const x = mon.position.x + (mon.size.width - BAR.w * sf) / 2;
-      const y = mon.position.y + 10 * sf;
-      await win.setPosition(new PhysicalPosition(Math.round(x), Math.round(y)));
-    }
-  } catch (e) {
-    console.warn("compact", e);
-  }
-}
-
-async function leaveCompact() {
-  if (!document.body.classList.contains("compact")) return;
-  document.body.classList.remove("compact");
-  $("#host-bar").hidden = true;
-  try {
-    await win.setAlwaysOnTop(false);
-    await win.setResizable(true);
-    await win.setMinSize(new LogicalSize(720, 520));
-    if (saved) {
-      await win.setSize(saved.size);
-      await win.setPosition(saved.pos);
-      if (saved.max) await win.maximize();
-    }
-  } catch (e) {
-    console.warn("expand", e);
-  }
-  saved = null;
-}
-
-$("#hb-expand").onclick = () => leaveCompact();
-$("#h-compact").onclick = () => enterCompact();
-$("#hb-disconnect").onclick = () => disconnect();
 
 listen<ScreenInfo>("screen-info", ({ payload }) => {
   screen = payload;
@@ -722,6 +641,10 @@ listen<ScreenInfo>("screen-info", ({ payload }) => {
 listen<string>("screen-stopped", ({ payload }) => {
   $("#stage-msg").textContent = `Görüntü durdu: ${payload}`;
   $("#stage-msg").hidden = false;
+});
+
+listen<boolean>("host-busy", ({ payload }) => {
+  $("#stage-busy").hidden = !payload;
 });
 
 listen<HostStats>("host-stats", ({ payload }) => {
@@ -830,11 +753,11 @@ async function disconnect() {
     await invoke("disconnect");
   } catch {
     $("#viewer").hidden = true;
-    showPage("home");
+    renderHome();
   }
 }
 $("#v-disconnect").onclick = disconnect;
-$("#h-disconnect").onclick = disconnect;
+$("#busy-disconnect").onclick = disconnect;
 
 // ----- full screen -----
 
@@ -865,24 +788,64 @@ interface Transfer {
   key: string;
   dir: "in" | "out";
   name: string;
+  /** Who the file went to or came from. */
+  peer: string;
   total: number;
   done: number;
   state: "waiting" | "active" | "done" | "failed";
   note: string;
+  /** Unix ms when it started. */
+  at: number;
+  /** Session it belongs to: offer ids restart with every connection. */
+  run: number;
 }
-const transfers = new Map<string, Transfer>();
 
-function upsert(key: string, t: Partial<Transfer>) {
+const HISTORY_KEY = "transfers";
+const HISTORY_MAX = 200;
+/** Newest last. Kept between starts; unfinished ones from a past run failed. */
+const transfers = new Map<string, Transfer>();
+let run = Date.now();
+
+function loadHistory() {
+  try {
+    const list = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? "[]") as Transfer[];
+    for (const t of list) {
+      if (t.state === "active" || t.state === "waiting") {
+        t.state = "failed";
+        t.note = "Yarıda kaldı";
+      }
+      transfers.set(t.key, t);
+    }
+  } catch {
+    localStorage.removeItem(HISTORY_KEY);
+  }
+}
+
+function saveHistory() {
+  const list = [...transfers.values()].slice(-HISTORY_MAX);
+  localStorage.setItem(HISTORY_KEY, JSON.stringify(list));
+}
+
+const keyOf = (dir: "in" | "out", id: number) => `${run}-${dir}-${id}`;
+
+function upsert(dir: "in" | "out", id: number, t: Partial<Transfer>) {
+  const key = keyOf(dir, id);
   const cur: Transfer = transfers.get(key) ?? {
     key,
-    dir: key.startsWith("in") ? "in" : "out",
+    dir,
     name: "",
+    peer: session?.peer ?? "",
     total: 0,
     done: 0,
     state: "waiting",
     note: "",
+    at: Date.now(),
+    run,
   };
-  transfers.set(key, { ...cur, ...t });
+  const next = { ...cur, ...t };
+  transfers.set(key, next);
+  // Progress ticks are not worth a write; states are.
+  if (cur.state !== next.state || !t.done) saveHistory();
   renderTransfers();
 }
 
@@ -890,34 +853,80 @@ function offerName(o: FileOffer) {
   return o.files.length === 1 ? o.files[0].name : `${o.files.length} dosya`;
 }
 
-function renderTransferList(list: HTMLElement) {
+function when(ms: number) {
+  const d = new Date(ms);
+  const today = new Date().toDateString() === d.toDateString();
+  const time = d.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" });
+  return today ? time : `${d.toLocaleDateString("tr-TR", { day: "numeric", month: "short" })} ${time}`;
+}
+
+function renderTransferList(list: HTMLElement, items: Transfer[], detail: boolean) {
   list.replaceChildren();
-  for (const t of [...transfers.values()].reverse()) {
+  for (const t of [...items].reverse()) {
     const li = document.createElement("li");
     li.className = t.state;
     const pct = t.state === "done" ? 100 : t.total ? Math.floor((t.done / t.total) * 100) : 0;
-    li.innerHTML = `<div class="t-top">${icon(t.dir === "in" ? "download" : "transfer", 16)}<span class="t-name"></span><span class="t-note"></span></div><div class="bar"><div style="width:${pct}%"></div></div>`;
+    li.innerHTML = `<div class="t-top">${icon(t.dir === "in" ? "download" : "transfer", 16)}<span class="t-name"></span><span class="t-note"></span></div>${
+      detail ? '<div class="t-meta"></div>' : ""
+    }<div class="bar"><div style="width:${pct}%"></div></div>`;
     li.querySelector(".t-name")!.textContent = t.name;
     li.querySelector(".t-note")!.textContent =
       t.state === "active" && t.total && t.dir === "in" ? `${pct}% · ${fmtBytes(t.total)}` : t.note || fmtBytes(t.total);
+    if (detail) {
+      const who = t.peer ? nameOf(t.peer) : "";
+      li.querySelector(".t-meta")!.textContent = [
+        t.dir === "in" ? (who ? `${who} gönderdi` : "Alındı") : who ? `${who} cihazına` : "Gönderildi",
+        fmtBytes(t.total),
+        when(t.at),
+      ].join(" · ");
+    }
     list.append(li);
   }
 }
 
 function renderTransfers() {
-  renderTransferList($("#transfer-list"));
-  renderTransferList($("#float-list"));
-  renderTransferList($("#h-transfers"));
-  $("#transfers-section").hidden = transfers.size === 0;
-  if (transfers.size && session?.role === "viewer") $("#float-transfers").hidden = false;
+  const all = [...transfers.values()];
+  const current = all.filter((t) => t.run === run);
+  renderTransferList($("#float-list"), current, false);
+  renderTransferList($("#td-list"), all, true);
+  $("#td-empty").hidden = all.length > 0;
+  $<HTMLButtonElement>("#td-clear").disabled = !all.some((t) => t.state === "done" || t.state === "failed");
+
+  const active = all.filter((t) => t.state === "active" || t.state === "waiting").length;
+  $("#transfers-text").textContent = active
+    ? `${active} aktarım sürüyor`
+    : all.length
+      ? `Son: ${all[all.length - 1].name}`
+      : "Henüz aktarım yok";
+  $("#transfers-badge").hidden = !active;
+  $("#transfers-badge").textContent = String(active);
+  if (current.length && session?.role === "viewer") $("#float-transfers").hidden = false;
 }
+
+const transfersDlg = $<HTMLDialogElement>("#transfers-dlg");
+$("#open-transfers").onclick = () => {
+  closeSide();
+  renderTransfers();
+  transfersDlg.showModal();
+};
+$("#td-close").onclick = () => transfersDlg.close();
+transfersDlg.addEventListener("click", (e) => {
+  if (e.target === transfersDlg) transfersDlg.close();
+});
+$("#td-clear").onclick = () => {
+  // Running transfers stay; only finished history goes.
+  for (const [k, t] of transfers) if (t.state === "done" || t.state === "failed") transfers.delete(k);
+  saveHistory();
+  renderTransfers();
+  toast("Aktarım geçmişi temizlendi.");
+};
+$("#td-open").onclick = () => invoke("open_downloads").catch((e) => toast(String(e)));
 
 $("#close-float").onclick = () => ($("#float-transfers").hidden = true);
 $("#v-files").onclick = () => {
   $("#float-transfers").hidden = !$("#float-transfers").hidden;
-  if (!transfers.size) toast("Göndermek istediğin dosyaları pencereye sürükle.");
+  if (![...transfers.values()].some((t) => t.run === run)) toast("Göndermek istediğin dosyaları pencereye sürükle.");
 };
-$("#open-downloads").onclick = () => invoke("open_downloads").catch((e) => toast(String(e)));
 
 getCurrentWebview().onDragDropEvent(async (e) => {
   const canSend = !!session?.granted.file_transfer;
@@ -937,25 +946,23 @@ getCurrentWebview().onDragDropEvent(async (e) => {
 });
 
 listen<FileOffer>("file-sending", ({ payload }) => {
-  upsert(`out-${payload.id}`, { name: offerName(payload), total: payload.total_bytes, note: "Onay bekleniyor" });
+  upsert("out", payload.id, { name: offerName(payload), total: payload.total_bytes, note: "Onay bekleniyor" });
 });
 listen<number>("file-accepted", ({ payload }) => {
-  upsert(`out-${payload}`, { state: "active", note: "Gönderiliyor…" });
+  upsert("out", payload, { state: "active", note: "Gönderiliyor…" });
 });
 listen<number>("file-delivered", ({ payload }) => {
-  upsert(`out-${payload}`, { state: "done", note: "Teslim edildi" });
+  upsert("out", payload, { state: "done", note: "Teslim edildi" });
 });
 listen<number>("file-cancelled", ({ payload }) => {
-  for (const k of [`out-${payload}`, `in-${payload}`]) {
-    if (transfers.has(k)) upsert(k, { state: "failed", note: "İptal edildi" });
+  for (const dir of ["out", "in"] as const) {
+    if (transfers.has(keyOf(dir, payload))) upsert(dir, payload, { state: "failed", note: "İptal edildi" });
   }
   const dlg = $<HTMLDialogElement>("#file-dlg");
   if (dlg.open && dlg.dataset.id === String(payload)) dlg.close();
 });
 
 listen<FileOffer>("file-offer", async ({ payload }) => {
-  // The small bar has no room for the question.
-  await leaveCompact();
   const dlg = $<HTMLDialogElement>("#file-dlg");
   dlg.dataset.id = String(payload.id);
   $("#f-summary").textContent = `${nameOf(session?.peer ?? "")} ${payload.files.length} dosya göndermek istiyor (${fmtBytes(payload.total_bytes)}).`;
@@ -968,7 +975,7 @@ listen<FileOffer>("file-offer", async ({ payload }) => {
   }
   const answer = async (accept: boolean) => {
     dlg.close();
-    if (accept) upsert(`in-${payload.id}`, { name: offerName(payload), total: payload.total_bytes, state: "active" });
+    if (accept) upsert("in", payload.id, { name: offerName(payload), total: payload.total_bytes, state: "active" });
     try {
       await invoke("answer_files", { id: payload.id, accept });
     } catch (e) {
@@ -984,15 +991,15 @@ listen<FileOffer>("file-offer", async ({ payload }) => {
   dlg.showModal();
 });
 listen<{ id: number; done: number; total: number }>("file-progress", ({ payload }) => {
-  const t = transfers.get(`in-${payload.id}`);
-  if (t && t.state === "active") upsert(t.key, { done: payload.done });
+  const t = transfers.get(keyOf("in", payload.id));
+  if (t && t.state === "active") upsert("in", payload.id, { done: payload.done });
 });
 listen<{ id: number; paths: string[] }>("file-received", ({ payload }) => {
-  upsert(`in-${payload.id}`, { state: "done", note: "İndirildi" });
+  upsert("in", payload.id, { state: "done", note: "İndirildi" });
   toast(`${payload.paths.length} dosya İndirilenler klasörüne kaydedildi.`);
 });
 listen<{ id: number; error: string }>("file-failed", ({ payload }) => {
-  upsert(`in-${payload.id}`, { state: "failed", note: "Başarısız" });
+  upsert("in", payload.id, { state: "failed", note: "Başarısız" });
   toast(`Dosya alınamadı: ${payload.error}`);
 });
 
@@ -1010,7 +1017,9 @@ async function init() {
   settings = await invoke<Settings>("get_settings");
   renderDevices();
   renderPrivate();
+  loadHistory();
   renderTransfers();
+  renderHome();
   node = await invoke<NodeInfo | null>("node_info");
   renderNode();
   // Re-check reachability now and then (Wi-Fi changes, sleep), refresh "x minutes ago".

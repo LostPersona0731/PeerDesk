@@ -315,6 +315,15 @@ impl IncomingSession {
         self.conn.remote_id()
     }
 
+    /// Resolves when the request connection closes: the requester gave up
+    /// (cancelled, timed out, quit) or we answered it.
+    pub fn closed(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let conn = self.conn.clone();
+        async move {
+            conn.closed().await;
+        }
+    }
+
     /// Approve: send a ticket for the session endpoint and wait for the peer
     /// to arrive there. Only now does the peer learn how to reach us directly.
     pub async fn accept(mut self, granted: Permissions) -> Result<Session> {

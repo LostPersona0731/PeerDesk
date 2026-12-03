@@ -26,6 +26,7 @@ export class Viewer {
   private queue: (() => Promise<unknown>)[] = [];
   private flushing = false;
   private pendingMove: { x: number; y: number } | null = null;
+  private pendingPointer: { x: number; y: number } | null = null;
   private held = new Set<string>();
   private detach: (() => void)[] = [];
   private gotFrame = false;
@@ -147,6 +148,10 @@ export class Viewer {
     this.flushing = false;
   }
 
+  private sendPointer(x: number, y: number, visible: boolean) {
+    this.send(() => invoke("send_pointer", { x, y, visible }));
+  }
+
   private sendEvents(events: InputEvent[]) {
     this.send(() => invoke("send_input", { events }));
   }
@@ -207,7 +212,19 @@ export class Viewer {
     };
 
     on(c, "mousemove", (e) => {
-      if (!this.control) return;
+      if (!this.control) {
+        // Watching only: the other side still sees where we point.
+        const first = this.pendingPointer === null;
+        this.pendingPointer = this.normalize(e);
+        if (first) {
+          requestAnimationFrame(() => {
+            const p = this.pendingPointer;
+            this.pendingPointer = null;
+            if (p && !this.control) this.sendPointer(p.x, p.y, true);
+          });
+        }
+        return;
+      }
       const first = this.pendingMove === null;
       this.pendingMove = this.normalize(e);
       if (first) {
@@ -233,6 +250,10 @@ export class Viewer {
       if (button) this.sendEvents([{ MouseButton: { button, down: false } }]);
     });
     on(c, "contextmenu", (e) => e.preventDefault());
+    on(c, "mouseleave", () => {
+      this.pendingPointer = null;
+      if (!this.control) this.sendPointer(0, 0, false);
+    });
     on(
       c,
       "wheel",
