@@ -164,7 +164,8 @@ impl LocalMouseWatch {
                 // (required for low-level hooks) until WM_QUIT, then unhooks.
                 unsafe {
                     let module = GetModuleHandleW(None).ok();
-                    let hooked = SetWindowsHookExW(WH_MOUSE_LL, Some(hook), module.map(Into::into), 0);
+                    let hooked =
+                        SetWindowsHookExW(WH_MOUSE_LL, Some(hook), module.map(Into::into), 0);
                     let _ = tx.send(hooked.is_ok().then(|| GetCurrentThreadId()));
                     let Ok(hooked) = hooked else { return };
                     let mut msg = MSG::default();

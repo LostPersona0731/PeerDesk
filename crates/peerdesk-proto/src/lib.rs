@@ -128,7 +128,11 @@ pub enum ControlMessage {
     /// Viewer without the `control` permission: where its mouse is on the
     /// shared monitor (`0.0..=1.0`), so the host sees what it points at.
     /// `visible: false` when the mouse left the remote screen.
-    ViewerPointer { x: f32, y: f32, visible: bool },
+    ViewerPointer {
+        x: f32,
+        y: f32,
+        visible: bool,
+    },
     /// Host: the person at the shared computer is using its mouse. Remote
     /// input pauses until the mouse has been still for a moment.
     HostBusy(bool),

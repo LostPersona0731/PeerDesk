@@ -449,8 +449,7 @@ impl Core {
         }
         #[cfg(windows)]
         {
-            let Ok(rect) =
-                peerdesk_input::monitor_rect(a.monitor.load(Ordering::Relaxed) as usize)
+            let Ok(rect) = peerdesk_input::monitor_rect(a.monitor.load(Ordering::Relaxed) as usize)
             else {
                 return;
             };
