@@ -5,6 +5,7 @@
 //! - [`LoopbackCapture`]: what the host's speakers play (WASAPI loopback),
 //!   delivered as 10 ms frames of 48 kHz stereo `i16`.
 
+pub mod jitter;
 pub mod opus;
 #[cfg(windows)]
 mod wasapi;

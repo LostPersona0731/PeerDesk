@@ -146,4 +146,7 @@ impl Capturer {
     pub fn start(_cfg: CaptureConfig) -> anyhow::Result<(Self, std::sync::Arc<FrameSlot>)> {
         anyhow::bail!("screen capture is only implemented on Windows for now")
     }
+    pub fn restart(&mut self, _cfg: CaptureConfig) -> anyhow::Result<()> {
+        Ok(())
+    }
 }

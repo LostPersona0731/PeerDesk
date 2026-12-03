@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use anyhow::{Result, bail};
 use peerdesk_proto::{InputEvent, MouseButton};
 use windows::Win32::{
-    Foundation::{LPARAM, RECT},
+    Foundation::{HWND, LPARAM, POINT, RECT},
     Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
@@ -16,8 +16,9 @@ use windows::Win32::{
             MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
         },
         WindowsAndMessaging::{
-            GetSystemMetrics, MONITORINFOF_PRIMARY, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+            GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+            GetWindowThreadProcessId, MONITORINFOF_PRIMARY, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
         },
     },
 };
@@ -102,6 +103,11 @@ pub fn monitor_rect(index: usize) -> Result<MonitorRect> {
 
 /// Applies remote input to this machine. Releases everything it pressed when dropped,
 /// so a disconnect can never leave a key or mouse button stuck.
+///
+/// Remote input never reaches this process's own windows: the person being
+/// helped must stay in charge of PeerDesk itself (permissions, disconnect).
+/// Clicks and wheel over our window and keys while it has focus are dropped,
+/// and a drag cannot be carried onto it (no dropping files to send them away).
 pub struct Injector {
     monitor: MonitorRect,
     keys: HashSet<(u16, bool)>,
@@ -125,6 +131,9 @@ impl Injector {
     pub fn apply(&mut self, ev: InputEvent) -> Result<()> {
         match ev {
             InputEvent::MouseMove { x, y } => {
+                if !self.buttons.is_empty() && is_own_window(self.pixel(x, y)) {
+                    return Ok(());
+                }
                 let (dx, dy) = self.absolute(x, y);
                 send(&[mouse(
                     dx,
@@ -135,12 +144,17 @@ impl Injector {
             }
             InputEvent::MouseButton { button, down } => {
                 if down {
+                    if cursor_on_own_window() {
+                        return Ok(());
+                    }
                     self.buttons.insert(button);
-                } else {
-                    self.buttons.remove(&button);
+                } else if !self.buttons.remove(&button) {
+                    // Never pressed by us (it was dropped): nothing to release.
+                    return Ok(());
                 }
                 send(&[button_input(button, down)])
             }
+            InputEvent::Wheel { .. } if cursor_on_own_window() => Ok(()),
             InputEvent::Wheel { dx, dy } => {
                 let mut inputs = Vec::with_capacity(2);
                 if dy != 0 {
@@ -157,9 +171,12 @@ impl Injector {
                 down,
             } => {
                 if down {
+                    if own_window_has_focus() {
+                        return Ok(());
+                    }
                     self.keys.insert((scancode, extended));
-                } else {
-                    self.keys.remove(&(scancode, extended));
+                } else if !self.keys.remove(&(scancode, extended)) {
+                    return Ok(());
                 }
                 send(&[key(scancode, extended, down)])
             }
@@ -183,11 +200,18 @@ impl Injector {
         }
     }
 
+    /// Normalised monitor position -> virtual-desktop pixel.
+    fn pixel(&self, x: f32, y: f32) -> POINT {
+        POINT {
+            x: self.monitor.x + to_pixels(x, self.monitor.width),
+            y: self.monitor.y + to_pixels(y, self.monitor.height),
+        }
+    }
+
     /// Normalised monitor position -> SendInput's 0..=65535 virtual-desktop space.
     #[allow(unsafe_code)]
     fn absolute(&self, x: f32, y: f32) -> (i32, i32) {
-        let px = self.monitor.x + to_pixels(x, self.monitor.width);
-        let py = self.monitor.y + to_pixels(y, self.monitor.height);
+        let POINT { x: px, y: py } = self.pixel(x, y);
         // SAFETY: plain metric queries.
         let (vx, vy, vw, vh) = unsafe {
             (
@@ -207,6 +231,43 @@ impl Drop for Injector {
     fn drop(&mut self) {
         self.release_all();
     }
+}
+
+/// Does `hwnd`'s top-level window belong to this process?
+#[allow(unsafe_code)]
+fn is_ours(hwnd: HWND) -> bool {
+    if hwnd.is_invalid() {
+        return false;
+    }
+    let mut pid = 0u32;
+    // SAFETY: plain window queries; a stale handle just yields pid 0.
+    unsafe {
+        let root = GetAncestor(hwnd, GA_ROOT);
+        GetWindowThreadProcessId(if root.is_invalid() { hwnd } else { root }, Some(&mut pid));
+    }
+    pid == std::process::id()
+}
+
+#[allow(unsafe_code)]
+fn is_own_window(p: POINT) -> bool {
+    // SAFETY: plain window query.
+    is_ours(unsafe { WindowFromPoint(p) })
+}
+
+#[allow(unsafe_code)]
+fn cursor_on_own_window() -> bool {
+    let mut p = POINT::default();
+    // SAFETY: writes into a local POINT.
+    if unsafe { GetCursorPos(&mut p) }.is_err() {
+        return false;
+    }
+    is_own_window(p)
+}
+
+#[allow(unsafe_code)]
+fn own_window_has_focus() -> bool {
+    // SAFETY: plain window query.
+    is_ours(unsafe { GetForegroundWindow() })
 }
 
 fn mouse(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS) -> INPUT {

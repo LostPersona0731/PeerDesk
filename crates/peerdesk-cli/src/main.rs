@@ -828,7 +828,7 @@ impl Chat {
                 // Re-map input onto the newly shared monitor.
                 self.input.lock().unwrap().take();
                 let res = if self.session.granted().view {
-                    ScreenHost::start(self.session.clone(), req)
+                    ScreenHost::start(self.session.clone(), req, !self.session.granted().control)
                 } else {
                     Err(anyhow::anyhow!("screen viewing not permitted"))
                 };

@@ -285,6 +285,10 @@ impl Core {
             requested,
         });
         *self.active.lock().unwrap() = Some(active.clone());
+        if role == Role::Host {
+            // The other side must not see (or be able to aim at) this window.
+            self.hide_from_capture(true);
+        }
         let devices = {
             let mut s = self.settings.lock().unwrap();
             s.touch_device(&info.peer);
@@ -332,8 +336,39 @@ impl Core {
             *slot = None;
         }
         active.shutdown();
+        if active.role == Role::Host {
+            self.hide_from_capture(false);
+        }
         self.emit("session-ended", reason.to_string());
     }
+
+    /// Keep PeerDesk's own window out of every screen capture, including the
+    /// one we stream: the viewer then sees what is behind it. Remote clicks on
+    /// it are dropped separately by the input injector.
+    #[cfg(windows)]
+    #[allow(unsafe_code)]
+    fn hide_from_capture(&self, hide: bool) {
+        use tauri::Manager as _;
+        use windows::Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE},
+        };
+        let Some(Ok(hwnd)) = self.app.get_webview_window("main").map(|w| w.hwnd()) else {
+            return;
+        };
+        let affinity = if hide {
+            WDA_EXCLUDEFROMCAPTURE
+        } else {
+            WDA_NONE
+        };
+        // SAFETY: a live top-level window handle owned by this process.
+        if let Err(e) = unsafe { SetWindowDisplayAffinity(HWND(hwnd.0), affinity) } {
+            tracing::warn!("window capture exclusion: {e}");
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn hide_from_capture(&self, _hide: bool) {}
 
     pub fn active(&self) -> Result<Arc<Active>> {
         self.active
@@ -361,7 +396,7 @@ impl Core {
                 #[cfg(windows)]
                 a.input.lock().unwrap().take();
                 let res = if s.granted().view {
-                    ScreenHost::start(s.clone(), req)
+                    ScreenHost::start(s.clone(), req, !s.granted().control)
                 } else {
                     Err(anyhow!("screen viewing not permitted"))
                 };
@@ -521,6 +556,11 @@ impl Core {
         let mut p = peerdesk_net::intersect(wanted, a.requested);
         p.view = a.session.granted().view;
         a.session.set_granted(p);
+        if let Some(h) = a.screen.lock().unwrap().as_mut()
+            && let Err(e) = h.set_cursor(!p.control)
+        {
+            tracing::warn!("switching the pointer in the stream: {e:#}");
+        }
         if !p.control {
             // Dropping the injector releases every key and button still held.
             #[cfg(windows)]

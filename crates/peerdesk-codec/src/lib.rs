@@ -77,8 +77,10 @@ pub trait Encoder: Send {
 /// Reasonable default bitrate for low-latency screen content.
 /// About 0.12 bit per pixel per frame, clamped to 2..=60 Mbit/s.
 pub fn default_bitrate_kbps(width: u32, height: u32, fps: u32) -> u32 {
-    let bps = f64::from(width) * f64::from(height) * f64::from(fps) * 0.12;
-    ((bps / 1000.0) as u32).clamp(2_000, 60_000)
+    // Sharp text needs more than camera video; the adaptive controller
+    // lowers this whenever the network cannot carry it.
+    let bps = f64::from(width) * f64::from(height) * f64::from(fps) * 0.15;
+    ((bps / 1000.0) as u32).clamp(2_000, 80_000)
 }
 
 #[cfg(test)]
@@ -87,9 +89,9 @@ mod tests {
 
     #[test]
     fn bitrate_defaults() {
-        assert_eq!(default_bitrate_kbps(1920, 1080, 60), 14_929);
+        assert_eq!(default_bitrate_kbps(1920, 1080, 60), 18_662);
         assert_eq!(default_bitrate_kbps(640, 360, 5), 2_000);
-        assert_eq!(default_bitrate_kbps(3840, 2160, 60), 59_719);
+        assert_eq!(default_bitrate_kbps(3840, 2160, 60), 74_649);
     }
 
     /// Encode a synthetic moving pattern, decode it and compare.

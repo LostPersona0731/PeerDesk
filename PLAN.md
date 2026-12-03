@@ -22,7 +22,7 @@ Farklı şehirlerdeki iki kişinin düşük gecikmeyle, yüksek görüntü kalit
 - Ekran yayını: WGC yakalama, H.264 (CPU openh264 veya Media Foundation donanım encoder: NVENC/AMF/QSV), WebCodecs decode. Yerelde doğrudan bağlantıda 46–48 fps ölçüldü.
 - Adaptif bitrate, kare onayı (FrameAck) ile gecikme kontrolü, host istatistikleri.
 - Uzaktan kontrol: fare + scancode klavye (Türkçe Q/F, AltGr), oransal koordinat, kopunca tuşlar bırakılır.
-- Ses: WASAPI loopback, Opus 128 kbit/s, 10 ms paket, QUIC datagram.
+- Ses: WASAPI loopback, Opus 128 kbit/s, 10 ms paket, QUIC datagram; her pakette bir önceki paketin kopyası; uyarlanan çalma tamponu (30–120 ms) ve saat kayması düzeltmesi.
 - Dosya aktarımı: iroh-blobs, BLAKE3, kaldığı yerden devam, sürükle-bırak, iki yön.
 - Pano: metin, iki yön, 700 ms yoklama, bağlantıdan önceki içerik gönderilmez.
 - Çoklu monitör seçimi, görüntü boyutu modları (Sığdır / Uzat / Gerçek boyut), tam ekran (F11).
@@ -84,7 +84,7 @@ Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışı
 ## 3. Protokol (`crates/peerdesk-proto`)
 
 - Serileştirme: `serde` + `postcard`. Kontrol mesajları uzunluk önekli çerçevelerle bi-stream üzerinde.
-- `PROTOCOL_VERSION = 6`. Sürüm uyuşmazsa bağlantı `incompatible` ile reddedilir; protokol değişince **iki tarafa da yeni sürüm kurulmalı**.
+- `PROTOCOL_VERSION = 7` (v7: ses datagramı `[önceki uzunluk u16][önceki opus][şimdiki opus]`). Sürüm uyuşmazsa bağlantı `incompatible` ile reddedilir; protokol değişince **iki tarafa da yeni sürüm kurulmalı**.
 - `Permissions { view, control, file_transfer, clipboard, audio }`. Verilen izin = paylaşanın seçtiği ∩ izleyenin istediği (`peerdesk_net::intersect`).
 - Önemli `ControlMessage` grupları:
   - El sıkışma: `Hello`, `Accepted`, `Join`, `Joined`, `Rejected`, `Ping/Pong`.
@@ -102,6 +102,8 @@ Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışı
 - Kimlik anahtarı Windows'ta **DPAPI** ile şifreli (`%APPDATA%\PeerDesk\identity.key`).
 - **Onay penceresi** her bağlantıda zorunlu. Ekran görme her zaman verilir; fare/klavye, dosya, pano, ses ayrı ayrı seçilir.
 - **Paylaşan taraf her şeyi yönetir**: izinler bağlantı süresince küçük çubuktan değiştirilir ve hemen uygulanır. Kontrol kapanınca injector bırakılır (basılı tuşlar serbest kalır), ses paketleri gönderilmez, pano eşitlemesi durur, dosya teklifleri reddedilir. İzleyen taraf izin değiştiremez, sadece durumu görür.
+- **PeerDesk penceresi korunur**: paylaşan tarafta oturum boyunca `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` ile pencere görüntüden çıkarılır. `peerdesk-input` Injector, bu sürecin penceresi üzerindeki tıklama/tekerleği, odak ondayken tuşları ve basılı düğmeyle pencereye sürüklemeyi (dosya bırakıp dışarı gönderme) atar.
+- **İmleç**: izleyen kontrol ederken WGC imleç çizmez (iki imleç görünmesin); izin değişince yakalama aynı kare yuvasına yeniden başlatılır (`Capturer::restart`).
 - **Parola** (onaydan önce, isteğe bağlı): 6 haneli tek kullanımlık (her kullanımda yenilenir) ve/veya kalıcı (Argon2id hash).
 - **Deneme sınırı**: aynı ID dakikada 5 istek; yanlış parolalar ID'den bağımsız dakikada 10.
 - **IP hiçbir zaman arayüzde gösterilmez**, her yerde sadece ID görünür (kesin kural).
@@ -167,6 +169,8 @@ PeerDesk/
 ## 7. Performans stratejisi
 
 - Kare sadece ekran değişince gelir (WGC), boşta CPU ~%0.
+- Onay beklenen kare sınırı ölçülen gidiş-dönüş süresine göre 2–6 (`in_flight_limit`): uzak bağlantıda fps düşmez.
+- Varsayılan bitrate tavanı piksel·kare başına 0.15 bit (1080p60 ≈ 18.7 Mbit/s, en çok 80 Mbit/s); adaptif kontrol bunun altında çalışır.
 - Encoder: B-frame yok, düşük gecikme. Her kare kendi QUIC uni-stream'inde; stream'ler açılış sırasıyla okunur.
 - Adaptif bitrate: kare onaylarından ölçülen gecikme artınca bitrate düşer, rahatlayınca yavaşça çıkar.
 - İzleyici decoder geride kalırsa delta kareleri atar, gecikme birikmez.

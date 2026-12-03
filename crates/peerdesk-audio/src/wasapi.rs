@@ -22,7 +22,7 @@ use windows::Win32::{
     System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
 };
 
-use crate::{CHANNELS, FRAME_LEN, SAMPLE_RATE};
+use crate::{CHANNELS, FRAME_LEN, SAMPLE_RATE, jitter::Jitter};
 
 /// Running loopback capture. Stops when dropped.
 pub struct LoopbackCapture {
@@ -150,19 +150,16 @@ fn run(
 /// Plays received audio on the default output device with a small jitter
 /// buffer. Stops when dropped.
 pub struct Playback {
-    buffer: Arc<std::sync::Mutex<std::collections::VecDeque<i16>>>,
+    buffer: Arc<std::sync::Mutex<Jitter>>,
     stop: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
-/// Start playing once this much audio is buffered (absorbs network jitter).
-const PLAYBACK_TARGET: usize = 3 * FRAME_LEN;
-/// Never let the buffer grow beyond this: drop old audio instead of lagging.
-const PLAYBACK_MAX: usize = 12 * FRAME_LEN;
-
 impl Playback {
     pub fn start() -> Result<Self> {
-        let buffer = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        let buffer = Arc::new(std::sync::Mutex::new(
+            Jitter::new(std::time::Instant::now()),
+        ));
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let thread = thread::Builder::new()
@@ -189,17 +186,18 @@ impl Playback {
 
     /// Queue interleaved stereo samples.
     pub fn push(&self, samples: &[i16]) {
-        let mut b = self.buffer.lock().unwrap();
-        b.extend(samples);
-        if b.len() > PLAYBACK_MAX {
-            let excess = b.len() - PLAYBACK_TARGET;
-            b.drain(..excess - excess % CHANNELS);
-        }
+        self.buffer.lock().unwrap().push(samples);
     }
 
-    /// Buffered audio in milliseconds.
+    /// Buffered audio in milliseconds (not counting the device's own buffer).
     pub fn buffered_ms(&self) -> u32 {
-        (self.buffer.lock().unwrap().len() / CHANNELS * 1000 / SAMPLE_RATE as usize) as u32
+        (self.buffer.lock().unwrap().queued() / CHANNELS * 1000 / SAMPLE_RATE as usize) as u32
+    }
+
+    /// Current jitter cushion in milliseconds and underruns so far.
+    pub fn jitter(&self) -> (u32, u64) {
+        let j = self.buffer.lock().unwrap();
+        (j.target_ms(), j.underruns)
     }
 }
 
@@ -215,7 +213,7 @@ impl Drop for Playback {
 fn render(
     stop: &AtomicBool,
     ready: &std::sync::mpsc::Sender<Result<()>>,
-    buffer: &std::sync::Mutex<std::collections::VecDeque<i16>>,
+    buffer: &std::sync::Mutex<Jitter>,
 ) -> Result<()> {
     use windows::Win32::Media::Audio::IAudioRenderClient;
     unsafe {
@@ -243,36 +241,29 @@ fn render(
         client.Start().context("start playback")?;
         let _ = ready.send(Ok(()));
 
-        let mut primed = false;
+        let mut chunk = Vec::new();
         while !stop.load(Ordering::Relaxed) {
             thread::sleep(Duration::from_millis(5));
             let padding = client.GetCurrentPadding()?;
             let free = size - padding;
-            let mut b = buffer.lock().unwrap();
-            if !primed && b.len() >= PLAYBACK_TARGET {
-                primed = true;
-            }
-            if primed && b.is_empty() && padding == 0 {
-                // Real underrun: the device ran dry. Build a cushion again.
-                primed = false;
-            }
-            // Hand over only what we have: the device buffer itself is the
-            // rest of the jitter buffer.
-            let frames = if primed {
-                free.min((b.len() / CHANNELS) as u32)
-            } else {
-                0
-            };
+            // Hand over only what we have: the device buffer itself is part
+            // of the cushion.
+            buffer.lock().unwrap().pull(
+                std::time::Instant::now(),
+                free as usize,
+                padding as usize,
+                &mut chunk,
+            );
+            let frames = (chunk.len() / CHANNELS) as u32;
             if frames == 0 {
                 continue;
             }
             let data = out.GetBuffer(frames)?;
             let dst =
                 std::slice::from_raw_parts_mut(data.cast::<f32>(), frames as usize * CHANNELS);
-            for (s, v) in dst.iter_mut().zip(b.drain(..frames as usize * CHANNELS)) {
-                *s = f32::from(v) / 32768.0;
+            for (s, v) in dst.iter_mut().zip(&chunk) {
+                *s = f32::from(*v) / 32768.0;
             }
-            drop(b);
             out.ReleaseBuffer(frames, 0)?;
         }
         let _ = client.Stop();

@@ -43,6 +43,8 @@ npm run tauri build             # kurulum dosyası (NSIS)
 - **Bu cihaz**: ID her zaman görünür; karşı tarafa bu verilir. IP adresi hiçbir yerde gösterilmez.
 - **Bağlan**: karşı tarafın ID'sini yapıştır. Karşı tarafta onay penceresi açılır; ekran her zaman paylaşılır; fare/klavye, dosya, pano ve ses izinlerini o seçer. Parola açıksa önce parola sorulur.
 - **Paylaşan taraf**: bağlantı kabul edilince pencere ekranın üstünde, her zaman önde duran küçük bir çubuğa dönüşür. Fare/klavye, dosya, pano ve ses buradan anında açılıp kapatılır; kapatılan şey hemen durur (basılı tuşlar bırakılır). Karşı tarafın istemediği izin açılamaz. Büyüt düğmesi tam pencereye döner.
+- **PeerDesk penceresi karşıya görünmez ve dokunulamaz**: bağlantı süresince PeerDesk penceresi paylaşılan görüntüden çıkarılır (karşı taraf arkasındaki pencereyi görür). Karşıdan gelen tıklama, tekerlek ve tuşlar PeerDesk penceresine ulaşmaz; sürükleyip üstüne bırakmak da engellenir. İzinleri ve bağlantıyı sadece bilgisayarın başındaki kişi yönetir.
+- **İmleç**: karşı taraf fare/klavye ile kontrol ederken paylaşanın imleci görüntüye çizilmez, sadece kendi imlecini görür. Sadece izlerken paylaşanın imleci görünür.
 - **İzleme**: görüntü WebCodecs ile çözülür. Üstte kendiliğinden gizlenen araç çubuğu: bağlantı kalitesi ışığı ve gecikme, karşı tarafın verdiği izinlerin durumu (fare/klavye, ses; değişince bildirim gelir), ekran seçimi, görüntü boyutu (Sığdır: ekranın tamamı, kenarda siyah şerit; Uzat; Gerçek boyut), dosyalar, tam ekran (F11). Üzerine gelince fps, bant genişliği ve doğrudan / röle bilgisi görünür.
 - **Dosyalar**: bağlıyken dosyaları pencereye sürükle. Karşı taraf kabul edince gönderilir; inenler `İndirilenler\PeerDesk` klasörüne gider.
 - **Pano**: izin verildiyse kopyalanan metin iki yönde eşitlenir (bağlantıdan önceki içerik gönderilmez).
@@ -76,7 +78,7 @@ Seçenekler: `--fps 30`, `--max-res 1920x1080`, `--bitrate 20000` (üst sınır,
 
 - **GPU encoder:** `--encoder gpu`. Paylaşan tarafta NVIDIA (NVENC), AMD veya Intel donanım encoder'ı varsa kullanılır, yoksa CPU'ya düşülür. Windows Media Foundation üzerinden çalışır, ek kurulum gerekmez. Çift GPU'lu laptoplarda NVIDIA tercih edilir.
 - **Adaptif bitrate:** gecikme artmaya başlayınca bitrate düşer, hat rahatlayınca yavaşça geri çıkar. Görüntü kalitesi düşer ama gecikme birikmez.
-- **Ses:** paylaşan bilgisayarın hoparlörden çıkan sesi (Opus, 128 kbit/s, 10 ms paketler) gider ve karşıda çalınır. Kayıp paketler tekrar gönderilmez, boşluk Opus ile kapatılır. `--no-audio` sesi kapatır, `--mute` sesi alır ama çalmaz, `--record-audio ses.wav` kaydeder.
+- **Ses:** paylaşan bilgisayarın hoparlörden çıkan sesi (Opus, 128 kbit/s, 10 ms paketler) gider ve karşıda çalınır. Kayıp paketler tekrar gönderilmez: her paket bir öncekinin kopyasını da taşır, tek kayıp kopyadan çalınır, daha uzun boşluk Opus ile kapatılır. Çalma tamponu ağa göre kendini ayarlar (kesinti olunca büyür, sakin dönemde küçülür, saat farkı yüzünden birikme olursa fark edilmeden hızlanır). `--no-audio` sesi kapatır, `--mute` sesi alır ama çalmaz, `--record-audio ses.wav` kaydeder.
 - **Kopma algılama:** karşı taraf aniden kaybolursa ~10 saniyede fark edilir; basılı tuşlar bırakılır.
 
 Not: n0'ın ücretsiz relay'leri az bant genişliği verir (testte ~1 Mbit/s). Relay üzerinden ve gizli modda görüntü düşük kalitede akar; doğrudan P2P'de bu sınır yoktur.

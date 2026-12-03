@@ -16,7 +16,7 @@ pub const ALPN: &[u8] = b"peerdesk/2";
 pub const SESSION_ALPN: &[u8] = b"peerdesk-session/2";
 
 /// Bumped on every incompatible change to [`ControlMessage`].
-pub const PROTOCOL_VERSION: u16 = 6;
+pub const PROTOCOL_VERSION: u16 = 7;
 
 /// What the connecting peer is allowed to do. Granted by the host on approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

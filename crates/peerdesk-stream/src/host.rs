@@ -18,7 +18,7 @@ use peerdesk_proto::EncoderPreference;
 use peerdesk_proto::{ControlMessage, HostStats, ScreenInfo, ScreenRequest, VideoFrameHeader};
 use tokio::sync::mpsc;
 
-use crate::{MAX_IN_FLIGHT, rate::RateController};
+use crate::{in_flight_limit, rate::RateController};
 
 #[derive(Default)]
 struct Flow {
@@ -45,18 +45,22 @@ pub struct ScreenHost {
     encoder_thread: Option<thread::JoinHandle<()>>,
     sender_task: tokio::task::JoinHandle<()>,
     capturer: Option<Capturer>,
+    capture: CaptureConfig,
     audio: Option<crate::audio::AudioHost>,
     stats_task: tokio::task::JoinHandle<()>,
 }
 
 impl ScreenHost {
-    /// Start capturing and streaming to `session`.
-    pub fn start(session: Arc<Session>, req: ScreenRequest) -> Result<Self> {
-        let (capturer, slot) = Capturer::start(CaptureConfig {
+    /// Start capturing and streaming to `session`. `cursor`: draw this
+    /// machine's mouse pointer into the picture. Off while the viewer controls
+    /// the mouse, so it sees only its own pointer instead of two.
+    pub fn start(session: Arc<Session>, req: ScreenRequest, cursor: bool) -> Result<Self> {
+        let capture = CaptureConfig {
             monitor: req.monitor as usize,
             max_fps: u32::from(req.max_fps.clamp(1, 240)),
-            cursor: true,
-        })?;
+            cursor,
+        };
+        let (capturer, slot) = Capturer::start(capture)?;
         let shared = Arc::new(Shared {
             flow: Mutex::new(Flow::default()),
             flow_cond: Condvar::new(),
@@ -150,6 +154,7 @@ impl ScreenHost {
             encoder_thread: Some(encoder_thread),
             sender_task,
             capturer: Some(capturer),
+            capture,
             audio,
             stats_task,
         })
@@ -171,6 +176,18 @@ impl ScreenHost {
         }
         drop(flow);
         self.shared.flow_cond.notify_all();
+    }
+
+    /// Show or hide this machine's mouse pointer in the stream.
+    pub fn set_cursor(&mut self, cursor: bool) -> Result<()> {
+        if self.capture.cursor == cursor {
+            return Ok(());
+        }
+        self.capture.cursor = cursor;
+        match self.capturer.as_mut() {
+            Some(c) => c.restart(self.capture),
+            None => Ok(()),
+        }
     }
 
     pub fn request_keyframe(&self) {
@@ -222,6 +239,7 @@ fn encode_loop(
         .map(|n| (n.get() / 2).clamp(2, 4) as u16)
         .unwrap_or(2);
 
+    let fps = u32::from(req.max_fps.clamp(1, 240));
     loop {
         // Wait until the viewer has room for another frame.
         {
@@ -229,7 +247,8 @@ fn encode_loop(
             let _flow = shared
                 .flow_cond
                 .wait_while(flow, |f| {
-                    f.sent - f.acked >= MAX_IN_FLIGHT && !shared.stop.load(Ordering::Relaxed)
+                    let limit = in_flight_limit(f.rate.as_ref().and_then(|r| r.base_delay()), fps);
+                    f.sent.saturating_sub(f.acked) >= limit && !shared.stop.load(Ordering::Relaxed)
                 })
                 .unwrap();
         }
@@ -249,7 +268,6 @@ fn encode_loop(
             .as_ref()
             .is_none_or(|e| (e.config().width, e.config().height) != (w, h));
         if reconfigure {
-            let fps = u32::from(req.max_fps.clamp(1, 240));
             let bitrate_kbps = if req.bitrate_kbps == 0 {
                 default_bitrate_kbps(w, h, fps)
             } else {

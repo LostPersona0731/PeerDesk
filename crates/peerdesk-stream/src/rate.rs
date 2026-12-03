@@ -60,6 +60,11 @@ impl RateController {
         self.current_kbps
     }
 
+    /// Lowest send-to-ack delay seen recently: about one round trip.
+    pub fn base_delay(&self) -> Option<Duration> {
+        self.delays.front().map(|(_, d)| *d)
+    }
+
     /// Feed one acknowledged frame. Returns the new target if it changed.
     pub fn on_ack(
         &mut self,

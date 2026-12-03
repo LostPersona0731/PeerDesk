@@ -93,7 +93,8 @@ async fn audio_loop(session: Arc<Session>, play: bool, record: Option<PathBuf>) 
     let _ = play;
     let mut wav = record.map(|p| (p, Vec::<i16>::new()));
     let mut pcm = Vec::new();
-    let (mut win_packets, mut win_latency_us, mut last_lost) = (0u64, 0u64, 0u64);
+    let (mut win_packets, mut win_latency_us, mut last_lost, mut last_recovered) =
+        (0u64, 0u64, 0u64, 0u64);
     let mut win_start = Instant::now();
     // Saves the WAV when the session ends (the task is aborted then).
     struct SaveOnDrop<'a>(&'a mut Option<(PathBuf, Vec<i16>)>);
@@ -130,14 +131,18 @@ async fn audio_loop(session: Arc<Session>, play: bool, record: Option<PathBuf>) 
         if win_start.elapsed() >= Duration::from_secs(1) {
             #[cfg(windows)]
             let buffered = playback.as_ref().map_or(0, |p| p.buffered_ms());
+            #[cfg(windows)]
+            let (cushion, underruns) = playback.as_ref().map_or((0, 0), |p| p.jitter());
             #[cfg(not(windows))]
-            let buffered = 0;
+            let (buffered, cushion, underruns) = (0, 0, 0);
             println!(
-                "audio: {win_packets} packets  lost {}  network {:.1} ms  buffer {buffered} ms",
+                "audio: {win_packets} packets  lost {} (recovered {})  network {:.1} ms  buffer {buffered} ms  cushion {cushion} ms  underruns {underruns}",
                 receiver.lost - last_lost,
+                receiver.recovered - last_recovered,
                 win_latency_us as f64 / win_packets as f64 / 1000.0,
             );
             last_lost = receiver.lost;
+            last_recovered = receiver.recovered;
             (win_packets, win_latency_us) = (0, 0);
             win_start = Instant::now();
         }
