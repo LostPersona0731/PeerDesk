@@ -4,6 +4,17 @@ Her sürümün maddeleri, uygulamanın açılışta gösterdiği "Güncelleme ge
 penceresinde ve GitHub sürüm notlarında aynen görünür. Kısa tut: madde başına
 bir cümle, `- ` ile başlasın.
 
+## 0.4.0
+
+- Cihazlar artık adıyla görünür: bağlantı isteklerinde, geçmişte ve bağlantı çubuğunda uzun ID yerine cihaz adı yazar.
+- İlk açılışta cihazına ad verirsin; Windows adı hazır gelir, istersen kendin yazarsın.
+- Gizli mod artık sadece cihaz adını gizler.
+- Parola kaldırıldı; yerine Kısıtlı istek modu geldi: açıkken sadece tanıdığın cihazlar istek atabilir.
+- ID'ni Ayarlar'dan yenileyebilirsin; eski ID tamamen geçersiz olur.
+- Ayarlar yeniden tasarlandı.
+- Karşı tarafın imleci gerçek fare boyutunda ve yazısız; sen fareyi kullanırken de görünür.
+- Güncellemeden sonra yenilikler bir pencerede gösterilir.
+
 ## 0.3.0
 
 - Bağlanan kişi sadece izlerken faresi senin ekranında ayrı bir imleç olarak görünür.

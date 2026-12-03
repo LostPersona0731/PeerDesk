@@ -22,13 +22,36 @@ fn err(e: anyhow::Error) -> String {
 struct AppInfo {
     version: &'static str,
     protocol_version: u16,
+    /// Fresh install: nothing to tell about "what's new".
+    first_run: bool,
+    /// The Windows computer name, offered as the device name.
+    system_name: String,
+    /// This version's items from CHANGELOG.md.
+    notes: Vec<String>,
+}
+
+const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
+
+/// The `- ` items under `## <version>` in the changelog.
+fn release_notes(changelog: &str, version: &str) -> Vec<String> {
+    changelog
+        .lines()
+        .skip_while(|l| l.trim() != format!("## {version}"))
+        .skip(1)
+        .take_while(|l| !l.starts_with("## "))
+        .filter_map(|l| l.trim().strip_prefix("- ").map(str::to_string))
+        .collect()
 }
 
 #[tauri::command]
-fn app_info() -> AppInfo {
+fn app_info(core: State<'_, Arc<Core>>) -> AppInfo {
+    let version = env!("CARGO_PKG_VERSION");
     AppInfo {
-        version: env!("CARGO_PKG_VERSION"),
+        version,
         protocol_version: peerdesk_proto::PROTOCOL_VERSION,
+        first_run: core.first_run,
+        system_name: settings::system_name(),
+        notes: release_notes(CHANGELOG, version),
     }
 }
 
@@ -44,7 +67,6 @@ async fn save_settings(core: State<'_, Arc<Core>>, settings: Settings) -> R<()> 
         let mut cur = core.settings.lock().unwrap();
         let restart = cur.relay_url != settings.relay_url
             || cur.private_mode != settings.private_mode
-            || cur.require_password != settings.require_password
             || cur.upload_limit_mbps != settings.upload_limit_mbps;
         let devices = std::mem::take(&mut cur.devices);
         *cur = settings;
@@ -55,31 +77,48 @@ async fn save_settings(core: State<'_, Arc<Core>>, settings: Settings) -> R<()> 
     };
     if restart && core.active().is_err() {
         core.start_node().await.map_err(err)?;
+    } else {
+        core.sync_restricted().await;
     }
     Ok(())
 }
 
 /// Rename, pin or unpin a device (adds it if unknown).
 #[tauri::command]
-fn update_device(
+async fn update_device(
     core: State<'_, Arc<Core>>,
     id: String,
     name: Option<String>,
     pinned: Option<bool>,
 ) -> R<Vec<Device>> {
-    let mut s = core.settings.lock().unwrap();
     peerdesk_net::parse_node_id(id.trim()).map_err(err)?;
-    s.update_device(id.trim(), name, pinned);
-    s.save().map_err(err)?;
-    Ok(s.devices.clone())
+    let devices = {
+        let mut s = core.settings.lock().unwrap();
+        s.update_device(id.trim(), name, pinned);
+        s.save().map_err(err)?;
+        s.devices.clone()
+    };
+    core.sync_restricted().await;
+    Ok(devices)
 }
 
 #[tauri::command]
-fn remove_device(core: State<'_, Arc<Core>>, id: String) -> R<Vec<Device>> {
-    let mut s = core.settings.lock().unwrap();
-    s.remove_device(&id);
-    s.save().map_err(err)?;
-    Ok(s.devices.clone())
+async fn remove_device(core: State<'_, Arc<Core>>, id: String) -> R<Vec<Device>> {
+    let devices = {
+        let mut s = core.settings.lock().unwrap();
+        s.remove_device(&id);
+        s.save().map_err(err)?;
+        s.devices.clone()
+    };
+    // Removed from the list = a stranger again in restricted mode.
+    core.sync_restricted().await;
+    Ok(devices)
+}
+
+/// New ID; the old one stops working for good.
+#[tauri::command]
+async fn regenerate_id(core: State<'_, Arc<Core>>) -> R<NodeInfo> {
+    core.inner().regenerate_id().await.map_err(err)
 }
 
 #[tauri::command]
@@ -92,22 +131,6 @@ async fn start_node(core: State<'_, Arc<Core>>) -> R<NodeInfo> {
     core.start_node().await.map_err(err)
 }
 
-/// Set (or with `None` remove) the permanent password.
-#[tauri::command]
-async fn set_password(core: State<'_, Arc<Core>>, password: Option<String>) -> R<()> {
-    let dir = peerdesk_net::identity::default_config_dir();
-    match password {
-        Some(p) => peerdesk_net::security::set_permanent_password(&dir, &p).map_err(err)?,
-        None => {
-            peerdesk_net::security::clear_permanent_password(&dir).map_err(err)?;
-        }
-    }
-    if core.active().is_err() {
-        core.start_node().await.map_err(err)?;
-    }
-    Ok(())
-}
-
 #[tauri::command]
 async fn respond_incoming(
     core: State<'_, Arc<Core>>,
@@ -118,15 +141,8 @@ async fn respond_incoming(
 }
 
 #[tauri::command]
-async fn connect(
-    core: State<'_, Arc<Core>>,
-    peer: String,
-    password: Option<String>,
-) -> R<SessionInfo> {
-    core.inner()
-        .connect(peer.trim(), password.filter(|p| !p.is_empty()))
-        .await
-        .map_err(err)
+async fn connect(core: State<'_, Arc<Core>>, peer: String) -> R<SessionInfo> {
+    core.inner().connect(peer.trim()).await.map_err(err)
 }
 
 #[tauri::command]
@@ -241,7 +257,7 @@ pub fn run() {
             remove_device,
             node_info,
             start_node,
-            set_password,
+            regenerate_id,
             respond_incoming,
             connect,
             cancel_connect,
@@ -260,4 +276,17 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running PeerDesk");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_of_this_version_only() {
+        let log = "# X\n\n## 0.4.0\n\n- Yeni\n- İkinci\n\n## 0.3.0\n\n- Eski\n";
+        assert_eq!(release_notes(log, "0.4.0"), ["Yeni", "İkinci"]);
+        assert_eq!(release_notes(log, "0.3.0"), ["Eski"]);
+        assert!(release_notes(log, "9.9.9").is_empty());
+    }
 }

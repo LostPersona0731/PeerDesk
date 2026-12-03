@@ -20,7 +20,7 @@ Karşı tarafın ID'sini yaz, o onaylasın, bağlan. Arada şirket sunucusu yok,
 
 - **Doğrudan bağlantı.** Görüntü, fare, klavye ve dosyalar iki bilgisayar arasında doğrudan (P2P) akar. Mümkün olmadığında şifreli bir röle üzerinden geçer; röle içeriği göremez.
 - **Kontrol hep sende.** Her bağlantı senin onayınla açılır. Fare/klavye, dosya, pano ve sesi bağlantı sırasında da tek tıkla açıp kapatırsın.
-- **IP adresin görünmez.** Uygulama hiçbir yerde IP göstermez, sadece ID. Onay vermeden önce karşı taraf IP'ni öğrenemez; istersen gizli modla onaydan sonra da öğrenemez.
+- **IP adresin görünmez.** Uygulama hiçbir yerde IP göstermez, sadece ID. Onay vermeden önce karşı taraf IP'ni öğrenemez; istersen "IP adresimi hiç gösterme" ayarıyla onaydan sonra da öğrenemez.
 - **Hızlı ve net.** Donanım H.264 kodlama (NVIDIA, AMD, Intel), tarayıcı motorunun donanım çözücüsü, ağa göre kendini ayarlayan bit hızı. Yerel ağ testinde ~48 fps, ~13 ms gecikme.
 - **Büyük dosyalar.** Sürükle-bırak; parça parça BLAKE3 doğrulama, kopunca kaldığı yerden devam.
 - **Hafif.** Rust + Tauri. Kurulum dosyası ~6 MB, kendini otomatik günceller.
@@ -42,7 +42,7 @@ Karşı tarafın ID'sini yaz, o onaylasın, bağlan. Arada şirket sunucusu yok,
   </tr>
   <tr>
     <td><b>Paylaşırken.</b> İzinleri istediğin an değiştir, kapattığın şey hemen durur.</td>
-    <td><b>Ayarlar.</b> Parola, gizli mod, kendi röle sunucun, görüntü/ses ve indirme klasörü.</td>
+    <td><b>Ayarlar.</b> Cihaz adı, ID yenileme, kısıtlı istek modu, IP gizleme, kendi röle sunucun, görüntü/ses ve indirme klasörü.</td>
   </tr>
 </table>
 
@@ -68,19 +68,22 @@ Bağlantı kabul edilince pencere ekranın üstünde, hep önde duran küçük b
 
 1. Her kurulumun kalıcı bir **ID**'si var (bir açık anahtar). Bunu karşı tarafa verirsin.
 2. Bağlanmak isteyen, ID'ni yazar. İstek sana **şifreli röle** üzerinden gelir; bu aşamada iki taraf da birbirinin IP'sini görmez.
-3. Parola açıksa önce parola sorulur, sonra **onay penceresi** çıkar ve neye izin vereceğini seçersin.
+3. Sende **onay penceresi** çıkar: isteği atan cihazın adını görürsün ve neye izin vereceğini seçersin. Kısıtlı istek modu açıksa tanımadığın cihazların isteği sana sorulmadan reddedilir.
 4. Onaylayınca, her açılışta yeni anahtar alan ayrı bir oturum ucuna geçilir ve bağlantı mümkünse **doğrudan P2P** kurulur (NAT delme). Olmazsa röle üzerinden devam eder.
 
 Ağ katmanı [Iroh](https://iroh.computer) (QUIC + TLS 1.3). Varsayılan olarak Iroh'un ücretsiz röle sunucuları kullanılır; ayarlardan kendi röle sunucunu yazabilirsin.
 
 ## Güvenlik ve gizlilik
 
-- **Onaysız bağlantı yok.** Her bağlantı ekranda onay ister. İsteğe bağlı parola: tek kullanımlık (her bağlantıdan sonra değişir) veya kalıcı (sadece Argon2id özeti saklanır).
+- **Onaysız bağlantı yok.** Her bağlantı ekranda onay ister.
+- **Kısıtlı istek modu.** Açıkken sadece daha önce bağlandığın ya da listene eklediğin cihazlar istek atabilir; diğerleri otomatik reddedilir.
+- **ID yenileme.** ID'n başkasının eline geçtiyse Ayarlar'dan yenilersin; eski ID'nin anahtarı silinir ve ona gönderilen istekler hiçbir yere ulaşmaz.
+- **Cihaz adı.** Bağlantı isteklerinde ve geçmişte uzun ID yerine cihaz adı görünür. Gizli mod açıkken adın kimseye gönderilmez.
 - **Bağlantı sırasında yönetim sende.** Bağlantı süresince PeerDesk penceresi paylaşılan görüntüden çıkarılır ve karşıdan gelen tıklama ve tuşlara kapalıdır. İzinleri ve bağlantıyı sadece bilgisayarın başındaki kişi değiştirebilir.
-- **Deneme sınırı.** Aynı ID dakikada en fazla 5 istek atabilir; yanlış parolalar ID'den bağımsız sayılır.
+- **Deneme sınırı.** Aynı ID dakikada en fazla 5, herkes birlikte en fazla 30 istek atabilir.
 - **Kimlik anahtarı** Windows DPAPI ile şifreli saklanır; başka kullanıcı veya bilgisayar açamaz.
-- **Gizli mod:** onaydan sonra da her şey röle üzerinden gider, onayladığın kişi bile IP'ni göremez (gecikme biraz artar).
-- Doğrudan bağlantıda karşı taraf ağ araçlarıyla IP'ni görebilir; bu her P2P bağlantıda böyledir. İstemiyorsan gizli modu aç.
+- **IP adresimi hiç gösterme:** onaydan sonra da her şey röle üzerinden gider, onayladığın kişi bile IP'ni göremez (gecikme biraz artar).
+- Doğrudan bağlantıda onayladığın kişi ağ araçlarıyla IP'ni görebilir; bu her P2P bağlantıda böyledir. İstemiyorsan bu ayarı aç.
 - Röle sunucuları içeriği göremez, sadece bağlantı meta verisini (IP, ID, zaman) görür.
 
 **Sınırlar:** Windows, yönetici olarak çalışan pencerelere ve UAC / kilit ekranına dışarıdan girdi gönderilmesine izin vermez; bunlar için servis modu ileride gelecek. Şimdilik sadece Windows 10/11 (64 bit).
@@ -106,7 +109,7 @@ npm run tauri build     # kurulum dosyası (NSIS)
 | Klasör | İçerik |
 |---|---|
 | `crates/peerdesk-proto` | Protokol mesajları, ALPN, sürüm |
-| `crates/peerdesk-net` | Iroh ağ katmanı, kimlik, parola, deneme sınırı |
+| `crates/peerdesk-net` | Iroh ağ katmanı, kimlik, kısıtlı istek modu, deneme sınırı |
 | `crates/peerdesk-capture` | Ekran yakalama (Windows.Graphics.Capture) |
 | `crates/peerdesk-codec` | H.264 kodlayıcılar (openh264, Media Foundation donanım) |
 | `crates/peerdesk-audio` | Sistem sesi yakalama/çalma, Opus |

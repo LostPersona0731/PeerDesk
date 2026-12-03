@@ -17,8 +17,9 @@ Farklı şehirlerdeki iki kişinin düşük gecikmeyle, yüksek görüntü kalit
 
 Çalışan özellikler (tek bilgisayarda iki kimlikle uçtan uca test edildi):
 
-- ID ile bağlanma, onay penceresi, isteğe bağlı parola (tek kullanımlık / kalıcı), deneme sınırı.
-- Onaydan önce IP sızmaz (kapı uç noktası sadece relay). Gizli mod: her şey relay üzerinden.
+- ID ile bağlanma, onay penceresi, kısıtlı istek modu (sadece listedeki cihazlar), deneme sınırı, ID yenileme.
+- Cihaz adları: `Hello.name` / `Accepted.name` (gizli modda `None`), alıcıda `clean_name` ile temizlenir. Geçmişte `remote_name` olarak saklanır.
+- Onaydan önce IP sızmaz (kapı uç noktası sadece relay). "IP adresimi hiç gösterme" (`private_mode`): her şey relay üzerinden.
 - Ekran yayını: WGC yakalama, H.264 (CPU openh264 veya Media Foundation donanım encoder: NVENC/AMF/QSV), WebCodecs decode. Yerelde doğrudan bağlantıda 46–48 fps ölçüldü.
 - Adaptif bitrate, kare onayı (FrameAck) ile gecikme kontrolü, host istatistikleri.
 - Uzaktan kontrol: fare + scancode klavye (Türkçe Q/F, AltGr), oransal koordinat, kopunca tuşlar bırakılır.
@@ -62,8 +63,8 @@ Ağ katmanı: **Iroh 1.5** (QUIC, hole punching, Node ID = public key).
 
 ### İki uç nokta (IP gizliliği için)
 
-1. **Kapı (doorbell)**: kalıcı kimlik anahtarı, **sadece relay** (IP transport'u yok), ALPN `peerdesk/2`. Bağlantı isteği (`Hello`), parola ve onay buradan geçer. Karşı taraf ID'yi bilse bile IP öğrenemez.
-2. **Oturum (session)**: her açılışta yeni anahtar, ALPN `peerdesk-session/2`. Onaydan sonra adresi tek kullanımlık bir `SessionTicket` ile verilir, izleyen `Join` ile bağlanır. Görüntü, kontrol, ses ve dosyalar buradan, mümkünse doğrudan P2P akar. Gizli modda bu da relay-only.
+1. **Kapı (doorbell)**: kalıcı kimlik anahtarı, **sadece relay** (IP transport'u yok), ALPN `peerdesk/2`. Bağlantı isteği (`Hello`), izin listesi kontrolü ve onay buradan geçer. Karşı taraf ID'yi bilse bile IP öğrenemez.
+2. **Oturum (session)**: her açılışta yeni anahtar, ALPN `peerdesk-session/2`. Onaydan sonra adresi tek kullanımlık bir `SessionTicket` ile verilir, izleyen `Join` ile bağlanır. Görüntü, kontrol, ses ve dosyalar buradan, mümkünse doğrudan P2P akar. `private_mode` açıkken bu da relay-only.
 
 Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışır.
 
@@ -87,7 +88,7 @@ Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışı
 ## 3. Protokol (`crates/peerdesk-proto`)
 
 - Serileştirme: `serde` + `postcard`. Kontrol mesajları uzunluk önekli çerçevelerle bi-stream üzerinde.
-- `PROTOCOL_VERSION = 8` (v8: `ViewerPointer`, `HostBusy`; v7: ses datagramı `[önceki uzunluk u16][önceki opus][şimdiki opus]`). Sürüm uyuşmazsa bağlantı `incompatible` ile reddedilir; protokol değişince **iki tarafa da yeni sürüm kurulmalı**.
+- `PROTOCOL_VERSION = 9` (v9: parola yerine `Hello.name`, `Accepted.name`, `RejectReason::NotAllowed`; v8: `ViewerPointer`, `HostBusy`; v7: ses datagramı `[önceki uzunluk u16][önceki opus][şimdiki opus]`). Sürüm uyuşmazsa bağlantı `incompatible` ile reddedilir; protokol değişince **iki tarafa da yeni sürüm kurulmalı**.
 - `Permissions { view, control, file_transfer, clipboard, audio }`. Verilen izin = paylaşanın seçtiği ∩ izleyenin istediği (`peerdesk_net::intersect`).
 - Önemli `ControlMessage` grupları:
   - El sıkışma: `Hello`, `Accepted`, `Join`, `Joined`, `Rejected`, `Ping/Pong`.
@@ -110,8 +111,9 @@ Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışı
 - **İmleç**: izleyen kontrol ederken WGC imleç çizmez (iki imleç görünmesin); izin değişince yakalama aynı kare yuvasına yeniden başlatılır (`Capturer::restart`). İzleyen kontrolsüzken onun faresi paylaşan tarafta `pointer` penceresiyle çizilir (tıklama geçirir, yakalamadan hariç).
 - **Paylaşanın önceliği**: `peerdesk_input::LocalMouseWatch` (WH_MOUSE_LL kancası, `LLMHF_INJECTED` olmayan olaylar) paylaşanın fare kullanımını izler; son 1,5 sn içinde kullandıysa `Injector` uzaktan girdiyi atar (sadece bırakmalar geçer), izleyene `HostBusy` gider.
 - Paylaşanın bütün PeerDesk pencereleri (ana, `hostbar`, `pointer`) oturum boyunca yakalamadan hariçtir.
-- **Parola** (onaydan önce, isteğe bağlı): 6 haneli tek kullanımlık (her kullanımda yenilenir) ve/veya kalıcı (Argon2id hash).
-- **Deneme sınırı**: aynı ID dakikada 5 istek; yanlış parolalar ID'den bağımsız dakikada 10.
+- **Kısıtlı istek modu** (onaydan önce, isteğe bağlı): sadece `devices` listesindeki ID'ler onay penceresine ulaşır, diğerleri `NotAllowed` ile otomatik reddedilir. Liste değişince (bağlantı, silme, ekleme) izin listesi güncellenir. Parola 0.4.0'da kaldırıldı.
+- **ID yenileme**: `identity::regenerate`, düğüm yeniden başlar; eski anahtar silindiği için eski ID'ye hiçbir yoldan ulaşılamaz.
+- **Deneme sınırı**: aynı ID dakikada 5 istek, herkes birlikte dakikada 30.
 - **IP hiçbir zaman arayüzde gösterilmez**, her yerde sadece ID görünür (kesin kural).
 - Güvenilir ID listesi yok (karar: herkes her seferinde onaylanır).
 
@@ -142,14 +144,14 @@ Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışı
 PeerDesk/
   crates/
     peerdesk-proto      # mesaj tipleri, ALPN'ler, protokol sürümü, Permissions
-    peerdesk-net        # Node (kapı + oturum uç noktaları), Session, kimlik/DPAPI, parola, deneme sınırı
+    peerdesk-net        # Node (kapı + oturum uç noktaları), Session, kimlik/DPAPI, kısıtlı mod, deneme sınırı
     peerdesk-capture    # WGC ekran yakalama
     peerdesk-codec      # H.264 encoder: openh264 (h264.rs), Media Foundation (mf.rs), ölçekleme
     peerdesk-audio      # WASAPI loopback yakalama/çalma, Opus
     peerdesk-input      # SendInput, scancode eşleme, Injector (Drop'ta release_all)
     peerdesk-transfer   # iroh-blobs sarmalayıcı, hız limiti, dosya adları
     peerdesk-stream     # yayın: host.rs (yakala+encode+gönder), viewer.rs, audio.rs, rate.rs (adaptif bitrate)
-    peerdesk-cli        # GUI'siz test aracı: `peerdesk listen | connect | id | password`
+    peerdesk-cli        # GUI'siz test aracı: `peerdesk listen | connect | id` (`--name` ile cihaz adı)
   app/
     index.html          # tüm arayüz iskeleti (kenar çubuğu, ana sayfa, paylaşım sayfası, izleyici, diyaloglar, host çubuğu)
     src/main.ts         # arayüz mantığı, olay dinleyicileri
@@ -165,7 +167,7 @@ PeerDesk/
 ### Uygulama iç yapısı (app/src-tauri)
 
 - `Core` tek bir aktif oturum (`Active`) tutar. Rol: `Host` (paylaşan) veya `Viewer` (izleyen).
-- Tauri komutları: `app_info`, `get_settings`, `save_settings`, `update_device`, `remove_device`, `node_info`, `start_node`, `set_password`, `respond_incoming`, `connect`, `cancel_connect`, `session_info`, `show_main`, `send_pointer`, `disconnect`, `start_view`, `request_keyframe`, `set_permissions` (sadece host), `send_input`, `send_key`, `send_files`, `answer_files`, `open_downloads`.
+- Tauri komutları: `app_info`, `get_settings`, `save_settings`, `update_device`, `remove_device`, `node_info`, `start_node`, `regenerate_id`, `respond_incoming`, `connect`, `cancel_connect`, `session_info`, `show_main`, `send_pointer`, `disconnect`, `start_view`, `request_keyframe`, `set_permissions` (sadece host), `send_input`, `send_key`, `send_files`, `answer_files`, `open_downloads`.
 - Arayüze giden olaylar: `incoming`, `incoming-cancelled`, `local-priority`, `host-busy`, `pointer-visible` (sadece pointer penceresine), `session-started` (`{role, peer, granted, requested}`), `session-ended`, `permissions`, `host-watching`, `screen-info`, `screen-stopped`, `host-stats`, `file-*` (offer, sending, accepted, progress, received, delivered, cancelled, failed), `text`.
 - Ayarlar: `%APPDATA%\PeerDesk\settings.json` (`devices: [{id, name, last_seen, pinned}]`, sabitlenmemiş 30 kayıt tutulur; eski `contacts` alanı sabitlenmiş cihaza taşınır). Veri: `%LOCALAPPDATA%\PeerDesk`.
 - Pencereler (Vite çok sayfalı: `index.html`, `bar.html`, `pointer.html`): ana pencere dekorasyonsuz, 1200x800, en az 720x520. Paylaşan taraf bağlanınca ana pencere simge durumuna küçülür (içindeki iş kalır, ana sayfada "Şu an bağlantın var" görünür) ve Rust tarafı `hostbar` penceresini (360x52, şeffaf, hep önde, görev çubuğunda yok) açar; dosya teklifinde ve bağlantı bitince ana pencere geri gelir. Pencere izinleri `capabilities/default.json` içinde (üç pencere için).
@@ -208,7 +210,7 @@ PeerDesk/
 | 2 | Dosya aktarımı (iroh-blobs) + resume | Bitti |
 | 3 | Ekran yayını: WGC, encode, frame-stream, WebCodecs | Bitti |
 | 4 | Uzaktan kontrol: fare, scancode klavye | Bitti |
-| 5 | Güvenlik: onay, parola, izinler, deneme sınırı, relay-önce-onay | Bitti |
+| 5 | Güvenlik: onay, kısıtlı istek modu, izinler, deneme sınırı, relay-önce-onay, ID yenileme | Bitti |
 | 6 | Kalite: donanım encoder, adaptif bitrate, istatistik, ses | Bitti |
 | 7 | Masaüstü uygulaması: arayüz, cihaz geçmişi, sürükle-bırak, pano, çoklu monitör, canlı izin yönetimi | Bitti; iki şehir kullanıcı testi bekliyor |
 | 8 | İleri: Windows servisi (UAC / kilit ekranı), kısa ID (DHT ile; kullanıcı henüz karar vermedi), imzalı otomatik güncelleme, özel relay kolaylığı, Linux/macOS | Başlamadı |

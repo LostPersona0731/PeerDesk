@@ -44,15 +44,14 @@ pub enum Role {
 pub struct NodeInfo {
     pub id: String,
     pub online: bool,
-    pub require_password: bool,
-    pub one_time_password: Option<String>,
-    pub has_permanent_password: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionInfo {
     pub role: Role,
     pub peer: String,
+    /// The name the peer introduced itself with, if any.
+    pub peer_name: Option<String>,
     pub granted: Permissions,
     /// What the viewer asked for: the most the host can switch on.
     pub requested: Permissions,
@@ -62,6 +61,8 @@ pub struct SessionInfo {
 struct IncomingEvent {
     request_id: u64,
     peer: String,
+    /// The requester's device name, if it told us.
+    name: Option<String>,
     app_version: String,
     requested: Permissions,
 }
@@ -69,6 +70,8 @@ struct IncomingEvent {
 pub struct Core {
     app: AppHandle,
     pub settings: Mutex<Settings>,
+    /// No settings existed at start-up: a fresh install.
+    pub first_run: bool,
     node: RwLock<Option<Arc<Node>>>,
     pending: Mutex<HashMap<u64, IncomingSession>>,
     active: Mutex<Option<Arc<Active>>>,
@@ -115,9 +118,14 @@ struct ClipboardState {
 
 impl Core {
     pub fn new(app: AppHandle) -> Arc<Self> {
+        let (settings, first_run) = Settings::load();
+        // Passwords are gone (restricted mode replaced them): drop the hash
+        // an older version may have left behind.
+        let _ = std::fs::remove_file(identity::default_config_dir().join("password"));
         Arc::new(Self {
             app,
-            settings: Mutex::new(Settings::load()),
+            settings: Mutex::new(settings),
+            first_run,
             node: RwLock::new(None),
             pending: Mutex::new(HashMap::new()),
             active: Mutex::new(None),
@@ -150,11 +158,10 @@ impl Core {
             upload_limit: (s.upload_limit_mbps > 0)
                 .then(|| u64::from(s.upload_limit_mbps) * 1_000_000 / 8),
             private: s.private_mode,
-            require_password: s.require_password,
-            config_dir: identity::default_config_dir(),
         };
         let key = identity::load_or_create(&identity::default_key_path())?;
         let node = Arc::new(Node::bind(key, &identity::default_data_dir(), opts).await?);
+        self.apply_restricted(&node);
         *self.node.write().await = Some(node.clone());
 
         let me = self.clone();
@@ -172,14 +179,50 @@ impl Core {
     }
 
     fn node_info_of(&self, node: &Node, online: bool) -> NodeInfo {
-        let sec = node.security();
         NodeInfo {
             id: node.id().to_string(),
             online,
-            require_password: sec.require_password(),
-            one_time_password: sec.require_password().then(|| sec.one_time_password()),
-            has_permanent_password: sec.has_permanent_password(),
         }
+    }
+
+    /// Restricted mode: only devices in our list may send requests.
+    fn apply_restricted(&self, node: &Node) {
+        let allowed = {
+            let s = self.settings.lock().unwrap();
+            s.restricted.then(|| {
+                s.devices
+                    .iter()
+                    .filter_map(|d| peerdesk_net::parse_node_id(&d.id).ok())
+                    .collect()
+            })
+        };
+        node.security().set_allowed(allowed);
+    }
+
+    /// Settings or the device list changed: update the doorbell's allow-list.
+    pub async fn sync_restricted(&self) {
+        if let Some(node) = self.node.read().await.clone() {
+            self.apply_restricted(&node);
+        }
+    }
+
+    /// Throw the ID away and start with a new one. Whoever knew the old ID
+    /// can no longer reach this device at all.
+    pub async fn regenerate_id(self: &Arc<Self>) -> Result<NodeInfo> {
+        if self.active.lock().unwrap().is_some() {
+            bail!("already connected");
+        }
+        // Nobody may be waiting on the old ID.
+        for (_, mut incoming) in self.pending.lock().unwrap().drain() {
+            tauri::async_runtime::spawn(async move {
+                incoming.reject(RejectReason::UserDeclined).await;
+            });
+        }
+        if let Some(old) = self.node.write().await.take() {
+            old.close().await;
+        }
+        identity::regenerate(&identity::default_key_path())?;
+        self.start_node().await
     }
 
     pub async fn node_info(&self) -> Option<NodeInfo> {
@@ -208,6 +251,7 @@ impl Core {
         let event = IncomingEvent {
             request_id,
             peer: incoming.peer().to_string(),
+            name: incoming.name.clone(),
             app_version: incoming.app_version.clone(),
             requested: incoming.requested,
         };
@@ -242,28 +286,26 @@ impl Core {
         };
         let requested = incoming.requested;
         let granted = peerdesk_net::intersect(grant, requested);
-        let session = incoming.accept(granted).await?;
+        let name = self.settings.lock().unwrap().my_name();
+        let session = incoming.accept(granted, name).await?;
         self.start_session(session, Role::Host, requested).await;
         Ok(())
     }
 
-    /// Ask a peer for a session. Errors "password_required" / "wrong_password"
-    /// let the UI ask for the password.
-    pub async fn connect(
-        self: &Arc<Self>,
-        peer: &str,
-        password: Option<String>,
-    ) -> Result<SessionInfo> {
+    /// Ask a peer for a session. Short error codes ("declined", "not_allowed"
+    /// ...) are turned into sentences by the UI.
+    pub async fn connect(self: &Arc<Self>, peer: &str) -> Result<SessionInfo> {
         if self.active.lock().unwrap().is_some() {
             bail!("already connected");
         }
         let peer: NodeId = peerdesk_net::parse_node_id(peer)?;
         let node = self.node().await?;
+        let name = self.settings.lock().unwrap().my_name();
         let (cancel, cancelled) = tokio::sync::oneshot::channel();
         *self.cancel_connect.lock().unwrap() = Some(cancel);
         // Dropping the attempt closes the request on the other side too.
         let attempt = tokio::select! {
-            r = node.connect(peer, password) => Some(r),
+            r = node.connect(peer, name) => Some(r),
             _ = cancelled => None,
         };
         self.cancel_connect.lock().unwrap().take();
@@ -274,8 +316,7 @@ impl Core {
             Ok(s) => s,
             Err(e) => {
                 return Err(match e.downcast_ref::<Rejected>() {
-                    Some(Rejected(RejectReason::PasswordRequired)) => anyhow!("password_required"),
-                    Some(Rejected(RejectReason::WrongPassword)) => anyhow!("wrong_password"),
+                    Some(Rejected(RejectReason::NotAllowed)) => anyhow!("not_allowed"),
                     Some(Rejected(RejectReason::UserDeclined)) => anyhow!("declined"),
                     Some(Rejected(RejectReason::RateLimited)) => anyhow!("rate_limited"),
                     Some(Rejected(RejectReason::IncompatibleVersion)) => anyhow!("incompatible"),
@@ -306,6 +347,7 @@ impl Core {
         let info = SessionInfo {
             role,
             peer: session.peer().to_string(),
+            peer_name: session.peer_name().map(str::to_string),
             granted: session.granted(),
             requested,
         };
@@ -336,12 +378,14 @@ impl Core {
         }
         let devices = {
             let mut s = self.settings.lock().unwrap();
-            s.touch_device(&info.peer);
+            s.touch_device(&info.peer, info.peer_name.as_deref());
             if let Err(e) = s.save() {
                 tracing::warn!("saving device history: {e:#}");
             }
             s.devices.clone()
         };
+        // Now a known device: it may ask again in restricted mode.
+        self.apply_restricted(&active.node);
         self.emit("devices", devices);
         self.emit("session-started", info.clone());
 
@@ -362,13 +406,6 @@ impl Core {
         });
         // Runs all session long; sends only while the clipboard permission is on.
         self.spawn_clipboard_sync();
-        if role == Role::Host
-            && let Some(node) = self.node.read().await.clone()
-        {
-            // The one-time password was used up: show the new one.
-            let info = self.node_info_of(&node, true);
-            self.emit("node", info);
-        }
         info
     }
 
@@ -437,9 +474,10 @@ impl Core {
     }
 
     /// Draw (or hide) the viewer's pointer on our screen. Only while the viewer
-    /// has no control: with control, it moves the real cursor.
+    /// does not move the real cursor: no control, or the person here has the
+    /// mouse for now.
     fn show_pointer(&self, a: &Active, x: f32, y: f32, visible: bool) {
-        let visible = visible && !a.session.granted().control;
+        let visible = visible && (!a.session.granted().control || local_priority());
         let existing = self.app.get_webview_window(POINTER_WINDOW);
         if !visible {
             if let Some(w) = existing {
@@ -458,13 +496,16 @@ impl Core {
             let w = match existing {
                 Some(w) => w,
                 None => {
+                    // Drawn the size of the real arrow: about 5/8 of the
+                    // cursor box, in logical pixels (the webview scales).
+                    let h = (f64::from(cursor_base_size()) * 0.62).round();
                     let built = WebviewWindowBuilder::new(
                         &self.app,
                         POINTER_WINDOW,
-                        WebviewUrl::App("pointer.html".into()),
+                        WebviewUrl::App(format!("pointer.html?h={h}").into()),
                     )
                     .title("PeerDesk")
-                    .inner_size(220.0, 48.0)
+                    .inner_size((h * 0.7).ceil() + 4.0, h + 4.0)
                     .resizable(false)
                     .decorations(false)
                     .transparent(true)
@@ -522,6 +563,10 @@ impl Core {
                         if busy && let Some(i) = active.input.lock().unwrap().as_mut() {
                             i.release_all();
                         }
+                        if !busy {
+                            // The viewer moves the real cursor again.
+                            me.show_pointer(&active, 0.0, 0.0, false);
+                        }
                         let _ = active.session.send(&ControlMessage::HostBusy(busy)).await;
                         me.emit("local-priority", busy);
                     }
@@ -538,6 +583,7 @@ impl Core {
         Some(SessionInfo {
             role: a.role,
             peer: a.session.peer().to_string(),
+            peer_name: a.session.peer_name().map(str::to_string),
             granted: a.session.granted(),
             requested: a.requested,
         })
@@ -609,7 +655,17 @@ impl Core {
                     h.request_keyframe();
                 }
             }
-            ControlMessage::Input(ev) => a.apply_input(ev),
+            ControlMessage::Input(ev) => {
+                // The person here has the mouse: the viewer's moves are not
+                // applied, so show them as its pointer instead.
+                if let InputEvent::MouseMove { x, y } = ev
+                    && a.role == Role::Host
+                    && local_priority()
+                {
+                    self.show_pointer(a, x, y, true);
+                }
+                a.apply_input(ev);
+            }
             // Viewer side.
             ControlMessage::ScreenStarted(info) => self.emit("screen-info", info),
             ControlMessage::ScreenStopped { reason } => self.emit("screen-stopped", reason),
@@ -1017,6 +1073,41 @@ async fn play_audio(session: Arc<Session>) {
             playback.push(&pcm);
         }
     }
+}
+
+/// The person at this computer is using the mouse (remote input paused).
+fn local_priority() -> bool {
+    #[cfg(windows)]
+    return peerdesk_input::local_mouse_active();
+    #[cfg(not(windows))]
+    false
+}
+
+/// The user's mouse pointer size at 100 % scaling (Settings > Accessibility >
+/// Mouse pointer), 32 by default.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn cursor_base_size() -> u32 {
+    use windows::{
+        Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
+        core::w,
+    };
+    let mut value = 0u32;
+    let mut len = std::mem::size_of::<u32>() as u32;
+    // SAFETY: the out pointers are valid for a DWORD of `len` bytes.
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Control Panel\\Cursors"),
+            w!("CursorBaseSize"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&raw mut len),
+        )
+    }
+    .is_ok();
+    if ok { value.clamp(16, 256) } else { 32 }
 }
 
 /// `KeyboardEvent.code` to an input event.

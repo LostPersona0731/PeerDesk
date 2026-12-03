@@ -5,24 +5,15 @@
     <title>PeerDesk</title>
     <style>
       html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; }
-      .p { position: absolute; left: 0; top: 0; display: flex; align-items: flex-start; transition: opacity .15s; }
-      .p.hidden { opacity: 0; }
-      svg { filter: drop-shadow(0 1px 2px rgb(0 0 0 / .6)); }
-      .tag {
-        margin: 18px 0 0 -4px; padding: 3px 8px; border-radius: 7px; max-width: 170px;
-        font: 600 11.5px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: #fff;
-        background: #6d5cf0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-        box-shadow: 0 2px 8px rgb(0 0 0 / .35);
-      }
+      svg { position: absolute; left: 0; top: 0; height: 20px; width: auto; transition: opacity .15s; filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / .55)); }
+      svg.hidden { opacity: 0; }
     </style>
   </head>
   <body>
-    <div class="p" id="p">
-      <svg width="22" height="26" viewBox="0 0 22 26" aria-hidden="true">
-        <path d="M2 2 L2 21 L7 16.5 L10.5 24 L14 22.5 L10.6 15.2 L17.5 15.2 Z" fill="#8b7bff" stroke="#fff" stroke-width="1.6" stroke-linejoin="round" />
-      </svg>
-      <span class="tag" id="tag"></span>
-    </div>
+    <!-- The other side's mouse: an arrow the size of the real one, tip at the window's corner. -->
+    <svg id="p" viewBox="1 1 17.5 24" aria-hidden="true">
+      <path d="M2 2 L2 21 L7 16.5 L10.5 24 L14 22.5 L10.6 15.2 L17.5 15.2 Z" fill="#8b7bff" stroke="#fff" stroke-width="1.4" stroke-linejoin="round" />
+    </svg>
     <script type="module" src="/src/pointer.ts"></script>
   </body>
 </html>

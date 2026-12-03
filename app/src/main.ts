@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { hydrateIcons, icon } from "./icons";
-import { checkForUpdate } from "./update";
+import { checkForUpdate, showWhatsNew } from "./update";
 import { type Fit, Viewer } from "./viewer";
 
 // ----- types (mirror the Rust side) -----
@@ -17,14 +17,22 @@ interface Permissions {
 }
 interface Device {
   id: string;
+  /** Name given here; empty = the device's own name. */
   name: string;
+  /** Name the device introduced itself with. */
+  remote_name: string;
   last_seen: number;
   pinned: boolean;
 }
 interface Settings {
   relay_url: string;
   private_mode: boolean;
-  require_password: boolean;
+  restricted: boolean;
+  use_system_name: boolean;
+  device_name: string;
+  name_set: boolean;
+  incognito: boolean;
+  seen_version: string;
   prefer_gpu: boolean;
   audio: boolean;
   upload_limit_mbps: number;
@@ -34,13 +42,18 @@ interface Settings {
 interface NodeInfo {
   id: string;
   online: boolean;
-  require_password: boolean;
-  one_time_password: string | null;
-  has_permanent_password: boolean;
+}
+interface AppInfo {
+  version: string;
+  protocol_version: number;
+  first_run: boolean;
+  system_name: string;
+  notes: string[];
 }
 interface SessionInfo {
   role: "viewer" | "host";
   peer: string;
+  peer_name: string | null;
   granted: Permissions;
   /** What the viewer asked for: the most the host can switch on. */
   requested: Permissions;
@@ -106,8 +119,17 @@ function deviceOf(id: string) {
   return settings.devices.find((d) => d.id === id);
 }
 
-function nameOf(id: string) {
-  return deviceOf(id)?.name || shortId(id);
+/** What we call a device: our own name for it, the name it gave, or its short ID. */
+function nameOf(id: string, announced?: string | null) {
+  const d = deviceOf(id);
+  return d?.name || announced || d?.remote_name || shortId(id);
+}
+
+/** The name this device introduces itself with; null in incognito mode. */
+function myName() {
+  if (settings.incognito) return null;
+  const n = (settings.use_system_name ? app.system_name : settings.device_name).trim();
+  return n || null;
 }
 
 function ago(secs: number) {
@@ -129,12 +151,14 @@ const ERRORS: Record<string, string> = {
   declined: "Karşı taraf isteği reddetti.",
   rate_limited: "Çok fazla deneme. Biraz sonra tekrar dene.",
   incompatible: "Karşı tarafın PeerDesk sürümü uyumsuz. İkiniz de güncelleyin.",
+  not_allowed: "Karşı taraf sadece tanıdığı cihazlardan istek kabul ediyor.",
   "already connected": "Zaten bir bağlantı açık.",
 };
 
 // ----- state -----
 
 let settings: Settings;
+let app: AppInfo;
 let node: NodeInfo | null = null;
 let session: SessionInfo | null = null;
 let screen: ScreenInfo | null = null;
@@ -151,7 +175,7 @@ function renderHome() {
   $("#connect-box").hidden = host;
   $("#busy-box").hidden = !host;
   if (host) {
-    $("#busy-peer").textContent = `${nameOf(session!.peer)} bu cihaza bağlı. İzinleri ekranın üstündeki çubuktan yönetebilirsin.`;
+    $("#busy-peer").textContent = `${nameOf(session!.peer, session!.peer_name)} bu cihaza bağlı. İzinleri ekranın üstündeki çubuktan yönetebilirsin.`;
     $("#connect-error").hidden = true;
   }
   $("#greeting").textContent = greeting();
@@ -194,43 +218,36 @@ function renderNode() {
   $("#my-id").textContent = node ? shortId(id) : "…";
   $("#copy-id").title = node ? `${id}\nKopyalamak için tıkla` : "";
   $("#full-id").textContent = id;
-
-  const pw = !!node?.require_password;
-  input("#q-password").checked = pw;
-  $("#otp").hidden = !pw;
-  $("#otp").textContent = node?.one_time_password ?? "——";
-  $("#pw-text").textContent = pw
-    ? node!.has_permanent_password
-      ? "Tek kullanımlık ya da kalıcı"
-      : "Tek kullanımlık, her bağlantıda yenilenir"
-    : "Kapalı, yalnızca onay";
 }
 
-function renderPrivate() {
-  const on = settings.private_mode;
-  input("#q-private").checked = on;
-  $("#private-text").textContent = on ? "Açık, hep röle üzerinden" : "Kapalı, doğrudan bağlantı";
-  $("#chip-mode").classList.toggle("private", on);
-  $("#chip-mode").querySelector("span")!.textContent = on ? "Gizli mod (röle)" : "Doğrudan P2P";
+/** Sidebar and home chips: incognito, name, IP hiding. */
+function renderPrivacy() {
+  const name = myName();
+  input("#q-incognito").checked = settings.incognito;
+  $("#incognito-text").textContent = settings.incognito ? "Açık, adın gizli" : `Kapalı, adın: ${name ?? "yok"}`;
+  $("#my-name").textContent = settings.incognito ? "gizli" : (name ?? "");
+  $("#my-name").classList.toggle("off", settings.incognito);
+  const ip = settings.private_mode;
+  $("#chip-mode").classList.toggle("private", ip);
+  $("#chip-mode").querySelector("span")!.textContent = ip ? "IP adresi hep gizli" : "Doğrudan P2P";
 }
 
-$("#copy-id").onclick = async () => {
+async function copyId(label?: HTMLElement) {
   if (!node) return;
   await navigator.clipboard.writeText(node.id);
+  if (!label) return toast("ID kopyalandı.", 1800);
   const card = $("#copy-id");
   card.classList.add("copied");
-  card.querySelector(".id-label")!.textContent = "Kopyalandı";
+  label.textContent = "Kopyalandı";
   setTimeout(() => {
     card.classList.remove("copied");
-    card.querySelector(".id-label")!.textContent = "ID'n";
+    label.textContent = "ID'n";
   }, 1500);
-};
-input("#q-password").onchange = async () => {
-  await saveSettings({ require_password: input("#q-password").checked });
-};
-input("#q-private").onchange = async () => {
-  await saveSettings({ private_mode: input("#q-private").checked });
-  toast(settings.private_mode ? "Gizli mod açıldı." : "Gizli mod kapandı.");
+}
+$("#copy-id").onclick = () => copyId($("#id-label-text"));
+input("#q-incognito").onchange = async () => {
+  await saveSettings({ incognito: input("#q-incognito").checked });
+  toast(settings.incognito ? "Gizli mod açık: cihaz adın kimseye gösterilmeyecek." : "Gizli mod kapandı: cihaz adın görünür.");
 };
 
 // ----- devices -----
@@ -258,8 +275,9 @@ function renderDevices() {
         <button class="icon-btn" data-act="remove" title="Listeden kaldır">${icon("x", 15)}</button>
         <button class="icon-btn pin ${d.pinned ? "on" : ""}" data-act="pin" title="${d.pinned ? "Sabitlemeyi kaldır" : "Sabitle"}">${icon("pin", 16)}</button>
       </div>`;
-    el.querySelector("strong")!.textContent = d.name || shortId(d.id);
-    el.querySelector("small")!.textContent = d.name ? `${shortId(d.id)} · ${ago(d.last_seen)}` : ago(d.last_seen);
+    const named = d.name || d.remote_name;
+    el.querySelector("strong")!.textContent = named || shortId(d.id);
+    el.querySelector("small")!.textContent = named ? `${shortId(d.id)} · ${ago(d.last_seen)}` : ago(d.last_seen);
     el.title = d.id;
     el.onclick = (e) => {
       const act = (e.target as HTMLElement).closest<HTMLElement>("[data-act]")?.dataset.act;
@@ -278,7 +296,7 @@ function renderDevices() {
     const li = document.createElement("li");
     const b = document.createElement("button");
     b.innerHTML = `${icon("monitor", 15)}<span></span>`;
-    b.querySelector("span")!.textContent = d.name || shortId(d.id);
+    b.querySelector("span")!.textContent = nameOf(d.id);
     b.title = `${d.id}\nBağlanmak için tıkla`;
     b.onclick = () => {
       closeSide();
@@ -311,6 +329,12 @@ function editDevice(d?: Device) {
   const dlg = $<HTMLDialogElement>("#device-dlg");
   $("#d-title").textContent = d ? "Cihazı adlandır" : "Cihaz ekle";
   input("#d-name").value = d?.name ?? "";
+  // Our name for it wins; empty falls back to the name the device gave.
+  input("#d-name").placeholder = d?.remote_name || "Örn. Annemin bilgisayarı";
+  $("#d-remote").hidden = !d?.remote_name;
+  $("#d-remote").textContent = d?.remote_name
+    ? `Cihazın kendi adı: ${d.remote_name}. Boş bırakırsan bu ad görünür.`
+    : "";
   input("#d-id").value = d?.id ?? input("#peer-id").value.trim();
   input("#d-id").disabled = !!d;
   $("#d-error").hidden = true;
@@ -352,7 +376,7 @@ function connectTo(id: string) {
   connect(id);
 }
 
-async function connect(peer: string, password?: string) {
+async function connect(peer: string) {
   peer = peer.trim();
   const errEl = $("#connect-error");
   errEl.hidden = true;
@@ -373,15 +397,19 @@ async function connect(peer: string, password?: string) {
   btn.classList.replace("primary", "ghost");
   $("#connect-wait").hidden = false;
   try {
-    await invoke<SessionInfo>("connect", { peer, password: password ?? null });
+    await invoke<SessionInfo>("connect", { peer });
   } catch (e) {
     const code = String(e);
     if (code === "cancelled") {
       toast("Bağlantı isteği iptal edildi.");
-    } else if (code === "password_required" || code === "wrong_password") {
-      askPassword(peer, code === "wrong_password");
     } else {
-      errEl.textContent = ERRORS[code] ?? `Bağlanılamadı: ${code}`;
+      errEl.textContent =
+        ERRORS[code] ??
+        (code.startsWith("could not connect")
+          ? "Cihaza ulaşılamadı. ID'yi kontrol et; karşı tarafta PeerDesk açık olmalı."
+          : code.startsWith("invalid PeerDesk ID")
+            ? "Bu geçerli bir PeerDesk ID'si değil."
+            : `Bağlanılamadı: ${code}`);
       errEl.hidden = false;
     }
   } finally {
@@ -390,24 +418,6 @@ async function connect(peer: string, password?: string) {
     btn.classList.replace("ghost", "primary");
     btn.innerHTML = `Bağlan ${icon("arrow", 16)}`;
   }
-}
-
-function askPassword(peer: string, wrong: boolean) {
-  const dlg = $<HTMLDialogElement>("#password-dlg");
-  const pw = input("#pw-input");
-  $("#pw-msg").textContent = wrong ? "Parola yanlış. Tekrar dene." : `${nameOf(peer)} parola istiyor.`;
-  pw.value = "";
-  $("#pw-ok").onclick = () => {
-    const v = pw.value;
-    dlg.close();
-    if (v) connect(peer, v);
-  };
-  $("#pw-cancel").onclick = () => dlg.close();
-  pw.onkeydown = (e) => {
-    if (e.key === "Enter") $("#pw-ok").click();
-  };
-  dlg.showModal();
-  pw.focus();
 }
 
 $("#connect").onclick = () => connect(input("#peer-id").value);
@@ -423,7 +433,7 @@ async function saveSettings(change: Partial<Settings>) {
     await invoke("save_settings", { settings: next });
     settings = next;
     $("#s-error").hidden = true;
-    renderPrivate();
+    renderPrivacy();
   } catch (e) {
     $("#s-error").textContent = String(e);
     $("#s-error").hidden = false;
@@ -441,7 +451,7 @@ function showTab(tab: string) {
 }
 for (const t of settingsDlg.querySelectorAll<HTMLElement>(".set-tab")) t.onclick = () => showTab(t.dataset.tab!);
 
-function openSettings(tab = "security") {
+function openSettings(tab = "device") {
   closeSide();
   fillSettings();
   showTab(tab);
@@ -457,45 +467,130 @@ settingsDlg.addEventListener("click", (e) => {
 $("#s-open-downloads").onclick = () => invoke("open_downloads").catch((e) => toast(String(e)));
 
 function fillSettings() {
-  input("#s-require-password").checked = settings.require_password;
+  input("#s-use-system").checked = settings.use_system_name;
+  $("#s-system-name").textContent = app.system_name || "bilinmiyor";
+  input("#s-name").value = settings.device_name;
+  $("#s-name-row").hidden = settings.use_system_name;
+  $("#s-incognito-note").hidden = !settings.incognito;
+  input("#s-restricted").checked = settings.restricted;
   input("#s-private").checked = settings.private_mode;
   input("#s-relay").value = settings.relay_url;
   input("#s-gpu").checked = settings.prefer_gpu;
   input("#s-audio").checked = settings.audio;
   input("#s-downloads").value = settings.downloads_dir;
   input("#s-upload").value = String(settings.upload_limit_mbps);
-  $("#s-password-state").textContent = node?.has_permanent_password
-    ? "Kalıcı parola ayarlı. Parola sorma açıkken tek kullanımlık parolanın yanında bu da kabul edilir."
-    : "Kalıcı parola yok.";
+  $<HTMLButtonElement>("#s-regen").disabled = !!session;
+  $("#s-regen").title = session ? "Önce bağlantıyı kapat." : "";
 }
 
-const bindSwitch = (sel: string, key: "require_password" | "private_mode" | "prefer_gpu" | "audio") => {
+const bindSwitch = (sel: string, key: "restricted" | "private_mode" | "prefer_gpu" | "audio") => {
   input(sel).onchange = () => saveSettings({ [key]: input(sel).checked });
 };
-bindSwitch("#s-require-password", "require_password");
+bindSwitch("#s-restricted", "restricted");
 bindSwitch("#s-private", "private_mode");
 bindSwitch("#s-gpu", "prefer_gpu");
 bindSwitch("#s-audio", "audio");
+input("#s-use-system").onchange = async () => {
+  const on = input("#s-use-system").checked;
+  // Turning it off without a name of your own keeps the Windows name as a start.
+  const name = settings.device_name.trim() || app.system_name;
+  await saveSettings({ use_system_name: on, device_name: name });
+  fillSettings();
+  if (!on) input("#s-name").focus();
+};
+input("#s-name").onchange = () => {
+  const name = input("#s-name").value.trim();
+  if (!name) return fillSettings();
+  saveSettings({ device_name: name });
+};
 input("#s-relay").onchange = () => saveSettings({ relay_url: input("#s-relay").value.trim() });
 input("#s-downloads").onchange = () => saveSettings({ downloads_dir: input("#s-downloads").value.trim() });
 input("#s-upload").onchange = () =>
   saveSettings({ upload_limit_mbps: Math.max(0, Math.floor(Number(input("#s-upload").value) || 0)) });
+$("#s-copy-id").onclick = () => copyId();
+$("#s-whats-new").onclick = () => showWhatsNew(app.version, app.notes);
 
-$("#s-set-password").onclick = async () => {
+/** Small yes/no question; resolves true on yes. */
+function confirmAction(title: string, text: string, ok: string) {
+  const dlg = $<HTMLDialogElement>("#confirm-dlg");
+  $("#c-title").textContent = title;
+  $("#c-text").textContent = text;
+  $("#c-ok").textContent = ok;
+  return new Promise<boolean>((resolve) => {
+    const done = (v: boolean) => {
+      dlg.close();
+      resolve(v);
+    };
+    $("#c-ok").onclick = () => done(true);
+    $("#c-cancel").onclick = () => done(false);
+    dlg.oncancel = (e) => {
+      e.preventDefault();
+      done(false);
+    };
+    dlg.showModal();
+    $("#c-cancel").focus();
+  });
+}
+
+$("#s-regen").onclick = async () => {
+  const yes = await confirmAction(
+    "ID'n yenilensin mi?",
+    "Yeni bir ID alırsın; eski ID kalıcı olarak geçersiz olur. Sana bağlanacak kişilere yeni ID'ni vermen gerekir. Kısıtlı istek modunda senin listendeki cihazlar sana yine istek atabilir; onların listesinde ise yeni ID'n yok.",
+    "ID'yi yenile",
+  );
+  if (!yes) return;
+  const btn = $<HTMLButtonElement>("#s-regen");
+  btn.disabled = true;
   try {
-    await invoke("set_password", { password: input("#s-perm-password").value });
-    input("#s-perm-password").value = "";
-    $("#s-error").hidden = true;
-    toast("Kalıcı parola kaydedildi.");
+    node = await invoke<NodeInfo>("regenerate_id");
+    renderNode();
+    toast("Yeni ID'n hazır. Eski ID artık çalışmıyor.");
   } catch (e) {
-    $("#s-error").textContent = String(e);
-    $("#s-error").hidden = false;
+    const code = String(e);
+    toast(ERRORS[code] ?? `ID yenilenemedi: ${code}`);
+  } finally {
+    btn.disabled = !!session;
   }
 };
-$("#s-clear-password").onclick = async () => {
-  await invoke("set_password", { password: null });
-  toast("Kalıcı parola silindi.");
-};
+
+// ----- device name (first start, and once after the update that added names) -----
+
+function askName() {
+  const dlg = $<HTMLDialogElement>("#name-dlg");
+  const sys = input("#n-use-system");
+  $("#n-system").textContent = app.system_name ? `Bu cihazın adı: ${app.system_name}` : "Windows adı bulunamadı.";
+  sys.checked = settings.use_system_name && !!app.system_name;
+  input("#n-name").value = settings.device_name;
+  const sync = () => {
+    $("#n-name-row").hidden = sys.checked;
+    if (!sys.checked) input("#n-name").focus();
+  };
+  sys.onchange = sync;
+  sync();
+  return new Promise<void>((resolve) => {
+    $("#n-save").onclick = async () => {
+      const custom = input("#n-name").value.trim();
+      if (!sys.checked && !custom) {
+        $("#n-error").textContent = "Bir ad yaz ya da Windows adını kullan.";
+        $("#n-error").hidden = false;
+        return;
+      }
+      await saveSettings({
+        use_system_name: sys.checked,
+        device_name: sys.checked ? settings.device_name : custom,
+        name_set: true,
+      });
+      dlg.close();
+      resolve();
+    };
+    input("#n-name").onkeydown = (e) => {
+      if (e.key === "Enter") $("#n-save").click();
+    };
+    // A name is needed: Esc does not skip it.
+    dlg.oncancel = (e) => e.preventDefault();
+    dlg.showModal();
+  });
+}
 
 // ----- incoming requests -----
 
@@ -507,11 +602,16 @@ listen<number>("incoming-cancelled", ({ payload }) => {
   }
 });
 
-listen<{ request_id: number; peer: string; requested: Permissions }>("incoming", async ({ payload }) => {
+listen<{ request_id: number; peer: string; name: string | null; requested: Permissions }>("incoming", async ({ payload }) => {
   const dlg = $<HTMLDialogElement>("#incoming-dlg");
   dlg.dataset.id = String(payload.request_id);
-  $("#in-peer").textContent = nameOf(payload.peer);
-  $("#in-id").textContent = payload.peer;
+  const known = deviceOf(payload.peer);
+  const named = known?.name || payload.name || known?.remote_name;
+  $("#in-peer").textContent = named || "İsimsiz cihaz";
+  $("#in-id").textContent = shortId(payload.peer);
+  $("#in-id").title = payload.peer;
+  $("#in-known").textContent = known?.last_seen ? "Daha önce bağlandınız" : known ? "Listende kayıtlı" : "İlk kez bağlanıyor";
+  $("#in-known").classList.toggle("new", !known);
   const tiles = [...dlg.querySelectorAll<HTMLButtonElement>(".tile")];
   for (const t of tiles) {
     const k = t.dataset.perm as keyof Permissions;
@@ -560,7 +660,7 @@ listen<SessionInfo>("session-started", async ({ payload }) => {
   screen = null;
   stats = null;
   if (payload.role === "viewer") {
-    $("#v-peer").textContent = nameOf(payload.peer);
+    $("#v-peer").textContent = nameOf(payload.peer, payload.peer_name);
     $("#v-files").hidden = !payload.granted.file_transfer;
     $("#stage-msg").textContent = payload.granted.view ? "Görüntü bekleniyor…" : "Ekran izni verilmedi.";
     $("#stage-msg").hidden = false;
@@ -965,7 +1065,7 @@ listen<number>("file-cancelled", ({ payload }) => {
 listen<FileOffer>("file-offer", async ({ payload }) => {
   const dlg = $<HTMLDialogElement>("#file-dlg");
   dlg.dataset.id = String(payload.id);
-  $("#f-summary").textContent = `${nameOf(session?.peer ?? "")} ${payload.files.length} dosya göndermek istiyor (${fmtBytes(payload.total_bytes)}).`;
+  $("#f-summary").textContent = `${nameOf(session?.peer ?? "", session?.peer_name)} ${payload.files.length} dosya göndermek istiyor (${fmtBytes(payload.total_bytes)}).`;
   const names = $("#f-names");
   names.replaceChildren();
   for (const f of payload.files.slice(0, 50)) {
@@ -1012,11 +1112,11 @@ listen<NodeInfo>("node", ({ payload }) => {
 
 async function init() {
   $("#greeting").textContent = greeting();
-  const info = await invoke<{ version: string; protocol_version: number }>("app_info");
-  $("#version").textContent = `PeerDesk v${info.version} · protokol v${info.protocol_version} · AGPL-3.0`;
+  app = await invoke<AppInfo>("app_info");
+  $("#version").textContent = `Sürüm ${app.version} · protokol v${app.protocol_version}`;
   settings = await invoke<Settings>("get_settings");
   renderDevices();
-  renderPrivate();
+  renderPrivacy();
   loadHistory();
   renderTransfers();
   renderHome();
@@ -1031,7 +1131,16 @@ async function init() {
     }
     renderDevices();
   }, 30_000);
+  await welcome();
   void checkForUpdate(() => session !== null);
+}
+
+/** Name screen when no name was chosen yet, then "what's new" once per update. */
+async function welcome() {
+  if (!settings.name_set) await askName();
+  if (settings.seen_version === app.version) return;
+  if (!app.first_run && app.notes.length) await showWhatsNew(app.version, app.notes);
+  await saveSettings({ seen_version: app.version });
 }
 
 init().catch((e) => toast(String(e), 10_000));

@@ -3,7 +3,7 @@
 //! Every node runs two endpoints:
 //!
 //! - **Doorbell** (the user's permanent ID): relay-only, it has no IP
-//!   transports at all. Connection requests, password check and the approval
+//!   transports at all. Connection requests, the allow-list check and the approval
 //!   dialog happen here, so a stranger who knows the ID never learns our IP.
 //! - **Session endpoint** (fresh key on every start): direct P2P allowed. Its
 //!   address is handed out only after approval, together with a single-use
@@ -12,7 +12,7 @@
 //!
 //! Modules:
 //! - [`identity`]: persistent node key, DPAPI-encrypted on Windows.
-//! - [`security`]: passwords and rate limits.
+//! - [`security`]: restricted mode (allow-list) and rate limits.
 //! - [`Session`]: one approved peer connection with a framed control stream.
 
 mod dpapi;
@@ -22,7 +22,7 @@ mod session;
 
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex as StdMutex},
     time::{Duration, Instant},
 };
@@ -79,10 +79,6 @@ pub struct NodeOptions {
     /// Never use direct connections: the IP stays hidden even from approved
     /// peers. Costs latency and bandwidth.
     pub private: bool,
-    /// Ask for the one-time or permanent password before the approval dialog.
-    pub require_password: bool,
-    /// Where the permanent password hash lives.
-    pub config_dir: PathBuf,
 }
 
 impl Default for NodeOptions {
@@ -91,8 +87,6 @@ impl Default for NodeOptions {
             relay: RelayChoice::Default,
             upload_limit: None,
             private: false,
-            require_password: false,
-            config_dir: identity::default_config_dir(),
         }
     }
 }
@@ -126,7 +120,7 @@ impl Shared {
 }
 
 /// Doorbell: runs the pre-approval handshake for each connection in its own
-/// task, then hands requests that passed the password check to [`Node::accept`].
+/// task, then hands requests that passed the automatic checks to [`Node::accept`].
 #[derive(Clone)]
 struct DoorProtocol {
     tx: mpsc::Sender<IncomingSession>,
@@ -239,7 +233,7 @@ impl Node {
             session_ep: session_ep.clone(),
             lookup,
             tickets: StdMutex::new(HashMap::new()),
-            security: Security::load(&opts.config_dir, opts.require_password)?,
+            security: Security::new(),
         });
 
         let transfer = Transfer::open(
@@ -286,7 +280,7 @@ impl Node {
         &self.transfer
     }
 
-    /// Passwords and rate limits.
+    /// Restricted mode and rate limits.
     pub fn security(&self) -> &Security {
         &self.shared.security
     }
@@ -310,19 +304,20 @@ impl Node {
         self.session.endpoint()
     }
 
-    /// Ask `peer` for a session. Waits for the remote user's approval.
-    /// Fails with [`Rejected`] if the host refused (e.g. password needed).
-    pub async fn connect(&self, peer: NodeId, password: Option<String>) -> Result<Session> {
+    /// Ask `peer` for a session, introducing ourselves as `name` (`None` =
+    /// stay unnamed). Waits for the remote user's approval. Fails with
+    /// [`Rejected`] if the host refused.
+    pub async fn connect(&self, peer: NodeId, name: Option<String>) -> Result<Session> {
         let conn = self
             .door
             .endpoint()
             .connect(peer, ALPN)
             .await
             .with_context(|| format!("could not connect to {}", peer.fmt_short()))?;
-        session::client_handshake(conn, &self.shared, password).await
+        session::client_handshake(conn, &self.shared, name).await
     }
 
-    /// Wait for the next connection request that passed the password check.
+    /// Wait for the next connection request that passed the automatic checks.
     /// `None` once the node is shut down.
     pub async fn accept(&self) -> Option<IncomingSession> {
         self.incoming.lock().await.recv().await
@@ -365,11 +360,9 @@ mod tests {
     async fn doorbell_has_no_ip_transport() {
         let dir = std::env::temp_dir().join(format!("peerdesk-door-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let opts = NodeOptions {
-            config_dir: dir.clone(),
-            ..Default::default()
-        };
-        let node = Node::bind(SecretKey::generate(), &dir, opts).await.unwrap();
+        let node = Node::bind(SecretKey::generate(), &dir, NodeOptions::default())
+            .await
+            .unwrap();
         let door = node.door.endpoint();
         assert!(
             door.bound_sockets().is_empty(),
@@ -389,7 +382,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let opts = NodeOptions {
             private: true,
-            config_dir: dir.clone(),
             ..Default::default()
         };
         let node = Node::bind(SecretKey::generate(), &dir, opts).await.unwrap();

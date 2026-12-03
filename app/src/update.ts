@@ -17,6 +17,44 @@ export function noteItems(body: string | undefined): string[] {
     .slice(0, 12);
 }
 
+function fillNotes(items: string[]) {
+  const list = $("#up-notes");
+  list.replaceChildren();
+  for (const text of items) {
+    const li = document.createElement("li");
+    li.textContent = text;
+    list.append(li);
+  }
+  $("#up-notes-head").hidden = items.length === 0;
+  list.hidden = items.length === 0;
+}
+
+/** After an update: what this version brought. Resolves when closed. */
+export function showWhatsNew(version: string, notes: string[]) {
+  const dlg = $("#update-dlg") as HTMLDialogElement;
+  $("#up-title").textContent = `PeerDesk ${version} kuruldu`;
+  $("#up-sub").textContent = "Bu güncellemeyle gelenler:";
+  fillNotes(notes);
+  $("#up-progress").hidden = true;
+  $("#up-error").hidden = true;
+  $("#up-install").hidden = true;
+  const ok = $("#up-later") as HTMLButtonElement;
+  ok.textContent = "Tamam";
+  ok.className = "primary";
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      dlg.close();
+      resolve();
+    };
+    ok.onclick = done;
+    dlg.oncancel = (e) => {
+      e.preventDefault();
+      done();
+    };
+    dlg.showModal();
+  });
+}
+
 /** `busy`: true while a connection is open; installing waits until it ends. */
 export async function checkForUpdate(busy: () => boolean) {
   let update: Update | null;
@@ -33,20 +71,16 @@ export async function checkForUpdate(busy: () => boolean) {
   const install = $("#up-install") as HTMLButtonElement;
   const later = $("#up-later") as HTMLButtonElement;
   const current = await getVersion().catch(() => "");
+  $("#up-title").textContent = "Güncelleme geldi";
+  install.hidden = false;
+  later.textContent = "Sonra";
+  later.className = "ghost";
+  dlg.oncancel = null;
   $("#up-sub").textContent = current
     ? `PeerDesk ${update.version} hazır. Şu an ${current} kullanıyorsun.`
     : `PeerDesk ${update.version} hazır.`;
 
-  const items = noteItems(update.body);
-  const list = $("#up-notes");
-  list.replaceChildren();
-  for (const text of items) {
-    const li = document.createElement("li");
-    li.textContent = text;
-    list.append(li);
-  }
-  $("#up-notes-head").hidden = items.length === 0;
-  list.hidden = items.length === 0;
+  fillNotes(noteItems(update.body));
 
   const err = $("#up-error");
   later.onclick = () => dlg.close();

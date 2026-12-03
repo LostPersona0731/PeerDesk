@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// ALPN of the public "doorbell" endpoint (the user's ID). Relay-only: the
-/// connection request, password check and approval happen here, so nobody
+/// connection request, allow-list check and approval happen here, so nobody
 /// learns our IP address before the user accepts.
 pub const ALPN: &[u8] = b"peerdesk/2";
 
@@ -16,7 +16,7 @@ pub const ALPN: &[u8] = b"peerdesk/2";
 pub const SESSION_ALPN: &[u8] = b"peerdesk-session/2";
 
 /// Bumped on every incompatible change to [`ControlMessage`].
-pub const PROTOCOL_VERSION: u16 = 8;
+pub const PROTOCOL_VERSION: u16 = 9;
 
 /// What the connecting peer is allowed to do. Granted by the host on approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -55,14 +55,19 @@ pub enum ControlMessage {
         protocol_version: u16,
         app_version: String,
         requested: Permissions,
-        /// Sent only over the encrypted connection to the verified host ID.
-        password: Option<String>,
+        /// The requester's device name; `None` when it keeps it hidden.
+        /// Untrusted: shown to the host user only after [`clean_name`].
+        /// (Same place and type as the old password field, so an old peer's
+        /// hello still decodes and gets a clean "incompatible version".)
+        name: Option<String>,
     },
-    /// Host's answer after the password check and approval dialog. The
-    /// session continues on a new connection to `ticket.addr`.
+    /// Host's answer after the approval dialog. The session continues on a
+    /// new connection to `ticket.addr`.
     Accepted {
         granted: Permissions,
         ticket: SessionTicket,
+        /// The host's device name; `None` when it keeps it hidden.
+        name: Option<String>,
     },
     /// First message on the session endpoint.
     Join {
@@ -178,12 +183,40 @@ pub struct FileEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RejectReason {
     UserDeclined,
+    /// Unused since passwords were removed; kept so the variant indexes (and
+    /// `IncompatibleVersion` for old peers) stay the same.
     WrongPassword,
     PasswordRequired,
     InvalidTicket,
     NotTrusted,
     RateLimited,
     IncompatibleVersion,
+    /// Restricted mode: the host only takes requests from devices it knows.
+    NotAllowed,
+}
+
+/// Longest device name we show.
+pub const MAX_NAME: usize = 40;
+
+/// Make a device name from the network safe to show: no control or
+/// direction-override characters, single spaces, at most [`MAX_NAME`] chars.
+/// `None` when nothing is left.
+pub fn clean_name(name: &str) -> Option<String> {
+    let mut out = String::new();
+    for c in name.chars() {
+        // Zero-width and bidirectional override characters can make a name
+        // read differently from what it is.
+        let bad = c.is_control()
+            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
+        let c = if bad || c.is_whitespace() { ' ' } else { c };
+        if c == ' ' && (out.is_empty() || out.ends_with(' ')) {
+            continue;
+        }
+        out.push(c);
+    }
+    let out: String = out.trim_end().chars().take(MAX_NAME).collect();
+    let out = out.trim_end().to_string();
+    (!out.is_empty()).then_some(out)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -207,13 +240,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn names_are_cleaned() {
+        assert_eq!(clean_name("  Ofis\t PC \n"), Some("Ofis PC".into()));
+        assert_eq!(clean_name("\u{202E}gpj.exe"), Some("gpj.exe".into()));
+        assert_eq!(clean_name(" \u{200B} "), None);
+        assert_eq!(
+            clean_name(&"ş".repeat(100)).unwrap().chars().count(),
+            MAX_NAME
+        );
+    }
+
+    #[test]
     fn roundtrip() {
         let messages = [
             ControlMessage::Hello {
                 protocol_version: PROTOCOL_VERSION,
                 app_version: "0.1.0".into(),
                 requested: Permissions::FULL,
-                password: Some("123456".into()),
+                name: Some("Ofis PC".into()),
             },
             ControlMessage::Accepted {
                 granted: Permissions::VIEW_ONLY,
@@ -221,6 +265,7 @@ mod tests {
                     addr: vec![1, 2, 3],
                     token: [7; 32],
                 },
+                name: None,
             },
             ControlMessage::Join {
                 token: [7; 32],

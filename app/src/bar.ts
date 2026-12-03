@@ -15,6 +15,7 @@ interface Permissions {
 interface SessionInfo {
   role: "viewer" | "host";
   peer: string;
+  peer_name: string | null;
   granted: Permissions;
   requested: Permissions;
 }
@@ -91,9 +92,10 @@ listen<boolean>("local-priority", ({ payload }) => {
 async function init() {
   session = await invoke<SessionInfo | null>("session_info");
   if (!session) return;
-  const settings = await invoke<{ devices: { id: string; name: string }[] }>("get_settings");
-  const name = settings.devices.find((d) => d.id === session!.peer)?.name;
-  $("#hb-peer").textContent = name || `${session.peer.slice(0, 6)}…${session.peer.slice(-6)}`;
+  const settings = await invoke<{ devices: { id: string; name: string; remote_name: string }[] }>("get_settings");
+  const d = settings.devices.find((d) => d.id === session!.peer);
+  $("#hb-peer").textContent =
+    d?.name || session.peer_name || d?.remote_name || `${session.peer.slice(0, 6)}…${session.peer.slice(-6)}`;
   $("#hb-peer").title = session.peer;
   render();
 }

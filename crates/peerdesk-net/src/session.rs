@@ -10,6 +10,7 @@ use iroh::{
 };
 use peerdesk_proto::{
     ControlMessage, PROTOCOL_VERSION, Permissions, RejectReason, SESSION_ALPN, SessionTicket,
+    clean_name,
 };
 use tokio::sync::{Mutex, oneshot};
 
@@ -50,13 +51,14 @@ pub struct Session {
     recv: Mutex<RecvStream>,
     granted: std::sync::Mutex<Permissions>,
     peer: NodeId,
+    peer_name: Option<String>,
 }
 
 /// Viewer side: knock on the doorbell, then move to the host's session endpoint.
 pub(crate) async fn client_handshake(
     door: Connection,
     shared: &Arc<Shared>,
-    password: Option<String>,
+    name: Option<String>,
 ) -> Result<Session> {
     let peer = door.remote_id();
     let (mut send, mut recv) = door.open_bi().await.context("open control stream")?;
@@ -66,7 +68,7 @@ pub(crate) async fn client_handshake(
             protocol_version: PROTOCOL_VERSION,
             app_version: env!("CARGO_PKG_VERSION").into(),
             requested: Permissions::FULL,
-            password,
+            name,
         },
     )
     .await?;
@@ -75,8 +77,12 @@ pub(crate) async fn client_handshake(
         .await
         .context("peer did not answer the connection request")?
         .context("peer closed the connection request")?;
-    let (granted, ticket) = match reply {
-        ControlMessage::Accepted { granted, ticket } => (granted, ticket),
+    let (granted, ticket, peer_name) = match reply {
+        ControlMessage::Accepted {
+            granted,
+            ticket,
+            name,
+        } => (granted, ticket, name.as_deref().and_then(clean_name)),
         ControlMessage::Rejected { reason } => return Err(Rejected(reason).into()),
         other => bail!("unexpected handshake reply: {other:?}"),
     };
@@ -113,6 +119,7 @@ pub(crate) async fn client_handshake(
         recv: Mutex::new(recv),
         granted: std::sync::Mutex::new(granted),
         peer,
+        peer_name,
     })
 }
 
@@ -160,6 +167,11 @@ impl Session {
     /// The peer's permanent PeerDesk ID.
     pub fn peer(&self) -> NodeId {
         self.peer
+    }
+
+    /// The device name the peer introduced itself with (already cleaned).
+    pub fn peer_name(&self) -> Option<&str> {
+        self.peer_name.as_deref()
     }
 
     /// The peer's session endpoint ID: what file transfers are keyed on.
@@ -253,7 +265,7 @@ impl Session {
     }
 }
 
-/// A connection request that passed the version and password checks; the
+/// A connection request that passed the version and allow-list checks; the
 /// host user decides whether to accept. Still relay-only at this point.
 pub struct IncomingSession {
     conn: Connection,
@@ -263,6 +275,8 @@ pub struct IncomingSession {
     shared: Arc<Shared>,
     pub app_version: String,
     pub requested: Permissions,
+    /// The requester's device name (cleaned), if it told us.
+    pub name: Option<String>,
 }
 
 impl IncomingSession {
@@ -278,7 +292,7 @@ impl IncomingSession {
             protocol_version,
             app_version,
             requested,
-            password,
+            name,
         } = hello
         else {
             bail!("expected hello, got {hello:?}");
@@ -291,6 +305,7 @@ impl IncomingSession {
             shared,
             app_version,
             requested,
+            name: name.as_deref().and_then(clean_name),
         };
         if protocol_version != PROTOCOL_VERSION {
             this.reject(RejectReason::IncompatibleVersion).await;
@@ -300,10 +315,8 @@ impl IncomingSession {
             );
             return Ok(None);
         }
-        if let Err(reason) = this.shared.security.check(peer, password.as_deref()) {
-            if reason != RejectReason::PasswordRequired {
-                tracing::warn!("refused {}: {reason:?}", peer.fmt_short());
-            }
+        if let Err(reason) = this.shared.security.check(peer) {
+            tracing::info!("refused {}: {reason:?}", peer.fmt_short());
             this.reject(reason).await;
             return Ok(None);
         }
@@ -324,9 +337,10 @@ impl IncomingSession {
         }
     }
 
-    /// Approve: send a ticket for the session endpoint and wait for the peer
-    /// to arrive there. Only now does the peer learn how to reach us directly.
-    pub async fn accept(mut self, granted: Permissions) -> Result<Session> {
+    /// Approve: send a ticket for the session endpoint (and our device name,
+    /// `None` = stay unnamed) and wait for the peer to arrive there. Only now
+    /// does the peer learn how to reach us directly.
+    pub async fn accept(mut self, granted: Permissions, name: Option<String>) -> Result<Session> {
         let shared = self.shared.clone();
         // Give the session endpoint a moment to know its relay and addresses.
         let _ = tokio::time::timeout(Duration::from_secs(5), shared.session_ep.online()).await;
@@ -352,7 +366,11 @@ impl IncomingSession {
         };
         write_msg(
             &mut self.send,
-            &ControlMessage::Accepted { granted, ticket },
+            &ControlMessage::Accepted {
+                granted,
+                ticket,
+                name,
+            },
         )
         .await?;
 
@@ -380,6 +398,7 @@ impl IncomingSession {
             recv: Mutex::new(recv),
             granted: std::sync::Mutex::new(granted),
             peer,
+            peer_name: self.name.take(),
         })
     }
 

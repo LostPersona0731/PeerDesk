@@ -8,9 +8,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Device {
     pub id: String,
-    /// User-given name; empty = show the ID.
+    /// Name the user gave it here; empty = use `remote_name`.
     #[serde(default)]
     pub name: String,
+    /// Name the device introduced itself with on the last connection.
+    #[serde(default)]
+    pub remote_name: String,
     /// Last connection, seconds since the Unix epoch.
     #[serde(default)]
     pub last_seen: u64,
@@ -33,8 +36,19 @@ pub struct Settings {
     pub relay_url: String,
     /// Always relay: the peer never sees our IP, even after approval.
     pub private_mode: bool,
-    /// Ask for the one-time / permanent password before the approval dialog.
-    pub require_password: bool,
+    /// Only devices from `devices` may send connection requests; everyone
+    /// else is turned away without asking.
+    pub restricted: bool,
+    /// Introduce ourselves with the Windows computer name.
+    pub use_system_name: bool,
+    /// Our own name when `use_system_name` is off.
+    pub device_name: String,
+    /// The user went through the name screen once.
+    pub name_set: bool,
+    /// Incognito: tell nobody our device name.
+    pub incognito: bool,
+    /// Last version whose "what's new" the user saw.
+    pub seen_version: String,
     /// When viewing: ask the host to encode on its GPU.
     pub prefer_gpu: bool,
     /// When viewing: stream the host's sound.
@@ -53,7 +67,12 @@ impl Default for Settings {
         Self {
             relay_url: String::new(),
             private_mode: false,
-            require_password: false,
+            restricted: false,
+            use_system_name: true,
+            device_name: String::new(),
+            name_set: false,
+            incognito: false,
+            seen_version: String::new(),
             prefer_gpu: true,
             audio: true,
             upload_limit_mbps: 0,
@@ -78,10 +97,19 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
+/// The computer name Windows shows (e.g. `DESKTOP-4K2J9`).
+pub fn system_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_default()
+}
+
 impl Settings {
-    pub fn load() -> Self {
-        let mut s: Self = std::fs::read(path())
-            .ok()
+    /// The settings, and whether this is the first start (no settings yet).
+    pub fn load() -> (Self, bool) {
+        let file = std::fs::read(path()).ok();
+        let first_run = file.is_none();
+        let mut s: Self = file
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         // Address book entries become pinned devices.
@@ -90,12 +118,13 @@ impl Settings {
                 s.devices.push(Device {
                     id: c.id,
                     name: c.name,
+                    remote_name: String::new(),
                     last_seen: 0,
                     pinned: true,
                 });
             }
         }
-        s
+        (s, first_run)
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
@@ -117,16 +146,38 @@ impl Settings {
         }
     }
 
-    /// Record a connection with `id` now.
-    pub fn touch_device(&mut self, id: &str) {
-        match self.devices.iter_mut().find(|d| d.id == id) {
-            Some(d) => d.last_seen = now(),
-            None => self.devices.push(Device {
-                id: id.to_string(),
-                name: String::new(),
-                last_seen: now(),
-                pinned: false,
-            }),
+    /// The name we introduce ourselves with; `None` in incognito mode.
+    pub fn my_name(&self) -> Option<String> {
+        if self.incognito {
+            return None;
+        }
+        let name = if self.use_system_name {
+            system_name()
+        } else {
+            self.device_name.clone()
+        };
+        peerdesk_proto::clean_name(&name)
+    }
+
+    /// Record a connection with `id` now, and the name it gave (if any).
+    pub fn touch_device(&mut self, id: &str, remote_name: Option<&str>) {
+        let idx = match self.devices.iter().position(|d| d.id == id) {
+            Some(i) => i,
+            None => {
+                self.devices.push(Device {
+                    id: id.to_string(),
+                    name: String::new(),
+                    remote_name: String::new(),
+                    last_seen: 0,
+                    pinned: false,
+                });
+                self.devices.len() - 1
+            }
+        };
+        let d = &mut self.devices[idx];
+        d.last_seen = now();
+        if let Some(n) = remote_name {
+            d.remote_name = n.to_string();
         }
         self.prune();
     }
@@ -139,6 +190,7 @@ impl Settings {
                 self.devices.push(Device {
                     id: id.to_string(),
                     name: String::new(),
+                    remote_name: String::new(),
                     last_seen: 0,
                     pinned: false,
                 });
@@ -181,15 +233,17 @@ mod tests {
         let mut s = Settings::default();
         s.update_device("pinned", Some("Ev".into()), Some(true));
         for i in 0..40 {
-            s.touch_device(&format!("d{i}"));
+            s.touch_device(&format!("d{i}"), None);
         }
         assert!(s.devices.iter().any(|d| d.id == "pinned" && d.pinned));
         assert_eq!(s.devices.iter().filter(|d| !d.pinned).count(), HISTORY);
-        s.touch_device("pinned");
-        assert_eq!(
-            s.devices.iter().find(|d| d.id == "pinned").unwrap().name,
-            "Ev"
-        );
+        s.touch_device("pinned", Some("OFIS-PC"));
+        let d = s.devices.iter().find(|d| d.id == "pinned").unwrap();
+        assert_eq!((d.name.as_str(), d.remote_name.as_str()), ("Ev", "OFIS-PC"));
+        // A device that stops telling its name keeps the last one we saw.
+        s.touch_device("pinned", None);
+        let d = s.devices.iter().find(|d| d.id == "pinned").unwrap();
+        assert_eq!(d.remote_name, "OFIS-PC");
     }
 
     #[test]
@@ -202,5 +256,23 @@ mod tests {
         }
         assert_eq!(s.devices[0].name, "Annem");
         assert!(s.devices[0].pinned);
+    }
+
+    #[test]
+    fn names() {
+        let mut s = Settings {
+            use_system_name: false,
+            device_name: "  Salon\tPC ".into(),
+            ..Default::default()
+        };
+        assert_eq!(s.my_name().as_deref(), Some("Salon PC"));
+        s.incognito = true;
+        assert_eq!(s.my_name(), None);
+        s.incognito = false;
+        s.device_name = "   ".into();
+        assert_eq!(s.my_name(), None);
+        // Settings from 0.3 (no name fields yet) ask for a name once.
+        let old: Settings = serde_json::from_str(r#"{"require_password":true}"#).unwrap();
+        assert!(old.use_system_name && !old.name_set);
     }
 }
