@@ -251,7 +251,7 @@ cargo build --release -p peerdesk-cli                   # target/release/peerdes
 - Sürüm tek yerde: workspace `Cargo.toml` (tauri.conf.json'da sürüm yok, oradan alınır); `app/package.json` aynı tutulur.
 - `tauri-plugin-updater` + `tauri-plugin-process`. Uç nokta: `https://github.com/shadow-lo/PeerDesk/releases/latest/download/latest.json` (repo herkese açık; sürümler bu reponun GitHub Releases'inde).
 - Uygulama açılışta kontrol eder (`app/src/update.ts`), bağlantı yokken tek tıkla kurar (NSIS passive) ve yeniden açılır.
-- Yayın: `v*` etiketi gönderilince `.github/workflows/release.yml` (tauri-action) derler, imzalar, bu reponun Releases'ine yükler. Repo gizli değeri: `TAURI_SIGNING_PRIVATE_KEY` (yükleme için yerleşik `GITHUB_TOKEN` yeter).
+- Yayın: `v*` etiketi gönderilince `.github/workflows/release.yml` (tauri-action) derler, imzalar, bu reponun Releases'ine yükler. Repo gizli değeri: `TAURI_SIGNING_PRIVATE_KEY` (yükleme için yerleşik `GITHUB_TOKEN` yeter). İndirme sayfası `shadow-lo/PeerDesk-releases`: aynı iş akışı kurulum dosyasını oraya da `PeerDesk-setup.exe` adıyla kopyalar; bunun için `RELEASES_TOKEN` gizli değeri gerekir (yoksa adım atlanır).
 - İmza anahtarı repoda değil, kullanıcının bilgisayarında (`%USERPROFILE%\.peerdesk-signing\updater.key`). Kaybolursa kurulu uygulamalar güncellenemez.
 
 ### Bilinen eksikler / sıradaki küçük işler

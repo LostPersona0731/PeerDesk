@@ -8,7 +8,7 @@
 
 Karşı tarafın ID'sini yaz, o onaylasın, bağlan. Arada şirket sunucusu yok, hesap yok, abonelik yok.
 
-[**İndir (Windows)**](https://github.com/shadow-lo/PeerDesk/releases/latest) · [Nasıl çalışır](#nasıl-çalışır) · [Güvenlik](#güvenlik-ve-gizlilik) · [Geliştirme](#geliştirme)
+[**İndir (Windows)**](https://github.com/shadow-lo/PeerDesk-releases) · [Nasıl çalışır](#nasıl-çalışır) · [Güvenlik](#güvenlik-ve-gizlilik) · [Geliştirme](#geliştirme)
 
 <img src="docs/screenshots/home.png" alt="PeerDesk ana ekranı" width="820" />
 
@@ -87,7 +87,7 @@ Ağ katmanı [Iroh](https://iroh.computer) (QUIC + TLS 1.3). Varsayılan olarak 
 
 ## Kurulum
 
-1. [Son sürüm](https://github.com/shadow-lo/PeerDesk/releases/latest) sayfasından `PeerDesk_..._x64-setup.exe` dosyasını indir ve çalıştır.
+1. [PeerDesk-releases](https://github.com/shadow-lo/PeerDesk-releases) sayfasından [`PeerDesk-setup.exe`](https://github.com/shadow-lo/PeerDesk-releases/releases/latest/download/PeerDesk-setup.exe) dosyasını indir ve çalıştır.
 2. Bağlanacak iki bilgisayarda da PeerDesk kurulu olmalı (aynı sürüm).
 3. Sonraki sürümler uygulama açılırken kendiliğinden bulunur: "Güncelle"ye tıklaman yeterli.
 
@@ -122,9 +122,9 @@ Mimari, protokol ve yol haritası: [PLAN.md](PLAN.md).
 
 1. `Cargo.toml` (workspace) ve `app/package.json` içindeki sürümü artır, commit'le.
 2. Aynı sürümle etiket gönder: `git tag v0.2.1` ve `git push origin v0.2.1`.
-3. GitHub Actions (`.github/workflows/release.yml`) test eder, derler, imzalar ve sürümü yayınlar (`latest.json` dahil). Kurulu uygulamalar açılışta bulur.
+3. GitHub Actions (`.github/workflows/release.yml`) test eder, derler, imzalar ve sürümü bu repoda yayınlar (`latest.json` dahil, kurulu uygulamalar buradan günceller). Kurulum dosyası indirme sayfası olan [PeerDesk-releases](https://github.com/shadow-lo/PeerDesk-releases) reposuna da kopyalanır.
 
-Gerekli repo gizli değeri: `TAURI_SIGNING_PRIVATE_KEY`. İmza anahtarı kaybolursa kurulu uygulamalar yeni sürümü kabul etmez; yedeği saklanmalı.
+Gerekli repo gizli değerleri: `TAURI_SIGNING_PRIVATE_KEY` ve `RELEASES_TOKEN` (PeerDesk-releases için içerik yazma izinli token). İmza anahtarı kaybolursa kurulu uygulamalar yeni sürümü kabul etmez; yedeği saklanmalı.
 
 ## Lisans
 

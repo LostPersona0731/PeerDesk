@@ -10,6 +10,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
 
 permissions:
   contents: write
@@ -61,3 +62,19 @@ jobs:
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
+
+      # Public download page: copy the installer to shadow-lo/PeerDesk-releases,
+      # also as PeerDesk-setup.exe so .../releases/latest/download/PeerDesk-setup.exe
+      # always points to the newest one. Needs a RELEASES_TOKEN secret
+      # (fine-grained token, Contents: read and write on PeerDesk-releases).
+      - name: Mirror installer to PeerDesk-releases
+        if: env.RELEASES_TOKEN != ''
+        shell: bash
+        run: |
+          mkdir dist
+          GH_TOKEN="${{ github.token }}" gh release download "$GITHUB_REF_NAME" \
+            -R "$GITHUB_REPOSITORY" -p '*-setup.exe' -D dist
+          cp dist/*-setup.exe dist/PeerDesk-setup.exe
+          GH_TOKEN="$RELEASES_TOKEN" gh release create "$GITHUB_REF_NAME" dist/* \
+            -R shadow-lo/PeerDesk-releases --title "PeerDesk $GITHUB_REF_NAME" \
+            --notes "İndir: \`PeerDesk-setup.exe\`. Kurulu uygulama bu sürümü açılışta kendisi bulur ve günceller."
