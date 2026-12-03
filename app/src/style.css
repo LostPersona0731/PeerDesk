@@ -80,7 +80,7 @@ button.small { padding: 6px 11px; font-size: 12.5px; border-radius: 8px; }
 .app { display: grid; grid-template-columns: 256px 1fr; height: 100%; }
 .sidebar {
   background: var(--side); border-right: 1px solid var(--border);
-  display: flex; flex-direction: column; padding: 12px 10px 10px; min-height: 0; overflow: auto;
+  display: flex; flex-direction: column; padding: 12px 10px 10px; min-height: 0; overflow: hidden auto;
 }
 .side-brand { display: flex; align-items: center; gap: 11px; padding: 4px 6px 14px; }
 .side-brand img { border-radius: 9px; pointer-events: none; }
@@ -107,7 +107,7 @@ button.small { padding: 6px 11px; font-size: 12.5px; border-radius: 8px; }
   display: flex; align-items: center; justify-content: space-between; min-height: 26px; margin: 18px 0 6px; padding: 0 2px 0 8px;
   font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--faint);
 }
-.quick { display: grid; gap: 2px; }
+.quick { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .quick-row { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 10px; }
 .quick-row:hover { background: var(--card); }
 .q-icon { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; flex: none; border: 1px solid; }

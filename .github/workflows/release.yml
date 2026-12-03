@@ -1,8 +1,8 @@
 name: Release
 
 # Push a tag like v0.2.0 (matching the version in Cargo.toml) to build, sign
-# and publish the installer to the public PeerDesk-releases repository.
-# Installed apps find it there through latest.json and update themselves.
+# and publish the installer as a GitHub release of this repository.
+# Installed apps find it through latest.json and update themselves.
 
 on:
   push:
@@ -10,6 +10,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+
+permissions:
+  contents: write
 
 jobs:
   release:
@@ -45,14 +48,11 @@ jobs:
 
       - uses: tauri-apps/tauri-action@v0
         env:
-          # Fine-grained token with "Contents: read and write" on PeerDesk-releases.
-          GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           projectPath: app
-          owner: shadow-lo
-          repo: PeerDesk-releases
           tagName: ${{ github.ref_name }}
           releaseName: PeerDesk ${{ github.ref_name }}
           releaseBody: |
