@@ -481,7 +481,18 @@ function fillSettings() {
   input("#s-upload").value = String(settings.upload_limit_mbps);
   $<HTMLButtonElement>("#s-regen").disabled = !!session;
   $("#s-regen").title = session ? "Önce bağlantıyı kapat." : "";
+  invoke<boolean>("get_autostart").then((on) => (input("#s-autostart").checked = on));
 }
+
+input("#s-autostart").onchange = async () => {
+  const want = input("#s-autostart").checked;
+  try {
+    input("#s-autostart").checked = await invoke<boolean>("set_autostart", { on: want });
+  } catch (e) {
+    input("#s-autostart").checked = !want;
+    toast(String(e));
+  }
+};
 
 const bindSwitch = (sel: string, key: "restricted" | "private_mode" | "prefer_gpu" | "audio") => {
   input(sel).onchange = () => saveSettings({ [key]: input(sel).checked });

@@ -1,3 +1,4 @@
+mod autostart;
 mod core;
 mod settings;
 
@@ -212,6 +213,17 @@ async fn answer_files(core: State<'_, Arc<Core>>, id: u64, accept: bool) -> R<()
     core.inner().answer_files(id, accept).await.map_err(err)
 }
 
+#[tauri::command]
+fn get_autostart() -> bool {
+    autostart::enabled()
+}
+
+#[tauri::command]
+fn set_autostart(on: bool) -> R<bool> {
+    autostart::set(on).map_err(err)?;
+    Ok(autostart::enabled())
+}
+
 /// Show the downloads folder in Explorer.
 #[tauri::command]
 fn open_downloads(core: State<'_, Arc<Core>>) -> R<()> {
@@ -242,6 +254,12 @@ pub fn run() {
         .setup(|app| {
             let core = Core::new(app.handle().clone());
             app.manage(core.clone());
+            autostart::refresh();
+            if autostart::launched_at_login()
+                && let Some(w) = app.get_webview_window("main")
+            {
+                let _ = w.minimize();
+            }
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = core.start_node().await {
                     tracing::error!("network start failed: {e:#}");
@@ -273,6 +291,8 @@ pub fn run() {
             send_files,
             answer_files,
             open_downloads,
+            get_autostart,
+            set_autostart,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PeerDesk");

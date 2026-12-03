@@ -4,6 +4,12 @@ Her sürümün maddeleri, uygulamanın açılışta gösterdiği "Güncelleme ge
 penceresinde ve GitHub sürüm notlarında aynen görünür. Kısa tut: madde başına
 bir cümle, `- ` ile başlasın.
 
+## 0.5.0
+
+- Ayarlar > Cihaz'a "Windows açılınca başlat" geldi: açıkken PeerDesk bilgisayar açılınca küçültülmüş olarak başlar.
+- PeerDesk küçültülmüşken bağlantı isteği gelirse pencere öne gelir, istek gözden kaçmaz.
+- PeerDesk kaldırılınca başlangıç kaydı da silinir.
+
 ## 0.4.0
 
 - Cihazlar artık adıyla görünür: bağlantı isteklerinde, geçmişte ve bağlantı çubuğunda uzun ID yerine cihaz adı yazar.

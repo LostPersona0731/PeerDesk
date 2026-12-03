@@ -39,6 +39,11 @@
       "icons/icon.ico"
     ],
     "license": "AGPL-3.0-or-later",
+    "windows": {
+      "nsis": {
+        "installerHooks": "./installer-hooks.nsh"
+      }
+    },
     "createUpdaterArtifacts": true
   },
   "plugins": {

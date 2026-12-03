@@ -42,7 +42,7 @@ Karşı tarafın ID'sini yaz, o onaylasın, bağlan. Arada şirket sunucusu yok,
   </tr>
   <tr>
     <td><b>Paylaşırken.</b> İzinleri istediğin an değiştir, kapattığın şey hemen durur.</td>
-    <td><b>Ayarlar.</b> Cihaz adı, ID yenileme, kısıtlı istek modu, IP gizleme, kendi röle sunucun, görüntü/ses ve indirme klasörü.</td>
+    <td><b>Ayarlar.</b> Cihaz adı, Windows açılınca başlatma, ID yenileme, kısıtlı istek modu, IP gizleme, kendi röle sunucun, görüntü/ses ve indirme klasörü.</td>
   </tr>
 </table>
 

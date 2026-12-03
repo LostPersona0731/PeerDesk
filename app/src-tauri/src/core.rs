@@ -257,6 +257,9 @@ impl Core {
         };
         let gone = incoming.closed();
         self.pending.lock().unwrap().insert(request_id, incoming);
+        // Started minimized with Windows or just tucked away: bring the
+        // question to the front so the request is not missed.
+        self.show_main();
         self.emit("incoming", event);
         // The requester may give up before we answer: close the question.
         let me = self.clone();
