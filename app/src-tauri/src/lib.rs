@@ -144,6 +144,10 @@ async fn node_info(core: State<'_, Arc<Core>>) -> R<Option<NodeInfo>> {
 
 #[tauri::command]
 async fn start_node(core: State<'_, Arc<Core>>) -> R<NodeInfo> {
+    // A restart closes the node, and with it the open connection.
+    if core.active().is_ok() {
+        return Err("already connected".into());
+    }
     core.start_node().await.map_err(err)
 }
 

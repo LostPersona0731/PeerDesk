@@ -41,6 +41,8 @@
     "license": "AGPL-3.0-or-later",
     "windows": {
       "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
         "installerHooks": "./installer-hooks.nsh"
       }
     },

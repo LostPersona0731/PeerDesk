@@ -93,9 +93,9 @@
               <p class="wait" id="connect-wait" hidden>Karşı tarafın onayı bekleniyor…</p>
               <p class="error" id="connect-error" hidden></p>
               <div class="chips">
-                <span class="chip" id="chip-status"><i data-icon="globe" data-size="13"></i><span>Ağ başlatılıyor…</span></span>
-                <span class="chip"><i data-icon="shield" data-size="13"></i>Uçtan uca şifreli</span>
-                <span class="chip" id="chip-mode"><i data-icon="zap" data-size="13"></i><span>Doğrudan P2P</span></span>
+                <button type="button" class="chip" id="chip-status"><i data-icon="globe" data-size="13"></i><span>Ağ başlatılıyor…</span></button>
+                <button type="button" class="chip" id="chip-e2e" title="Ne demek?"><i data-icon="shield" data-size="13"></i>Uçtan uca şifreli</button>
+                <button type="button" class="chip" id="chip-mode" title="Bağlantı yolunu ayarla"><i data-icon="zap" data-size="13"></i><span>Doğrudan P2P</span></button>
               </div>
             </section>
 
@@ -191,7 +191,7 @@
           <div class="set-title">Başlangıç</div>
           <div class="set-group">
             <div class="set-row">
-              <div class="set-text"><strong>Windows açılınca başlat</strong><p>Bilgisayar açıldığında PeerDesk arka planda başlar; sana bağlanmak isteyenler beklemez.</p></div>
+              <div class="set-text"><strong>Windows açılınca başlat</strong><p>Bilgisayar açıldığında PeerDesk arka planda başlar; sana bağlanmak isteyenler beklemez. Görev Yöneticisi'ndeki başlangıç uygulamaları listesinden de açıp kapatabilirsin.</p></div>
               <label class="switch"><input type="checkbox" id="s-autostart" /><span></span></label>
             </div>
             <div class="set-row">
@@ -322,6 +322,17 @@
       <p class="error" id="n-error" hidden></p>
       <div class="actions">
         <button class="primary" id="n-save">Devam</button>
+      </div>
+    </dialog>
+
+    <!-- "End-to-end encrypted" chip on the home page -->
+    <dialog id="e2e-dlg">
+      <div class="dlg-icon tint-purple"><i data-icon="shield"></i></div>
+      <h2>Uçtan uca şifreli</h2>
+      <p class="muted">Görüntü, ses, fare ve klavye, dosyalar ve pano iki cihaz arasında şifreli gider. Bağlantı aradaki sunucudan geçse bile sunucu içeriği göremez.</p>
+      <p class="muted">ID'n cihazının şifreleme anahtarına bağlıdır. Bir ID'ye bağlandığında gerçekten o cihaza bağlanırsın; araya kimse giremez.</p>
+      <div class="actions">
+        <button class="primary" id="e2e-ok">Tamam</button>
       </div>
     </dialog>
 
