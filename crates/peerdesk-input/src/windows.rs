@@ -26,10 +26,11 @@ use windows::Win32::{
         },
         WindowsAndMessaging::{
             CallNextHookEx, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetMessageW,
-            GetSystemMetrics, GetWindowThreadProcessId, HC_ACTION, LLMHF_INJECTED,
-            MONITORINFOF_PRIMARY, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SM_CXVIRTUALSCREEN,
-            SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetWindowsHookExW,
-            UnhookWindowsHookEx, WH_MOUSE_LL, WM_QUIT, WindowFromPoint,
+            GetSystemMetrics, GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+            LLMHF_INJECTED, MONITORINFOF_PRIMARY, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
+            SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+            SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
+            WindowFromPoint,
         },
     },
 };
@@ -112,42 +113,58 @@ pub fn monitor_rect(index: usize) -> Result<MonitorRect> {
     })
 }
 
-/// How long the local mouse must be still before remote input resumes.
+/// How long the local mouse and keyboard must be idle before remote input resumes.
 pub const LOCAL_PRIORITY: Duration = Duration::from_millis(1500);
 
-/// Milliseconds since [`epoch`] of the last mouse event made by a person at
-/// this computer (not injected); 0 = none yet.
-static LAST_LOCAL_MOUSE: AtomicU64 = AtomicU64::new(0);
+/// Milliseconds since [`epoch`] of the last mouse or keyboard event made by a
+/// person at this computer (not injected); 0 = none yet.
+static LAST_LOCAL_INPUT: AtomicU64 = AtomicU64::new(0);
+
+fn note_local_input() {
+    let now = epoch().elapsed().as_millis() as u64;
+    LAST_LOCAL_INPUT.store(now.max(1), Ordering::Relaxed);
+}
 
 fn epoch() -> Instant {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
     *EPOCH.get_or_init(Instant::now)
 }
 
-/// Has the person at this computer used the mouse within [`LOCAL_PRIORITY`]?
-/// Only meaningful while a [`LocalMouseWatch`] runs.
-pub fn local_mouse_active() -> bool {
-    let last = LAST_LOCAL_MOUSE.load(Ordering::Relaxed);
+/// Has the person at this computer used the mouse or keyboard within
+/// [`LOCAL_PRIORITY`]? Only meaningful while a [`LocalInputWatch`] runs.
+pub fn local_input_active() -> bool {
+    let last = LAST_LOCAL_INPUT.load(Ordering::Relaxed);
     last != 0 && epoch().elapsed().as_millis() as u64 - last < LOCAL_PRIORITY.as_millis() as u64
 }
 
-/// Notices mouse use by the person at this computer, told apart from our
-/// own injected input by Windows' `LLMHF_INJECTED` flag. Stops when dropped.
-pub struct LocalMouseWatch {
+/// Notices mouse and keyboard use by the person at this computer, told apart
+/// from our own injected input by Windows' `LLMHF_INJECTED` / `LLKHF_INJECTED`
+/// flags. Stops when dropped.
+pub struct LocalInputWatch {
     thread_id: u32,
     thread: Option<JoinHandle<()>>,
 }
 
-impl LocalMouseWatch {
+impl LocalInputWatch {
     #[allow(unsafe_code)]
     pub fn start() -> Result<Self> {
-        unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             if code == HC_ACTION as i32 {
                 // SAFETY: for HC_ACTION, lparam points to a MSLLHOOKSTRUCT.
                 let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
                 if info.flags & LLMHF_INJECTED == 0 {
-                    let now = epoch().elapsed().as_millis() as u64;
-                    LAST_LOCAL_MOUSE.store(now.max(1), Ordering::Relaxed);
+                    note_local_input();
+                }
+            }
+            // SAFETY: passing the event on, as every hook must.
+            unsafe { CallNextHookEx(None, code, wparam, lparam) }
+        }
+        unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            if code == HC_ACTION as i32 {
+                // SAFETY: for HC_ACTION, lparam points to a KBDLLHOOKSTRUCT.
+                let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+                if info.flags.0 & LLKHF_INJECTED.0 == 0 {
+                    note_local_input();
                 }
             }
             // SAFETY: passing the event on, as every hook must.
@@ -155,22 +172,27 @@ impl LocalMouseWatch {
         }
 
         epoch();
-        LAST_LOCAL_MOUSE.store(0, Ordering::Relaxed);
+        LAST_LOCAL_INPUT.store(0, Ordering::Relaxed);
         let (tx, rx) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
-            .name("local-mouse".into())
+            .name("local-input".into())
             .spawn(move || {
                 // SAFETY: the hook lives on this thread, which pumps messages
                 // (required for low-level hooks) until WM_QUIT, then unhooks.
                 unsafe {
                     let module = GetModuleHandleW(None).ok();
-                    let hooked =
-                        SetWindowsHookExW(WH_MOUSE_LL, Some(hook), module.map(Into::into), 0);
-                    let _ = tx.send(hooked.is_ok().then(|| GetCurrentThreadId()));
-                    let Ok(hooked) = hooked else { return };
+                    let hinstance = module.map(Into::into);
+                    let mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), hinstance, 0);
+                    // The keyboard is a bonus: without it, the mouse still counts.
+                    let key_hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), hinstance, 0);
+                    let _ = tx.send(mouse_hook.is_ok().then(|| GetCurrentThreadId()));
+                    let Ok(mouse_hook) = mouse_hook else { return };
                     let mut msg = MSG::default();
                     while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
-                    let _ = UnhookWindowsHookEx(hooked);
+                    let _ = UnhookWindowsHookEx(mouse_hook);
+                    if let Ok(k) = key_hook {
+                        let _ = UnhookWindowsHookEx(k);
+                    }
                 }
             })?;
         match rx.recv() {
@@ -180,13 +202,13 @@ impl LocalMouseWatch {
             }),
             _ => {
                 let _ = thread.join();
-                bail!("could not watch the local mouse")
+                bail!("could not watch local input")
             }
         }
     }
 }
 
-impl Drop for LocalMouseWatch {
+impl Drop for LocalInputWatch {
     #[allow(unsafe_code)]
     fn drop(&mut self) {
         // SAFETY: posting to the hook thread we started; it exits on WM_QUIT.
@@ -194,7 +216,7 @@ impl Drop for LocalMouseWatch {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
-        LAST_LOCAL_MOUSE.store(0, Ordering::Relaxed);
+        LAST_LOCAL_INPUT.store(0, Ordering::Relaxed);
     }
 }
 
@@ -226,9 +248,9 @@ impl Injector {
     }
 
     pub fn apply(&mut self, ev: InputEvent) -> Result<()> {
-        // The person at this computer comes first: while they use the mouse,
-        // remote input waits (only releases of what we hold get through).
-        if local_mouse_active() {
+        // The person at this computer comes first: while they use the mouse or
+        // keyboard, remote input waits (only releases of what we hold get through).
+        if local_input_active() {
             let release = matches!(
                 ev,
                 InputEvent::MouseButton { down: false, .. }

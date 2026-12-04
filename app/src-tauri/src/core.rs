@@ -30,6 +30,18 @@ use tokio::sync::RwLock;
 
 use crate::settings::Settings;
 
+/// A download stopped on purpose (by either side), not a failure.
+#[derive(Debug)]
+struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
@@ -99,14 +111,16 @@ pub struct Active {
     monitor: std::sync::atomic::AtomicU32,
     #[cfg(windows)]
     input: Mutex<Option<peerdesk_input::Injector>>,
-    /// Notices the person at this computer using the mouse.
+    /// Notices the person at this computer using the mouse or keyboard.
     #[cfg(windows)]
-    local_mouse: Mutex<Option<peerdesk_input::LocalMouseWatch>>,
+    local_input: Mutex<Option<peerdesk_input::LocalInputWatch>>,
     // Viewer side.
     view_tasks: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
     // Files, both directions.
     outgoing: Mutex<HashMap<u64, Hash>>,
     incoming: Mutex<HashMap<u64, FileOffer>>,
+    /// Downloads in progress; firing one stops it.
+    downloading: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<()>>>,
     next_offer: AtomicU64,
     clipboard: Mutex<ClipboardState>,
     /// What the viewer asked for; the host never grants more.
@@ -389,10 +403,11 @@ impl Core {
             #[cfg(windows)]
             input: Mutex::new(None),
             #[cfg(windows)]
-            local_mouse: Mutex::new(None),
+            local_input: Mutex::new(None),
             view_tasks: Mutex::new(Vec::new()),
             outgoing: Mutex::new(HashMap::new()),
             incoming: Mutex::new(HashMap::new()),
+            downloading: Mutex::new(HashMap::new()),
             next_offer: AtomicU64::new(0),
             clipboard: Mutex::new(ClipboardState::default()),
             requested,
@@ -407,6 +422,7 @@ impl Core {
         let devices = {
             let mut s = self.settings.lock().unwrap();
             s.touch_device(&info.peer, info.peer_name.as_deref());
+            crate::tray::set_connected(&self.app, Some(&s.display_name(&info.peer)));
             if let Err(e) = s.save() {
                 tracing::warn!("saving device history: {e:#}");
             }
@@ -453,9 +469,17 @@ impl Core {
                 }
             }
             self.hide_from_capture(false);
-            // Back to where the person was before the connection.
-            self.show_main();
+            // Back to where the person was before the connection, unless
+            // PeerDesk was waiting in the tray (nobody at the computer).
+            if self
+                .app
+                .get_webview_window("main")
+                .is_some_and(|w| w.is_visible().unwrap_or(true))
+            {
+                self.show_main();
+            }
         }
+        crate::tray::set_connected(&self.app, None);
         self.emit("session-ended", reason.to_string());
     }
 
@@ -471,7 +495,11 @@ impl Core {
     /// The small always-on-top bar: who is connected, live permission
     /// switches, disconnect. The main window keeps its state, minimized.
     fn open_bar(&self) {
-        if let Some(main) = self.app.get_webview_window("main") {
+        // Out of the way; a window waiting in the tray stays hidden
+        // (minimizing would show it on the taskbar).
+        if let Some(main) = self.app.get_webview_window("main")
+            && main.is_visible().unwrap_or(true)
+        {
             let _ = main.minimize();
         }
         if self.app.get_webview_window(BAR_WINDOW).is_some() {
@@ -566,8 +594,8 @@ impl Core {
     fn spawn_local_priority(self: &Arc<Self>, active: &Arc<Active>) {
         #[cfg(windows)]
         {
-            match peerdesk_input::LocalMouseWatch::start() {
-                Ok(w) => *active.local_mouse.lock().unwrap() = Some(w),
+            match peerdesk_input::LocalInputWatch::start() {
+                Ok(w) => *active.local_input.lock().unwrap() = Some(w),
                 Err(e) => return tracing::warn!("{e:#}"),
             }
             let me = self.clone();
@@ -586,7 +614,7 @@ impl Core {
                         break;
                     }
                     let now =
-                        active.session.granted().control && peerdesk_input::local_mouse_active();
+                        active.session.granted().control && peerdesk_input::local_input_active();
                     if now != busy {
                         busy = now;
                         if busy && let Some(i) = active.input.lock().unwrap().as_mut() {
@@ -745,11 +773,17 @@ impl Core {
             }
             ControlMessage::FileAccept { id } => self.emit("file-accepted", id),
             ControlMessage::FileCancel { id } => {
+                // The peer cancelled (or declined): stop our side of it.
                 if let Some(root) = a.outgoing.lock().unwrap().remove(&id) {
                     a.node.transfer().revoke(root);
+                    self.emit_cancelled(id, "out");
                 }
-                a.incoming.lock().unwrap().remove(&id);
-                self.emit("file-cancelled", id);
+                if let Some(stop) = a.downloading.lock().unwrap().remove(&id) {
+                    // The download task reports it.
+                    let _ = stop.send(());
+                } else if a.incoming.lock().unwrap().remove(&id).is_some() {
+                    self.emit_cancelled(id, "in");
+                }
             }
             ControlMessage::FileDone { id } => {
                 if let Some(root) = a.outgoing.lock().unwrap().remove(&id) {
@@ -760,6 +794,9 @@ impl Core {
             ControlMessage::Text(t) => self.emit("text", t),
             ControlMessage::PermissionsChanged(p) if a.role == Role::Viewer => {
                 s.set_granted(p);
+                if !p.file_transfer {
+                    self.cancel_all_files(a).await;
+                }
                 self.emit("permissions", p);
             }
             ControlMessage::ViewerPointer { x, y, visible } if a.role == Role::Host => {
@@ -843,6 +880,10 @@ impl Core {
         {
             tracing::warn!("switching the pointer in the stream: {e:#}");
         }
+        if !p.file_transfer {
+            // Switching files off stops what is running too, not just new ones.
+            self.cancel_all_files(&a).await;
+        }
         if !p.control {
             // Dropping the injector releases every key and button still held.
             #[cfg(windows)]
@@ -895,7 +936,10 @@ impl Core {
             .transfer()
             .prepare(a.session.remote(), &paths)
             .await?;
-        let id = a.next_offer.fetch_add(1, Ordering::Relaxed) + 1;
+        // Odd ids from the host, even from the viewer: a cancel for an offer
+        // can never be mistaken for one going the other way.
+        let n = a.next_offer.fetch_add(1, Ordering::Relaxed) + 1;
+        let id = n * 2 + u64::from(a.role == Role::Host);
         a.outgoing.lock().unwrap().insert(id, prepared.root);
         let offer = FileOffer {
             id,
@@ -929,10 +973,13 @@ impl Core {
             return a.session.send(&ControlMessage::FileCancel { id }).await;
         }
         a.session.send(&ControlMessage::FileAccept { id }).await?;
+        let (stop_tx, stop) = tokio::sync::oneshot::channel();
+        a.downloading.lock().unwrap().insert(id, stop_tx);
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
-            let res = me.download(&a, &offer).await;
+            let res = me.download(&a, &offer, stop).await;
             a.incoming.lock().unwrap().remove(&id);
+            a.downloading.lock().unwrap().remove(&id);
             match res {
                 Ok(paths) => {
                     let _ = a.session.send(&ControlMessage::FileDone { id }).await;
@@ -943,17 +990,82 @@ impl Core {
                 }
                 Err(e) => {
                     let _ = a.session.send(&ControlMessage::FileCancel { id }).await;
-                    me.emit(
-                        "file-failed",
-                        serde_json::json!({ "id": id, "error": format!("{e:#}") }),
-                    );
+                    if e.is::<Cancelled>() {
+                        me.emit_cancelled(id, "in");
+                    } else {
+                        me.emit(
+                            "file-failed",
+                            serde_json::json!({ "id": id, "error": format!("{e:#}") }),
+                        );
+                    }
                 }
             }
         });
         Ok(())
     }
 
-    async fn download(&self, a: &Arc<Active>, offer: &FileOffer) -> Result<Vec<PathBuf>> {
+    /// Stop one transfer from this side: `dir` "out" (we send) or "in" (we
+    /// receive). The peer is told, so its side stops too.
+    pub async fn cancel_file(&self, id: u64, dir: &str) -> Result<()> {
+        let a = self.active()?;
+        if dir == "out" {
+            let root = a.outgoing.lock().unwrap().remove(&id);
+            if let Some(root) = root {
+                a.node.transfer().revoke(root);
+                a.session.send(&ControlMessage::FileCancel { id }).await?;
+                self.emit_cancelled(id, "out");
+            }
+        } else {
+            let stop = a.downloading.lock().unwrap().remove(&id);
+            // The download task tells the peer and the UI.
+            if let Some(stop) = stop {
+                let _ = stop.send(());
+            }
+        }
+        Ok(())
+    }
+
+    /// Stop every transfer of this session, both ways (file permission off).
+    async fn cancel_all_files(&self, a: &Arc<Active>) {
+        let outgoing: Vec<(u64, Hash)> = a.outgoing.lock().unwrap().drain().collect();
+        for (id, root) in outgoing {
+            a.node.transfer().revoke(root);
+            let _ = a.session.send(&ControlMessage::FileCancel { id }).await;
+            self.emit_cancelled(id, "out");
+        }
+        let stops: HashMap<u64, _> = a.downloading.lock().unwrap().drain().collect();
+        // Offers still waiting for an answer (running downloads report themselves).
+        let waiting: Vec<u64> = a
+            .incoming
+            .lock()
+            .unwrap()
+            .keys()
+            .copied()
+            .filter(|id| !stops.contains_key(id))
+            .collect();
+        for stop in stops.into_values() {
+            let _ = stop.send(());
+        }
+        for id in waiting {
+            a.incoming.lock().unwrap().remove(&id);
+            let _ = a.session.send(&ControlMessage::FileCancel { id }).await;
+            self.emit_cancelled(id, "in");
+        }
+    }
+
+    fn emit_cancelled(&self, id: u64, dir: &str) {
+        self.emit(
+            "file-cancelled",
+            serde_json::json!({ "id": id, "dir": dir }),
+        );
+    }
+
+    async fn download(
+        &self,
+        a: &Arc<Active>,
+        offer: &FileOffer,
+        stop: tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<Vec<PathBuf>> {
         let transfer = a.node.transfer();
         let root = Hash::from_bytes(offer.root);
         let id = offer.id;
@@ -974,6 +1086,7 @@ impl Core {
         let res = tokio::select! {
             r = transfer.download(a.session.remote(), root, |n| done.store(n, Ordering::Relaxed)) => r,
             _ = a.session.closed() => Err(anyhow!("peer disconnected")),
+            _ = stop => Err(Cancelled.into()),
         };
         progress.abort();
         res?;
@@ -1057,7 +1170,7 @@ impl Active {
         #[cfg(windows)]
         self.input.lock().unwrap().take();
         #[cfg(windows)]
-        self.local_mouse.lock().unwrap().take();
+        self.local_input.lock().unwrap().take();
         for t in self.view_tasks.lock().unwrap().drain(..) {
             t.abort();
         }
@@ -1114,7 +1227,7 @@ async fn play_audio(session: Arc<Session>) {
 /// The person at this computer is using the mouse (remote input paused).
 fn local_priority() -> bool {
     #[cfg(windows)]
-    return peerdesk_input::local_mouse_active();
+    return peerdesk_input::local_input_active();
     #[cfg(not(windows))]
     false
 }

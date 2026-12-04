@@ -32,6 +32,7 @@ interface Settings {
   private_mode: boolean;
   restricted: boolean;
   unattended: boolean;
+  close_to_tray: boolean;
   use_system_name: boolean;
   device_name: string;
   name_set: boolean;
@@ -553,6 +554,7 @@ function fillSettings() {
   $("#s-incognito-note").hidden = !settings.incognito;
   input("#s-restricted").checked = settings.restricted;
   input("#s-unattended").checked = settings.unattended;
+  input("#s-tray").checked = settings.close_to_tray;
   renderUnattendedList();
   input("#s-private").checked = settings.private_mode;
   input("#s-relay").value = settings.relay_url;
@@ -584,10 +586,11 @@ input("#s-unattended").onchange = async () => {
   renderDevices();
 };
 
-const bindSwitch = (sel: string, key: "restricted" | "private_mode" | "prefer_gpu" | "audio") => {
+const bindSwitch = (sel: string, key: "restricted" | "private_mode" | "prefer_gpu" | "audio" | "close_to_tray") => {
   input(sel).onchange = () => saveSettings({ [key]: input(sel).checked });
 };
 bindSwitch("#s-restricted", "restricted");
+bindSwitch("#s-tray", "close_to_tray");
 bindSwitch("#s-private", "private_mode");
 bindSwitch("#s-gpu", "prefer_gpu");
 bindSwitch("#s-audio", "audio");
@@ -1019,6 +1022,8 @@ interface Transfer {
   at: number;
   /** Session it belongs to: offer ids restart with every connection. */
   run: number;
+  /** Offer id within the session (for cancelling). */
+  id?: number;
 }
 
 const HISTORY_KEY = "transfers";
@@ -1062,6 +1067,7 @@ function upsert(dir: "in" | "out", id: number, t: Partial<Transfer>) {
     note: "",
     at: Date.now(),
     run,
+    id,
   };
   const next = { ...cur, ...t };
   transfers.set(key, next);
@@ -1087,10 +1093,24 @@ function renderTransferList(list: HTMLElement, items: Transfer[], detail: boolea
     const li = document.createElement("li");
     li.className = t.state;
     const pct = t.state === "done" ? 100 : t.total ? Math.floor((t.done / t.total) * 100) : 0;
-    li.innerHTML = `<div class="t-top">${icon(t.dir === "in" ? "download" : "transfer", 16)}<span class="t-name"></span><span class="t-note"></span></div>${
+    // Running ones of this connection can be stopped from either side.
+    const stoppable = (t.state === "active" || t.state === "waiting") && t.run === run && t.id !== undefined && !!session;
+    li.innerHTML = `<div class="t-top">${icon(t.dir === "in" ? "download" : "transfer", 16)}<span class="t-name"></span><span class="t-note"></span>${
+      stoppable ? `<button class="icon-btn t-cancel" title="İptal et">${icon("x", 14)}</button>` : ""
+    }</div>${
       detail ? '<div class="t-meta"></div>' : ""
     }<div class="bar"><div style="width:${pct}%"></div></div>`;
     li.querySelector(".t-name")!.textContent = t.name;
+    const cancel = li.querySelector<HTMLButtonElement>(".t-cancel");
+    if (cancel)
+      cancel.onclick = async () => {
+        cancel.disabled = true;
+        try {
+          await invoke("cancel_file", { id: t.id, dir: t.dir });
+        } catch (e) {
+          toast(String(e));
+        }
+      };
     li.querySelector(".t-note")!.textContent =
       t.state === "active" && t.total && t.dir === "in" ? `${pct}% · ${fmtBytes(t.total)}` : t.note || fmtBytes(t.total);
     if (detail) {
@@ -1175,12 +1195,11 @@ listen<number>("file-accepted", ({ payload }) => {
 listen<number>("file-delivered", ({ payload }) => {
   upsert("out", payload, { state: "done", note: "Teslim edildi" });
 });
-listen<number>("file-cancelled", ({ payload }) => {
-  for (const dir of ["out", "in"] as const) {
-    if (transfers.has(keyOf(dir, payload))) upsert(dir, payload, { state: "failed", note: "İptal edildi" });
-  }
+listen<{ id: number; dir: "in" | "out" }>("file-cancelled", ({ payload: { id, dir } }) => {
+  const t = transfers.get(keyOf(dir, id));
+  if (t && t.state !== "done") upsert(dir, id, { state: "failed", note: "İptal edildi" });
   const dlg = $<HTMLDialogElement>("#file-dlg");
-  if (dlg.open && dlg.dataset.id === String(payload)) dlg.close();
+  if (dir === "in" && dlg.open && dlg.dataset.id === String(id)) dlg.close();
 });
 
 listen<FileOffer>("file-offer", async ({ payload }) => {

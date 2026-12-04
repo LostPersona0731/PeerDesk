@@ -528,3 +528,6 @@ dialog .ua-perms label { display: flex; align-items: center; gap: 7px; font-size
 .set-row-empty { color: var(--faint); font-size: 12.5px; margin: 0; }
 .ua-badge { display: grid; place-items: center; color: var(--green); flex: none; }
 .ua-badge.off { color: var(--faint); }
+.transfer-list .t-cancel { width: 24px; height: 24px; margin: -4px -4px -4px 0; flex: none; }
+.transfer-list .t-cancel .ic { color: var(--muted); }
+.transfer-list .t-cancel:hover .ic { color: var(--red); }

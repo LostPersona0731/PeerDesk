@@ -46,6 +46,8 @@ pub struct Settings {
     pub restricted: bool,
     /// Master switch for unattended access (see `Device::unattended`).
     pub unattended: bool,
+    /// Closing the window keeps PeerDesk running in the notification area.
+    pub close_to_tray: bool,
     /// Introduce ourselves with the Windows computer name.
     pub use_system_name: bool,
     /// Our own name when `use_system_name` is off.
@@ -76,6 +78,7 @@ impl Default for Settings {
             private_mode: false,
             restricted: false,
             unattended: false,
+            close_to_tray: true,
             use_system_name: true,
             device_name: String::new(),
             name_set: false,
@@ -230,6 +233,21 @@ impl Settings {
             return None;
         }
         self.devices.iter().find(|d| d.id == peer)?.unattended
+    }
+
+    /// What the UI calls a device: our name for it, its own, or a short ID.
+    pub fn display_name(&self, id: &str) -> String {
+        let d = self.devices.iter().find(|d| d.id == id);
+        d.map(|d| {
+            if d.name.is_empty() {
+                &d.remote_name
+            } else {
+                &d.name
+            }
+        })
+        .filter(|n| !n.is_empty())
+        .cloned()
+        .unwrap_or_else(|| format!("{}…", id.chars().take(6).collect::<String>()))
     }
 
     pub fn remove_device(&mut self, id: &str) {

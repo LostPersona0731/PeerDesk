@@ -9,6 +9,10 @@ bir cümle, `- ` ile başlasın.
 - Gözetimsiz erişim geldi: seçtiğin cihazlar, sen başında değilken de onay beklemeden bağlanabilir.
 - Hangi cihazın onaysız girebileceğini ve neleri kullanabileceğini cihazın kalemine basarak seçersin; Ayarlar > Güvenlik'teki ana anahtar kapalıyken kimse onaysız giremez.
 - Onaysız bir bağlantı açıldığında bildirim çıkar ve bağlantı çubuğundan her an kesebilirsin.
+- Pencereyi kapatınca PeerDesk saatin yanındaki simgelerde çalışmaya devam eder; istekler yine ulaşır. Tamamen kapatmak için simgeye sağ tıklayıp Çık'a bas.
+- PeerDesk ikinci kez açılmaz; zaten çalışıyorsa penceresi öne gelir.
+- Bağlanılan taraf klavyede yazarken de karşı tarafın kontrolü kısa süre durur, sadece fareyle değil.
+- Süren dosya aktarımları iki taraftan da iptal edilebilir; dosya izni kapatılınca süren aktarımlar da durur.
 
 ## 0.5.6
 

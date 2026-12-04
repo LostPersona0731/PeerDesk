@@ -1,6 +1,7 @@
 mod autostart;
 mod core;
 mod settings;
+mod tray;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -238,6 +239,12 @@ fn set_autostart(on: bool) -> R<bool> {
     Ok(autostart::enabled())
 }
 
+/// Stop a running file transfer: `dir` "out" (sending) or "in" (receiving).
+#[tauri::command]
+async fn cancel_file(core: State<'_, Arc<Core>>, id: u64, dir: String) -> R<()> {
+    core.cancel_file(id, &dir).await.map_err(err)
+}
+
 /// Show the downloads folder in Explorer.
 #[tauri::command]
 fn open_downloads(core: State<'_, Arc<Core>>) -> R<()> {
@@ -262,17 +269,35 @@ pub fn run() {
     #[cfg(windows)]
     peerdesk_input::enable_dpi_awareness();
 
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // One PeerDesk per user: starting it again (e.g. while it waits in the
+    // tray) brings the running one forward instead of a second copy with the
+    // same ID. PEERDESK_INSTANCE allows extra copies with their own profile,
+    // for testing two devices on one computer.
+    if std::env::var_os("PEERDESK_INSTANCE").is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            app.state::<Arc<Core>>().show_main();
+        }));
+    }
+    builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let core = Core::new(app.handle().clone());
             app.manage(core.clone());
+            if let Err(e) = tray::create(app.handle()) {
+                tracing::warn!("tray icon: {e}");
+            }
             autostart::refresh();
             if autostart::launched_at_login()
                 && let Some(w) = app.get_webview_window("main")
             {
-                let _ = w.minimize();
+                // Waits in the tray if it may; otherwise on the taskbar.
+                if core.settings.lock().unwrap().close_to_tray {
+                    let _ = w.hide();
+                } else {
+                    let _ = w.minimize();
+                }
             }
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = core.start_node().await {
@@ -280,6 +305,32 @@ pub fn run() {
                 }
             });
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            let tauri::WindowEvent::CloseRequested { api, .. } = event else {
+                return;
+            };
+            let core = window.state::<Arc<Core>>().inner().clone();
+            if !core.settings.lock().unwrap().close_to_tray {
+                // Quitting: end the session cleanly first.
+                api.prevent_close();
+                tray::quit(window.app_handle());
+                return;
+            }
+            api.prevent_close();
+            // Watching someone in a hidden window makes no sense: leave.
+            if core
+                .session_info()
+                .is_some_and(|s| s.role == core::Role::Viewer)
+            {
+                tauri::async_runtime::spawn(async move {
+                    let _ = core.disconnect().await;
+                });
+            }
+            let _ = window.hide();
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
@@ -305,6 +356,7 @@ pub fn run() {
             send_key,
             send_files,
             answer_files,
+            cancel_file,
             open_downloads,
             get_autostart,
             set_autostart,

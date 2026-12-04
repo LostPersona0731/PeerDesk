@@ -118,7 +118,7 @@
       <div class="stage" id="stage" data-fit="fit">
         <canvas id="screen" tabindex="0"></canvas>
         <div class="stage-msg" id="stage-msg">Görüntü bekleniyor…</div>
-        <div class="stage-busy" id="stage-busy" hidden><i data-icon="mouse" data-size="15"></i>Karşı taraf faresini kullanıyor, kontrol bekliyor…</div>
+        <div class="stage-busy" id="stage-busy" hidden><i data-icon="mouse" data-size="15"></i>Karşı taraf fareyi veya klavyeyi kullanıyor, kontrol bekliyor…</div>
       </div>
       <div class="pill-wrap" id="pill-wrap">
         <div class="pill" id="pill">
@@ -191,8 +191,12 @@
           <div class="set-title">Başlangıç</div>
           <div class="set-group">
             <div class="set-row">
-              <div class="set-text"><strong>Windows açılınca başlat</strong><p>Bilgisayar açıldığında PeerDesk görev çubuğunda küçültülmüş olarak başlar; sana bağlanmak isteyenler beklemez.</p></div>
+              <div class="set-text"><strong>Windows açılınca başlat</strong><p>Bilgisayar açıldığında PeerDesk arka planda başlar; sana bağlanmak isteyenler beklemez.</p></div>
               <label class="switch"><input type="checkbox" id="s-autostart" /><span></span></label>
+            </div>
+            <div class="set-row">
+              <div class="set-text"><strong>Kapatınca arka planda çalışsın</strong><p>Pencereyi kapatınca PeerDesk saatin yanındaki simgelerde bekler, gelen istekler yine ulaşır. Tamamen kapatmak için simgeye sağ tıkla, Çık'a bas.</p></div>
+              <label class="switch"><input type="checkbox" id="s-tray" /><span></span></label>
             </div>
           </div>
 

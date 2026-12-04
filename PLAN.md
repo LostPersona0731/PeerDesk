@@ -251,7 +251,7 @@ cargo build --release -p peerdesk-cli                   # target/release/peerdes
 
 ### Tek bilgisayarda test yöntemi
 
-- İkinci kimlik: `APPDATA` ve `LOCALAPPDATA` ortam değişkenlerini boş bir klasöre yönlendirip CLI'yi veya uygulamayı çalıştır.
+- İkinci kimlik: `APPDATA` ve `LOCALAPPDATA` ortam değişkenlerini boş bir klasöre yönlendirip CLI'yi veya uygulamayı çalıştır. Uygulamada ayrıca `PEERDESK_INSTANCE=1` ver, yoksa tek kopya kuralı ikinci kopyayı kapatır.
 - Uygulama + CLI: `peerdesk listen --yes --allow view,files` (paylaşan) veya `peerdesk connect <ID>` (izleyen; `/move 0.5 0.5`, `/send <yol>` gibi komutlar stdin'den).
 - Arayüzü otomatik sürmek için: `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333` ile başlat, Chrome DevTools Protocol ile `Runtime.evaluate` / `Page.captureScreenshot` kullan. Kullanıcının kendi açık uygulaması varsa ayrıca `WEBVIEW2_USER_DATA_FOLDER` farklı bir klasör olmalı.
 - Çalışan bir `peerdesk-app.exe` derlemeyi kilitler: Windows çalışan exe'nin yeniden adlandırılmasına izin verir, derlemeden önce adını değiştir (kullanıcının açık uygulamasını kapatma).
@@ -268,15 +268,13 @@ cargo build --release -p peerdesk-cli                   # target/release/peerdes
 ### Yapılacaklar (sıradaki sürümler)
 
 1. ~~**Gözetimsiz erişim.**~~ 0.6.0'da yapıldı (parola yerine cihaz anahtarı; bkz. Güvenlik).
-2. **Sistem tepsisi simgesi.** Pencereyi kapatınca uygulama tepsiye iner, arka planda istek beklemeye devam eder. Tepsi menüsü: aç, ID'yi kopyala, çık. Bağlantı varken simge bunu gösterir. Windows'la başlatınca doğrudan tepsiye açılır.
-3. **Klavyede öncelik.** Paylaşan klavyede yazarken de uzaktan girdi dursun (şu an sadece fareye bakılıyor); fare önceliği gibi kısa bir süre sonra kontrol geri gelir.
-4. **Dosya aktarımını iptal etme.** Aktarım listesinde her iki tarafta da iptal düğmesi; paylaşan dosya iznini kapatınca süren aktarımlar da kesilir.
+2. ~~**Sistem tepsisi simgesi.**~~ 0.6.0'da yapıldı: `tray.rs`, kapatınca gizlenir (`close_to_tray`, varsayılan açık), menü: aç / ID'mi kopyala / çık, ipucu bağlı cihazı gösterir, Windows'la başlatınca gizli açılır. Tek kopya: `tauri-plugin-single-instance` (ikinci açılış penceresi öne getirir).
+3. ~~**Klavyede öncelik.**~~ 0.6.0'da yapıldı: `LocalInputWatch` fareyle birlikte `WH_KEYBOARD_LL` de dinler (`LLKHF_INJECTED` olmayan tuşlar).
+4. ~~**Dosya aktarımını iptal etme.**~~ 0.6.0'da yapıldı: `cancel_file` komutu, mevcut `FileCancel` mesajı (protokol değişmedi). Teklif numaraları host'ta tek, izleyende çift: iptal yön karışmaz. Dosya izni kapanınca `cancel_all_files`.
 
 ### Bilinen eksikler / sıradaki küçük işler
 
-- Paylaşan dosya iznini kapatınca o an süren aktarım kesilmez, sadece yenileri engellenir.
 - Host çubuğu sabit genişlikte; çok uzun cihaz adları kısaltılır.
-- Paylaşanın öncelik özelliği sadece fareye bakar; paylaşan klavyede yazarken uzaktan girdi durmaz.
 - İzleyen taraf sesi kendi ayarından (Ayarlar → Medya) tamamen kapatabilir, oturum içinde ayrı sessize alma düğmesi yok.
 - Uygulama tek oturum destekler (aynı anda bir bağlantı).
 

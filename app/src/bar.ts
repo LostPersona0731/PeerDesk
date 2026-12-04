@@ -56,7 +56,7 @@ function render() {
   $("#hb-dot").classList.toggle("on", watching);
   // Only the name is shown; the state is in the dot's tooltip.
   $("#hb-dot").title = local
-    ? "fareyi sen kullanıyorsun"
+    ? "fareyi veya klavyeyi sen kullanıyorsun"
     : !watching
       ? "bağlı"
       : session.granted.control
