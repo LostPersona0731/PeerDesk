@@ -678,6 +678,18 @@ impl Core {
     }
 
     async fn handle(self: &Arc<Self>, a: &Arc<Active>, msg: ControlMessage) -> Result<()> {
+        // Act only on what the peer's role may send: a host must never start
+        // our screen share or drive our mouse and keyboard, and a viewer must
+        // never change its own permissions. An honest peer never trips this.
+        let allowed = match a.role {
+            Role::Host => msg.sent_by().viewer_may_send(),
+            Role::Viewer => msg.sent_by().host_may_send(),
+        };
+        if !allowed {
+            let what: String = format!("{msg:?}").chars().take(60).collect();
+            tracing::warn!("ignored a message the peer may not send: {what}");
+            return Ok(());
+        }
         let s = &a.session;
         match msg {
             ControlMessage::Ping { nonce } => s.send(&ControlMessage::Pong { nonce }).await?,
@@ -917,6 +929,7 @@ impl Core {
 
     pub async fn send_input(&self, events: Vec<InputEvent>) -> Result<()> {
         let a = self.active()?;
+        anyhow::ensure!(a.role == Role::Viewer, "not viewing");
         for ev in events {
             a.session.send(&ControlMessage::Input(ev)).await?;
         }
@@ -1147,7 +1160,8 @@ impl Core {
 impl Active {
     #[cfg(windows)]
     fn apply_input(&self, ev: InputEvent) {
-        if !self.session.granted().control {
+        // Only the shared side ever applies remote input.
+        if self.role != Role::Host || !self.session.granted().control {
             return;
         }
         let mut guard = self.input.lock().unwrap();

@@ -358,7 +358,7 @@ async fn listen(ctx: &Arc<Ctx>, stdin: Stdin, auto_accept: bool, allow: Permissi
             describe_permissions(granted)
         );
         // One peer at a time for the test tool.
-        if let Err(e) = chat(ctx.clone(), session, stdin.clone(), Plan::default()).await {
+        if let Err(e) = chat(ctx.clone(), session, stdin.clone(), Plan::default(), true).await {
             eprintln!("session ended: {e:#}");
         }
         println!("\nwaiting for connections...");
@@ -387,7 +387,7 @@ async fn connect(ctx: &Arc<Ctx>, peer: NodeId, plan: Plan, stdin: Stdin) -> Resu
         session.peer_name().unwrap_or("unnamed device"),
         describe_permissions(session.granted())
     );
-    chat(ctx.clone(), session, stdin, plan).await
+    chat(ctx.clone(), session, stdin, plan, false).await
 }
 
 fn parse_permissions(list: &[String]) -> Result<Permissions> {
@@ -439,6 +439,9 @@ struct Transfers {
 struct Chat {
     ctx: Arc<Ctx>,
     session: Arc<Session>,
+    /// We accepted the peer (`listen`): it watches and may control us.
+    /// Otherwise we connected and are the viewer.
+    hosting: bool,
     transfers: Mutex<Transfers>,
     start: Instant,
     /// Set when every outgoing transfer finished (for `--exit-after-send`).
@@ -453,7 +456,13 @@ struct Chat {
 }
 
 /// Single reader for all control messages; the terminal is the writer.
-async fn chat(ctx: Arc<Ctx>, session: Session, stdin: Stdin, plan: Plan) -> Result<()> {
+async fn chat(
+    ctx: Arc<Ctx>,
+    session: Session,
+    stdin: Stdin,
+    plan: Plan,
+    hosting: bool,
+) -> Result<()> {
     let Plan {
         pings,
         send,
@@ -464,6 +473,7 @@ async fn chat(ctx: Arc<Ctx>, session: Session, stdin: Stdin, plan: Plan) -> Resu
     let chat = Arc::new(Chat {
         ctx,
         session: Arc::new(session),
+        hosting,
         transfers: Mutex::new(Transfers::default()),
         start: Instant::now(),
         all_sent: tokio::sync::Notify::new(),
@@ -590,7 +600,7 @@ impl Chat {
 
     /// Apply remote input, if the peer is allowed to control this machine.
     fn on_input(&self, ev: InputEvent) {
-        if !self.session.granted().control {
+        if !self.hosting || !self.session.granted().control {
             self.input_error_once("peer sent input but has no control permission");
             return;
         }
@@ -720,6 +730,17 @@ impl Chat {
     }
 
     async fn handle(self: Arc<Self>, msg: ControlMessage) -> Result<()> {
+        // Only what the peer's role may send: a host cannot make us share our
+        // screen or take input, a viewer cannot raise its own permissions.
+        let allowed = if self.hosting {
+            msg.sent_by().viewer_may_send()
+        } else {
+            msg.sent_by().host_may_send()
+        };
+        if !allowed {
+            println!("! ignored a message the peer may not send");
+            return Ok(());
+        }
         match msg {
             ControlMessage::Text(t) => println!("< {t}"),
             ControlMessage::PermissionsChanged(p) => {
