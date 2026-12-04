@@ -38,6 +38,8 @@ const P: Record<string, string> = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 13h10l1-13M9 7V4h6v3"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
+  "hide-down": '<path d="m7 7 5 5 5-5M7 13l5 5 5-5"/>',
+  "show-up": '<path d="m7 11 5-5 5 5M7 17l5-5 5 5"/>',
   sparkle: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6.3 6.3l2.5 2.5M15.2 15.2l2.5 2.5M6.3 17.7l2.5-2.5M15.2 8.8l2.5-2.5"/>',
 };
 

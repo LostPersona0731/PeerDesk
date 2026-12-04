@@ -310,6 +310,19 @@ body.bar-window { background: transparent; }
 .hb-text { display: grid; min-width: 0; line-height: 1.2; }
 .hb-text strong { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hb-text small { font-size: 11px; color: var(--muted); white-space: nowrap; }
+/* The bar tucked away: a small tab at the bottom edge that opens it again. */
+.bar-tab {
+  position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 0;
+  background: rgb(15 16 23 / .97); border: 1px solid var(--border-hi); border-bottom: 0;
+  border-radius: 10px 10px 0 0; color: var(--muted); cursor: pointer;
+}
+.bar-tab:hover { color: var(--text); background: rgb(28 30 42 / .98); }
+.bar-tab .live-dot { width: 7px; height: 7px; }
+.bar-tab.in-viewer {
+  inset: auto; left: 50%; bottom: 0; transform: translateX(-50%); z-index: 6;
+  width: 64px; height: 20px; opacity: .55; transition: opacity .15s;
+}
+.bar-tab.in-viewer:hover { opacity: 1; }
 .live-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--faint); }
 .live-dot.on { background: var(--green); box-shadow: 0 0 0 0 rgb(52 211 153 / .5); animation: live 1.6s infinite; }
 @keyframes live { 100% { box-shadow: 0 0 0 7px rgb(52 211 153 / 0); } }
@@ -330,7 +343,7 @@ body.bar-window { background: transparent; }
 .stage[data-fit="original"] canvas { position: static; }
 .stage-msg { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); pointer-events: none; }
 .stage-busy {
-  position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px;
+  position: absolute; left: 50%; bottom: 30px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px;
   padding: 8px 14px; border-radius: 10px; font-size: 12.5px; pointer-events: none;
   background: rgb(15 16 23 / .9); border: 1px solid rgb(245 185 74 / .4); color: var(--amber);
 }

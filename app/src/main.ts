@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { hydrateIcons, icon } from "./icons";
+import { barName } from "./names";
 import { checkForUpdate, showWhatsNew } from "./update";
 import { type Fit, Viewer } from "./viewer";
 
@@ -671,7 +672,9 @@ listen<SessionInfo>("session-started", async ({ payload }) => {
   screen = null;
   stats = null;
   if (payload.role === "viewer") {
-    $("#v-peer").textContent = nameOf(payload.peer, payload.peer_name);
+    const peerName = nameOf(payload.peer, payload.peer_name);
+    $("#v-peer").textContent = barName(peerName);
+    $("#v-peer").title = peerName;
     $("#v-files").hidden = !payload.granted.file_transfer;
     $("#stage-msg").textContent = payload.granted.view ? "Görüntü bekleniyor…" : "Ekran izni verilmedi.";
     $("#stage-msg").hidden = false;
@@ -680,7 +683,7 @@ listen<SessionInfo>("session-started", async ({ payload }) => {
     viewer.attachInput();
     viewer.setFit(currentFit());
     viewer.onFirstFrame = () => ($("#stage-msg").hidden = true);
-    showPill(4000);
+    if (!pillTucked) showPill(4000);
     if (payload.granted.view) {
       try {
         await viewer.start(0);
@@ -850,8 +853,26 @@ function showPill(ms = 2000) {
   }, ms);
 }
 window.addEventListener("mousemove", (e) => {
-  if (session?.role === "viewer" && e.clientY < 70) showPill();
+  if (session?.role === "viewer" && !pillTucked && e.clientY < 70) showPill();
 });
+
+// Some people want the whole screen: the bar then waits as a small tab at
+// the bottom until they open it again. Remembered for later sessions.
+let pillTucked = localStorage.getItem("pill-tucked") === "1";
+function tuckPill(on: boolean) {
+  pillTucked = on;
+  localStorage.setItem("pill-tucked", on ? "1" : "0");
+  $("#v-tab").hidden = !on;
+  if (on) {
+    clearTimeout(pillTimer);
+    pillWrap.classList.remove("show");
+    (document.activeElement as HTMLElement | null)?.blur();
+    $<HTMLCanvasElement>("#screen").focus();
+  } else showPill();
+}
+$("#v-hide").onclick = () => tuckPill(true);
+$("#v-tab").onclick = () => tuckPill(false);
+$("#v-tab").hidden = !pillTucked;
 pillWrap.addEventListener("mouseenter", () => showPill());
 for (const sel of pillWrap.querySelectorAll("select")) {
   // Leaving a menu returns the keyboard to the remote screen.

@@ -4,6 +4,12 @@ Her sürümün maddeleri, uygulamanın açılışta gösterdiği "Güncelleme ge
 penceresinde ve GitHub sürüm notlarında aynen görünür. Kısa tut: madde başına
 bir cümle, `- ` ile başlasın.
 
+## 0.5.5
+
+- Kontrol sendeyken karşı taraf faresini kullanırsa imlecini artık görürsün.
+- Üstteki barlarda cihaz adı en fazla 5 harf görünür; tamamı üzerine gelince yazar.
+- Üstteki bar aşağı gizlenebilir: bardaki ok düğmesine bas, alttaki küçük sekmeden geri aç. Her iki tarafta da var.
+
 ## 0.5.0
 
 - Ayarlar > Cihaz'a "Windows açılınca başlat" geldi: açıkken PeerDesk bilgisayar açılınca küçültülmüş olarak başlar.
