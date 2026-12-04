@@ -264,6 +264,13 @@ cargo build --release -p peerdesk-cli                   # target/release/peerdes
 - Yayın: `v*` etiketi gönderilince `.github/workflows/release.yml` (tauri-action) derler, imzalar, bu reponun Releases'ine yükler. Repo gizli değeri: `TAURI_SIGNING_PRIVATE_KEY` (yükleme için yerleşik `GITHUB_TOKEN` yeter). İndirme sayfası `shadow-lo/PeerDesk-releases`: aynı iş akışı kurulum dosyasını oraya da `PeerDesk-setup.exe` adıyla kopyalar; bunun için `RELEASES_TOKEN` gizli değeri gerekir (yoksa adım atlanır).
 - İmza anahtarı repoda değil, kullanıcının bilgisayarında (`%USERPROFILE%\.peerdesk-signing\updater.key`). Kaybolursa kurulu uygulamalar güncellenemez.
 
+### Yapılacaklar (sıradaki sürümler)
+
+1. **Gözetimsiz erişim.** Seçilen cihazlar, ayrı bir erişim parolasıyla, karşıda kimse onay vermeden bağlanabilsin. Varsayılan kapalı; açıkken hangi cihazların onaysız girebileceği ve hangi izinlerle girebileceği listede görünür, tek tıkla geri alınır. "Windows açılınca başlat" ile birlikte boş bilgisayara erişimi sağlar.
+2. **Sistem tepsisi simgesi.** Pencereyi kapatınca uygulama tepsiye iner, arka planda istek beklemeye devam eder. Tepsi menüsü: aç, ID'yi kopyala, çık. Bağlantı varken simge bunu gösterir. Windows'la başlatınca doğrudan tepsiye açılır.
+3. **Klavyede öncelik.** Paylaşan klavyede yazarken de uzaktan girdi dursun (şu an sadece fareye bakılıyor); fare önceliği gibi kısa bir süre sonra kontrol geri gelir.
+4. **Dosya aktarımını iptal etme.** Aktarım listesinde her iki tarafta da iptal düğmesi; paylaşan dosya iznini kapatınca süren aktarımlar da kesilir.
+
 ### Bilinen eksikler / sıradaki küçük işler
 
 - Paylaşan dosya iznini kapatınca o an süren aktarım kesilmez, sadece yenileri engellenir.
