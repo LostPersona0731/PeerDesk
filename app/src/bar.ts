@@ -3,6 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { hydrateIcons } from "./icons";
 import { barName } from "./names";
 
@@ -53,8 +54,8 @@ function render() {
         : `${PERM_NAMES[k]} kapalı. Açmak için tıkla.`;
   }
   $("#hb-dot").classList.toggle("on", watching);
-  $("#hb-tab-dot").classList.toggle("on", watching);
-  $("#hb-state").textContent = local
+  // Only the name is shown; the state is in the dot's tooltip.
+  $("#hb-dot").title = local
     ? "fareyi sen kullanıyorsun"
     : !watching
       ? "bağlı"
@@ -78,18 +79,8 @@ for (const el of document.querySelectorAll<HTMLButtonElement>("[data-hperm]")) {
 }
 $("#hb-disconnect").onclick = () => invoke("disconnect").catch(() => {});
 
-// Tuck the bar away to a small tab at the bottom of the screen and back.
-async function collapse(on: boolean) {
-  try {
-    await invoke("set_bar_collapsed", { collapsed: on });
-  } catch (e) {
-    return console.warn(e);
-  }
-  $(".host-bar").hidden = on;
-  $("#hb-tab").hidden = !on;
-}
-$("#hb-hide").onclick = () => collapse(true);
-$("#hb-tab").onclick = () => collapse(false);
+// Like any app: down to its own taskbar button, back with a click there.
+$("#hb-hide").onclick = () => getCurrentWindow().minimize().catch((e) => console.warn(e));
 
 listen<Permissions>("permissions", ({ payload }) => {
   if (session) session.granted = payload;

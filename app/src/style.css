@@ -307,9 +307,7 @@ body.bar-window { background: transparent; }
 }
 .hb-peer { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; height: 100%; padding-left: 6px; cursor: grab; }
 .hb-peer * { pointer-events: none; }
-.hb-text { display: grid; min-width: 0; line-height: 1.2; }
-.hb-text strong { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hb-text small { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.hb-name { font-size: 13px; font-weight: 600; white-space: nowrap; margin-top: 2px; }
 /* The bar tucked away: a small tab at the bottom edge that opens it again. */
 .bar-tab {
   position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 0;

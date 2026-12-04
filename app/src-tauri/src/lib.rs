@@ -162,11 +162,6 @@ fn show_main(core: State<'_, Arc<Core>>) {
 }
 
 #[tauri::command]
-fn set_bar_collapsed(core: State<'_, Arc<Core>>, collapsed: bool) -> R<()> {
-    core.set_bar_collapsed(collapsed).map_err(err)
-}
-
-#[tauri::command]
 async fn send_pointer(core: State<'_, Arc<Core>>, x: f32, y: f32, visible: bool) -> R<()> {
     core.send_pointer(x, y, visible).await.map_err(err)
 }
@@ -286,7 +281,6 @@ pub fn run() {
             cancel_connect,
             session_info,
             show_main,
-            set_bar_collapsed,
             send_pointer,
             disconnect,
             start_view,

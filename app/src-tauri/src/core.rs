@@ -78,13 +78,10 @@ pub struct Core {
     next_id: AtomicU64,
     /// Fires to give up the connection request in progress.
     cancel_connect: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-    /// Where the host bar was before it was tucked away to the bottom edge.
-    bar_pos: Mutex<Option<tauri::PhysicalPosition<i32>>>,
 }
 
-/// Host bar size, open and tucked away (logical pixels).
-const BAR_SIZE: (f64, f64) = (380.0, 52.0);
-const BAR_TAB_SIZE: (f64, f64) = (84.0, 26.0);
+/// Host bar size (logical pixels).
+const BAR_SIZE: (f64, f64) = (340.0, 52.0);
 
 /// Window labels: the small bar shown while someone is connected to us, and
 /// the viewer's pointer drawn on our screen.
@@ -137,7 +134,6 @@ impl Core {
             active: Mutex::new(None),
             next_id: AtomicU64::new(1),
             cancel_connect: Mutex::new(None),
-            bar_pos: Mutex::new(None),
         })
     }
 
@@ -459,18 +455,18 @@ impl Core {
         if self.app.get_webview_window(BAR_WINDOW).is_some() {
             return;
         }
-        *self.bar_pos.lock().unwrap() = None;
         let (w, h) = BAR_SIZE;
         let mut b =
             WebviewWindowBuilder::new(&self.app, BAR_WINDOW, WebviewUrl::App("bar.html".into()))
-                .title("PeerDesk")
+                .title("PeerDesk bağlantısı")
                 .inner_size(w, h)
                 .resizable(false)
                 .decorations(false)
                 .transparent(true)
                 .shadow(false)
                 .always_on_top(true)
-                .skip_taskbar(true)
+                // Its own taskbar button: minimized there, back with a click.
+                .skip_taskbar(false)
                 .focused(false);
         if let Ok(Some(m)) = self.app.primary_monitor() {
             let sf = m.scale_factor();
@@ -482,36 +478,6 @@ impl Core {
             Ok(win) => exclude_from_capture(&win, true),
             Err(e) => tracing::warn!("host bar: {e}"),
         }
-    }
-
-    /// Tuck the host bar away as a small tab at the bottom of its screen, or
-    /// bring it back to where it was.
-    pub fn set_bar_collapsed(&self, collapsed: bool) -> Result<()> {
-        let w = self
-            .app
-            .get_webview_window(BAR_WINDOW)
-            .context("no host bar")?;
-        if collapsed {
-            let m = w.current_monitor()?.context("no monitor")?;
-            let mut pos = self.bar_pos.lock().unwrap();
-            if pos.is_none() {
-                *pos = Some(w.outer_position()?);
-            }
-            let sf = m.scale_factor();
-            let area = m.work_area();
-            let (tw, th) = BAR_TAB_SIZE;
-            w.set_size(tauri::LogicalSize::new(tw, th))?;
-            let x = f64::from(area.position.x) + (f64::from(area.size.width) - tw * sf) / 2.0;
-            let y = f64::from(area.position.y) + f64::from(area.size.height) - th * sf;
-            w.set_position(tauri::PhysicalPosition::new(x as i32, y as i32))?;
-        } else {
-            let (bw, bh) = BAR_SIZE;
-            w.set_size(tauri::LogicalSize::new(bw, bh))?;
-            if let Some(p) = self.bar_pos.lock().unwrap().take() {
-                w.set_position(p)?;
-            }
-        }
-        Ok(())
     }
 
     /// Draw (or hide) the viewer's pointer on our screen. Only while the viewer

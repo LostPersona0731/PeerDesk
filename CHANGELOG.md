@@ -4,6 +4,11 @@ Her sürümün maddeleri, uygulamanın açılışta gösterdiği "Güncelleme ge
 penceresinde ve GitHub sürüm notlarında aynen görünür. Kısa tut: madde başına
 bir cümle, `- ` ile başlasın.
 
+## 0.5.6
+
+- Bağlanılan taraftaki bar sadeleşti: sadece cihaz adı yazar.
+- Bardaki küçült düğmesi barı görev çubuğuna indirir; görev çubuğundaki PeerDesk bağlantısı simgesinden geri açılır.
+
 ## 0.5.5
 
 - Kontrol sendeyken karşı taraf faresini kullanırsa imlecini artık görürsün.
