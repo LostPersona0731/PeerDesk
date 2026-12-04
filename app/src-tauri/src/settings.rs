@@ -2,10 +2,11 @@
 
 use std::path::PathBuf;
 
+use peerdesk_proto::Permissions;
 use serde::{Deserialize, Serialize};
 
 /// A device we connected to or that connected to us.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Device {
     pub id: String,
     /// Name the user gave it here; empty = use `remote_name`.
@@ -20,6 +21,10 @@ pub struct Device {
     /// Pinned devices always stay in the list.
     #[serde(default)]
     pub pinned: bool,
+    /// Unattended access: may connect without anyone here approving, with
+    /// at most these permissions. Only while `Settings::unattended` is on.
+    #[serde(default)]
+    pub unattended: Option<Permissions>,
 }
 
 /// Old address book entry (settings written before devices existed).
@@ -39,6 +44,8 @@ pub struct Settings {
     /// Only devices from `devices` may send connection requests; everyone
     /// else is turned away without asking.
     pub restricted: bool,
+    /// Master switch for unattended access (see `Device::unattended`).
+    pub unattended: bool,
     /// Introduce ourselves with the Windows computer name.
     pub use_system_name: bool,
     /// Our own name when `use_system_name` is off.
@@ -68,6 +75,7 @@ impl Default for Settings {
             relay_url: String::new(),
             private_mode: false,
             restricted: false,
+            unattended: false,
             use_system_name: true,
             device_name: String::new(),
             name_set: false,
@@ -118,9 +126,8 @@ impl Settings {
                 s.devices.push(Device {
                     id: c.id,
                     name: c.name,
-                    remote_name: String::new(),
-                    last_seen: 0,
                     pinned: true,
+                    ..Device::default()
                 });
             }
         }
@@ -166,10 +173,7 @@ impl Settings {
             None => {
                 self.devices.push(Device {
                     id: id.to_string(),
-                    name: String::new(),
-                    remote_name: String::new(),
-                    last_seen: 0,
-                    pinned: false,
+                    ..Device::default()
                 });
                 self.devices.len() - 1
             }
@@ -189,10 +193,7 @@ impl Settings {
             None => {
                 self.devices.push(Device {
                     id: id.to_string(),
-                    name: String::new(),
-                    remote_name: String::new(),
-                    last_seen: 0,
-                    pinned: false,
+                    ..Device::default()
                 });
                 self.devices.len() - 1
             }
@@ -205,6 +206,30 @@ impl Settings {
             d.pinned = p;
         }
         self.prune();
+    }
+
+    /// Give a listed device unattended access (`Some`), or take it away.
+    /// Such a device is pinned, so it never drops out of the history.
+    pub fn set_unattended(&mut self, id: &str, allowed: Option<Permissions>) -> anyhow::Result<()> {
+        let d = self
+            .devices
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or_else(|| anyhow::anyhow!("unknown device"))?;
+        d.unattended = allowed.map(|p| Permissions { view: true, ..p });
+        if d.unattended.is_some() {
+            d.pinned = true;
+        }
+        Ok(())
+    }
+
+    /// What `peer` may do without approval, if unattended access is on and
+    /// this device has it.
+    pub fn unattended_for(&self, peer: &str) -> Option<Permissions> {
+        if !self.unattended {
+            return None;
+        }
+        self.devices.iter().find(|d| d.id == peer)?.unattended
     }
 
     pub fn remove_device(&mut self, id: &str) {
@@ -256,6 +281,33 @@ mod tests {
         }
         assert_eq!(s.devices[0].name, "Annem");
         assert!(s.devices[0].pinned);
+    }
+
+    #[test]
+    fn unattended_needs_master_switch_and_device() {
+        let mut s = Settings::default();
+        s.touch_device("friend", None);
+        let p = Permissions {
+            control: true,
+            ..Permissions::default()
+        };
+        assert!(s.set_unattended("stranger", Some(p)).is_err());
+        s.set_unattended("friend", Some(p)).unwrap();
+        let d = s.devices.iter().find(|d| d.id == "friend").unwrap();
+        assert!(d.pinned && d.unattended.unwrap().view);
+        // Off by default: the device list alone lets nobody in.
+        assert_eq!(s.unattended_for("friend"), None);
+        s.unattended = true;
+        assert_eq!(s.unattended_for("friend").map(|p| p.control), Some(true));
+        assert_eq!(s.unattended_for("stranger"), None);
+        s.set_unattended("friend", None).unwrap();
+        assert_eq!(s.unattended_for("friend"), None);
+        // Renaming or pinning keeps the access.
+        s.set_unattended("friend", Some(p)).unwrap();
+        s.update_device("friend", Some("Ev".into()), Some(false));
+        assert!(s.unattended_for("friend").is_some());
+        s.remove_device("friend");
+        assert_eq!(s.unattended_for("friend"), None);
     }
 
     #[test]

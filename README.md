@@ -42,7 +42,7 @@ Karşı tarafın ID'sini yaz, o onaylasın, bağlan. Arada şirket sunucusu yok,
   </tr>
   <tr>
     <td><b>Paylaşırken.</b> İzinleri istediğin an değiştir, kapattığın şey hemen durur.</td>
-    <td><b>Ayarlar.</b> Cihaz adı, Windows açılınca başlatma, ID yenileme, kısıtlı istek modu, IP gizleme, kendi röle sunucun, görüntü/ses ve indirme klasörü.</td>
+    <td><b>Ayarlar.</b> Cihaz adı, Windows açılınca başlatma, gözetimsiz erişim, ID yenileme, kısıtlı istek modu, IP gizleme, kendi röle sunucun, görüntü/ses ve indirme klasörü.</td>
   </tr>
 </table>
 
@@ -75,7 +75,8 @@ Ağ katmanı [Iroh](https://iroh.computer) (QUIC + TLS 1.3). Varsayılan olarak 
 
 ## Güvenlik ve gizlilik
 
-- **Onaysız bağlantı yok.** Her bağlantı ekranda onay ister.
+- **Onaysız bağlantı yok.** Her bağlantı ekranda onay ister. Tek istisna, kendin açtığın gözetimsiz erişim.
+- **Gözetimsiz erişim.** İstersen seçtiğin cihazlar, sen başında değilken de onay beklemeden bağlanır; her cihaz için neleri kullanabileceğini sen seçersin. Varsayılan kapalı. Cihaz, ID'sinin arkasındaki anahtarla tanınır; başkası onun yerine geçemez.
 - **Kısıtlı istek modu.** Açıkken sadece daha önce bağlandığın ya da listene eklediğin cihazlar istek atabilir; diğerleri otomatik reddedilir.
 - **ID yenileme.** ID'n başkasının eline geçtiyse Ayarlar'dan yenilersin; eski ID'nin anahtarı silinir ve ona gönderilen istekler hiçbir yere ulaşmaz.
 - **Cihaz adı.** Bağlantı isteklerinde ve geçmişte uzun ID yerine cihaz adı görünür. Gizli mod açıkken adın kimseye gönderilmez.

@@ -103,6 +103,20 @@ async fn update_device(
     Ok(devices)
 }
 
+/// Give a device unattended access with at most `permissions`, or take it
+/// away (`None`).
+#[tauri::command]
+fn set_unattended(
+    core: State<'_, Arc<Core>>,
+    id: String,
+    permissions: Option<Permissions>,
+) -> R<Vec<Device>> {
+    let mut s = core.settings.lock().unwrap();
+    s.set_unattended(&id, permissions).map_err(err)?;
+    s.save().map_err(err)?;
+    Ok(s.devices.clone())
+}
+
 #[tauri::command]
 async fn remove_device(core: State<'_, Arc<Core>>, id: String) -> R<Vec<Device>> {
     let devices = {
@@ -273,6 +287,7 @@ pub fn run() {
             save_settings,
             update_device,
             remove_device,
+            set_unattended,
             node_info,
             start_node,
             regenerate_id,

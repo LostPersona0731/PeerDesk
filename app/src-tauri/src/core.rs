@@ -250,6 +250,28 @@ impl Core {
             });
             return;
         }
+        // Unattended access: a device the user listed for it gets in without
+        // a question, with at most what was allowed for it. Its identity is
+        // the key behind its ID, so nobody else can pose as it.
+        let peer = incoming.peer().to_string();
+        let allowed = self.settings.lock().unwrap().unattended_for(&peer);
+        if let Some(allowed) = allowed {
+            let me = self.clone();
+            tauri::async_runtime::spawn(async move {
+                let requested = incoming.requested;
+                let granted = peerdesk_net::intersect(allowed, requested);
+                let name = me.settings.lock().unwrap().my_name();
+                match incoming.accept(granted, name).await {
+                    Ok(session) => {
+                        tracing::info!("unattended session from {peer}");
+                        me.start_session(session, Role::Host, requested).await;
+                        me.emit("unattended-session", peer);
+                    }
+                    Err(e) => tracing::warn!("unattended session failed: {e:#}"),
+                }
+            });
+            return;
+        }
         let request_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let event = IncomingEvent {
             request_id,

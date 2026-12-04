@@ -4,6 +4,12 @@ Her sürümün maddeleri, uygulamanın açılışta gösterdiği "Güncelleme ge
 penceresinde ve GitHub sürüm notlarında aynen görünür. Kısa tut: madde başına
 bir cümle, `- ` ile başlasın.
 
+## 0.6.0
+
+- Gözetimsiz erişim geldi: seçtiğin cihazlar, sen başında değilken de onay beklemeden bağlanabilir.
+- Hangi cihazın onaysız girebileceğini ve neleri kullanabileceğini cihazın kalemine basarak seçersin; Ayarlar > Güvenlik'teki ana anahtar kapalıyken kimse onaysız giremez.
+- Onaysız bir bağlantı açıldığında bildirim çıkar ve bağlantı çubuğundan her an kesebilirsin.
+
 ## 0.5.6
 
 - Bağlanılan taraftaki bar sadeleşti: sadece cihaz adı yazar.

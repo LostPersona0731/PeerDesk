@@ -111,6 +111,7 @@ Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışı
 - **İmleç**: izleyen kontrol ederken WGC imleç çizmez (iki imleç görünmesin); izin değişince yakalama aynı kare yuvasına yeniden başlatılır (`Capturer::restart`). İzleyen kontrolsüzken onun faresi paylaşan tarafta `pointer` penceresiyle çizilir (tıklama geçirir, yakalamadan hariç).
 - **Paylaşanın önceliği**: `peerdesk_input::LocalMouseWatch` (WH_MOUSE_LL kancası, `LLMHF_INJECTED` olmayan olaylar) paylaşanın fare kullanımını izler; son 1,5 sn içinde kullandıysa `Injector` uzaktan girdiyi atar (sadece bırakmalar geçer), izleyene `HostBusy` gider.
 - Paylaşanın bütün PeerDesk pencereleri (ana, `hostbar`, `pointer`) oturum boyunca yakalamadan hariçtir.
+- **Gözetimsiz erişim** (0.6.0): `Settings.unattended` ana anahtarı açıksa ve `Device.unattended = Some(izinler)` ise istek onay penceresine gitmeden kabul edilir; verilen izin `intersect(izinler, istenen)`. Kimlik doğrulama iroh anahtarıyla (ID = açık anahtar), parola yok, protokol değişmedi. İzin verilen cihaz sabitlenir (geçmişten düşmez); listeden silinince izin de gider. Bağlantı açılınca `unattended-session` olayı ile bildirim çıkar, host çubuğu her zamanki gibi açılır.
 - **Kısıtlı istek modu** (onaydan önce, isteğe bağlı): sadece `devices` listesindeki ID'ler onay penceresine ulaşır, diğerleri `NotAllowed` ile otomatik reddedilir. Liste değişince (bağlantı, silme, ekleme) izin listesi güncellenir. Parola 0.4.0'da kaldırıldı.
 - **ID yenileme**: `identity::regenerate`, düğüm yeniden başlar; eski anahtar silindiği için eski ID'ye hiçbir yoldan ulaşılamaz.
 - **Deneme sınırı**: aynı ID dakikada 5 istek, herkes birlikte dakikada 30.
@@ -266,7 +267,7 @@ cargo build --release -p peerdesk-cli                   # target/release/peerdes
 
 ### Yapılacaklar (sıradaki sürümler)
 
-1. **Gözetimsiz erişim.** Seçilen cihazlar, ayrı bir erişim parolasıyla, karşıda kimse onay vermeden bağlanabilsin. Varsayılan kapalı; açıkken hangi cihazların onaysız girebileceği ve hangi izinlerle girebileceği listede görünür, tek tıkla geri alınır. "Windows açılınca başlat" ile birlikte boş bilgisayara erişimi sağlar.
+1. ~~**Gözetimsiz erişim.**~~ 0.6.0'da yapıldı (parola yerine cihaz anahtarı; bkz. Güvenlik).
 2. **Sistem tepsisi simgesi.** Pencereyi kapatınca uygulama tepsiye iner, arka planda istek beklemeye devam eder. Tepsi menüsü: aç, ID'yi kopyala, çık. Bağlantı varken simge bunu gösterir. Windows'la başlatınca doğrudan tepsiye açılır.
 3. **Klavyede öncelik.** Paylaşan klavyede yazarken de uzaktan girdi dursun (şu an sadece fareye bakılıyor); fare önceliği gibi kısa bir süre sonra kontrol geri gelir.
 4. **Dosya aktarımını iptal etme.** Aktarım listesinde her iki tarafta da iptal düğmesi; paylaşan dosya iznini kapatınca süren aktarımlar da kesilir.

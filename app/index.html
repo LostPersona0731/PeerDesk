@@ -214,12 +214,23 @@
 
         <section class="set-pane" data-pane="security" hidden>
           <h2>Güvenlik</h2>
-          <p class="pane-sub">Kimin istek atabileceği ve bağlantının hangi yoldan gideceği. Her bağlantı yine de senin onayınla açılır.</p>
+          <p class="pane-sub">Kimin istek atabileceği, kimin onaysız girebileceği ve bağlantının hangi yoldan gideceği.</p>
           <div class="set-title">Gelen istekler</div>
           <div class="set-group">
             <div class="set-row">
               <div class="set-text"><strong>Kısıtlı istek modu</strong><p>Sadece daha önce bağlandığın ya da listene eklediğin cihazlar istek atabilir. Diğerlerinin isteği sana sorulmadan reddedilir.</p></div>
               <label class="switch"><input type="checkbox" id="s-restricted" /><span></span></label>
+            </div>
+          </div>
+          <div class="set-title">Gözetimsiz erişim</div>
+          <div class="set-group">
+            <div class="set-row">
+              <div class="set-text"><strong>Seçtiğim cihazlar onaysız bağlanabilsin</strong><p>Bilgisayarın başında kimse yokken de bağlanabilmen için. Sadece aşağıdaki cihazlar, sadece izin verdiğin şeylerle girer; diğer herkes yine onay ister. Cihaz eklemek için ana sayfada cihazın kalemine bas.</p></div>
+              <label class="switch"><input type="checkbox" id="s-unattended" /><span></span></label>
+            </div>
+            <div class="set-row column">
+              <ul class="ua-list" id="s-ua-list"></ul>
+              <p class="set-row-empty" id="s-ua-empty">Henüz onaysız bağlanabilen cihaz yok.</p>
             </div>
           </div>
           <div class="set-title">Ağ</div>
@@ -365,6 +376,16 @@
       <input id="d-name" placeholder="Örn. Annemin bilgisayarı" />
       <label for="d-id">ID</label>
       <input id="d-id" spellcheck="false" />
+      <div class="ua-box">
+        <label class="ua-head"><input type="checkbox" id="d-ua" /> Onaysız bağlanabilsin <span class="muted">(gözetimsiz erişim)</span></label>
+        <div class="ua-perms" id="d-ua-perms">
+          <label><input type="checkbox" data-ua="control" /> Fare ve klavye</label>
+          <label><input type="checkbox" data-ua="file_transfer" /> Dosya aktarımı</label>
+          <label><input type="checkbox" data-ua="clipboard" /> Kopyala / yapıştır</label>
+          <label><input type="checkbox" data-ua="audio" /> Ses</label>
+        </div>
+        <p class="muted small" id="d-ua-note"></p>
+      </div>
       <p class="error" id="d-error" hidden></p>
       <div class="actions">
         <button class="ghost" id="d-cancel">Vazgeç</button>

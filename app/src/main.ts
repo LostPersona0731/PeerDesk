@@ -24,11 +24,14 @@ interface Device {
   remote_name: string;
   last_seen: number;
   pinned: boolean;
+  /** Unattended access: may connect without approval, with these at most. */
+  unattended: Permissions | null;
 }
 interface Settings {
   relay_url: string;
   private_mode: boolean;
   restricted: boolean;
+  unattended: boolean;
   use_system_name: boolean;
   device_name: string;
   name_set: boolean;
@@ -271,8 +274,9 @@ function renderDevices() {
     el.innerHTML = `
       <div class="dev-icon">${icon("monitor", 18)}</div>
       <div class="dev-text"><strong></strong><small></small></div>
+      ${d.unattended ? `<span class="ua-badge ${settings.unattended ? "" : "off"}" title="${settings.unattended ? "Onaysız bağlanabilir" : "Onaysız erişim izni var; gözetimsiz erişim Ayarlar'da kapalı"}">${icon("shield", 15)}</span>` : ""}
       <div class="dev-actions">
-        <button class="icon-btn" data-act="edit" title="Yeniden adlandır">${icon("pencil", 15)}</button>
+        <button class="icon-btn" data-act="edit" title="Ad ve onaysız erişim">${icon("pencil", 15)}</button>
         <button class="icon-btn" data-act="remove" title="Listeden kaldır">${icon("x", 15)}</button>
         <button class="icon-btn pin ${d.pinned ? "on" : ""}" data-act="pin" title="${d.pinned ? "Sabitlemeyi kaldır" : "Sabitle"}">${icon("pin", 16)}</button>
       </div>`;
@@ -328,7 +332,7 @@ async function removeDevice(id: string) {
 
 function editDevice(d?: Device) {
   const dlg = $<HTMLDialogElement>("#device-dlg");
-  $("#d-title").textContent = d ? "Cihazı adlandır" : "Cihaz ekle";
+  $("#d-title").textContent = d ? "Cihaz ayarları" : "Cihaz ekle";
   input("#d-name").value = d?.name ?? "";
   // Our name for it wins; empty falls back to the name the device gave.
   input("#d-name").placeholder = d?.remote_name || "Örn. Annemin bilgisayarı";
@@ -339,9 +343,23 @@ function editDevice(d?: Device) {
   input("#d-id").value = d?.id ?? input("#peer-id").value.trim();
   input("#d-id").disabled = !!d;
   $("#d-error").hidden = true;
+  fillUnattended(d?.unattended ?? null);
   $("#d-save").onclick = async () => {
     const id = input("#d-id").value.trim();
     if (!id) return;
+    const ua = readUnattended();
+    // Letting someone in unasked is a big step: say so once.
+    if (ua && !d?.unattended) {
+      dlg.close();
+      const ok = await confirmAction(
+        "Onaysız erişim verilsin mi?",
+        "Bu cihaz, sen bilgisayarın başında değilken de sorulmadan bağlanabilecek. Sadece güvendiğin kendi cihazların için aç." +
+          (settings.unattended ? "" : " Çalışması için Ayarlar > Güvenlik'te gözetimsiz erişimi de açmalısın."),
+        "Onaysız erişim ver",
+      );
+      dlg.showModal();
+      if (!ok) return;
+    }
     try {
       settings.devices = await invoke<Device[]>("update_device", {
         id,
@@ -349,6 +367,9 @@ function editDevice(d?: Device) {
         // New devices added by hand are pinned, otherwise they would vanish.
         pinned: d ? null : true,
       });
+      if (ua || d?.unattended) {
+        settings.devices = await invoke<Device[]>("set_unattended", { id, permissions: ua });
+      }
       renderDevices();
       dlg.close();
     } catch {
@@ -360,6 +381,63 @@ function editDevice(d?: Device) {
   input("#d-name").focus();
 }
 $("#add-device").onclick = () => editDevice();
+
+// ----- unattended access -----
+
+const uaBoxes = () => [...document.querySelectorAll<HTMLInputElement>("[data-ua]")];
+function fillUnattended(p: Permissions | null) {
+  input("#d-ua").checked = !!p;
+  for (const b of uaBoxes()) b.checked = p ? p[b.dataset.ua as keyof Permissions] : b.dataset.ua === "control";
+  syncUnattendedBox();
+}
+function syncUnattendedBox() {
+  const on = input("#d-ua").checked;
+  $("#d-ua-perms").classList.toggle("disabled", !on);
+  for (const b of uaBoxes()) b.disabled = !on;
+  $("#d-ua-note").textContent = !on
+    ? "Kapalı: bu cihaz her seferinde onay ister."
+    : settings.unattended
+      ? "Ekranını her zaman görebilir; işaretlediklerini de onaysız kullanır."
+      : "Gözetimsiz erişim Ayarlar > Güvenlik'te kapalı; açana kadar bu cihaz da onay ister.";
+}
+input("#d-ua").onchange = syncUnattendedBox;
+function readUnattended(): Permissions | null {
+  if (!input("#d-ua").checked) return null;
+  const p: Permissions = { view: true, control: false, file_transfer: false, clipboard: false, audio: false };
+  for (const b of uaBoxes()) p[b.dataset.ua as keyof Permissions] = b.checked;
+  return p;
+}
+
+const PERM_SHORT: [keyof Permissions, string][] = [
+  ["control", "kontrol"],
+  ["file_transfer", "dosya"],
+  ["clipboard", "pano"],
+  ["audio", "ses"],
+];
+function renderUnattendedList() {
+  const list = $("#s-ua-list");
+  list.replaceChildren();
+  const devices = settings.devices.filter((d) => d.unattended);
+  $("#s-ua-empty").hidden = devices.length > 0;
+  for (const d of devices) {
+    const li = document.createElement("li");
+    li.innerHTML = `${icon("monitor", 15)}<div class="ua-text"><strong></strong><small></small></div><button class="ghost small">Kaldır</button>`;
+    li.querySelector("strong")!.textContent = nameOf(d.id);
+    const perms = PERM_SHORT.filter(([k]) => d.unattended![k]).map(([, v]) => v);
+    li.querySelector("small")!.textContent = `ekran${perms.length ? ", " + perms.join(", ") : ""}`;
+    li.title = d.id;
+    li.querySelector("button")!.onclick = async () => {
+      settings.devices = await invoke<Device[]>("set_unattended", { id: d.id, permissions: null });
+      renderUnattendedList();
+      renderDevices();
+    };
+    list.append(li);
+  }
+}
+
+listen<string>("unattended-session", ({ payload }) => {
+  toast(`${nameOf(payload)} onaysız bağlandı (gözetimsiz erişim).`, 6000);
+});
 $("#d-cancel").onclick = () => $<HTMLDialogElement>("#device-dlg").close();
 
 listen<Device[]>("devices", ({ payload }) => {
@@ -474,6 +552,8 @@ function fillSettings() {
   $("#s-name-row").hidden = settings.use_system_name;
   $("#s-incognito-note").hidden = !settings.incognito;
   input("#s-restricted").checked = settings.restricted;
+  input("#s-unattended").checked = settings.unattended;
+  renderUnattendedList();
   input("#s-private").checked = settings.private_mode;
   input("#s-relay").value = settings.relay_url;
   input("#s-gpu").checked = settings.prefer_gpu;
@@ -493,6 +573,15 @@ input("#s-autostart").onchange = async () => {
     input("#s-autostart").checked = !want;
     toast(String(e));
   }
+};
+
+input("#s-unattended").onchange = async () => {
+  const on = input("#s-unattended").checked;
+  if (on && !settings.devices.some((d) => d.unattended)) {
+    toast("Açıldı. Onaysız bağlanabilecek cihazı ana sayfada cihazın kalemine basarak seç.", 5000);
+  }
+  await saveSettings({ unattended: on });
+  renderDevices();
 };
 
 const bindSwitch = (sel: string, key: "restricted" | "private_mode" | "prefer_gpu" | "audio") => {
