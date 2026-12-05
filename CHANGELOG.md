@@ -1,8 +1,9 @@
 # Değişiklikler
 
 Her sürümün maddeleri, uygulamanın açılışta gösterdiği "Güncelleme geldi"
-penceresinde ve GitHub sürüm notlarında aynen görünür. Kısa tut: madde başına
-bir cümle, `- ` ile başlasın.
+penceresinde aynen görünür. Kısa tut: madde başına bir cümle, `- ` ile
+başlasın. GitHub sürüm sayfaları İngilizce notları CHANGELOG.en.md'den alır;
+iki dosyayı birlikte güncelle.
 
 ## 0.6.0
 

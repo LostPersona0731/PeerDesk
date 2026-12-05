@@ -30,20 +30,25 @@ jobs:
             exit 1
           fi
 
-      # The version's section of CHANGELOG.md becomes the release notes, which
-      # the app shows as "what's new" when it offers the update.
+      # The version's section of CHANGELOG.md (Turkish) goes into latest.json,
+      # which the app shows as "what's new" when it offers the update. The same
+      # section of CHANGELOG.en.md becomes the text of the GitHub release pages.
       - name: Release notes
         id: notes
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
-          awk -v v="$version" '$0 ~ "^## " v "[[:space:]]*$" {f=1; next} /^## / {f=0} f' CHANGELOG.md \
-            | sed '/./,$!d' > notes.md
-          if ! grep -q '^- ' notes.md; then
-            echo "CHANGELOG.md has no items for $version"
-            exit 1
-          fi
-          cat notes.md
+          section() {
+            awk -v v="$version" '$0 ~ "^## " v "[[:space:]]*$" {f=1; next} /^## / {f=0} f' "$1" \
+              | sed '/./,$!d' > "$2"
+            if ! grep -q '^- ' "$2"; then
+              echo "$1 has no items for $version"
+              exit 1
+            fi
+            cat "$2"
+          }
+          section CHANGELOG.md notes.md
+          section CHANGELOG.en.md notes.en.md
           { echo 'body<<NOTES_EOF'; cat notes.md; echo 'NOTES_EOF'; } >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@stable
@@ -77,6 +82,13 @@ jobs:
           prerelease: false
           includeUpdaterJson: true
 
+      # latest.json keeps the Turkish notes for the app; the page shows English.
+      - name: English release page
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --notes-file notes.en.md
+
       # Public download page: copy the installer to shadow-lo/PeerDesk-releases,
       # also as PeerDesk-setup.exe so .../releases/latest/download/PeerDesk-setup.exe
       # always points to the newest one. Needs a RELEASES_TOKEN secret
@@ -91,4 +103,4 @@ jobs:
           cp dist/*-setup.exe dist/PeerDesk-setup.exe
           GH_TOKEN="$RELEASES_TOKEN" gh release create "$GITHUB_REF_NAME" dist/* \
             -R shadow-lo/PeerDesk-releases --title "PeerDesk $GITHUB_REF_NAME" \
-            --notes-file notes.md
+            --notes-file notes.en.md

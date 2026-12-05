@@ -1,0 +1,61 @@
+# Changelog
+
+English release notes, shown on the GitHub release pages. The app itself shows
+the Turkish notes from CHANGELOG.md, so keep both files in step: same versions,
+same items, one sentence per item, starting with `- `.
+
+## 0.6.0
+
+- Unattended access: devices you choose can connect without waiting for approval, even when nobody is at the computer.
+- Pick which device may connect unattended and what it may use from the pencil button on the device; while the master switch in Settings > Security is off, nobody gets in without approval.
+- When an unattended connection opens you get a notification, and you can end it from the connection bar at any time.
+- Closing the window keeps PeerDesk running in the notification area, so requests still reach you. To quit completely, right-click the icon and choose Quit.
+- PeerDesk no longer opens twice; if it is already running, its window comes to the front.
+- Remote control now also pauses briefly while the person at the shared computer types, not only when they move the mouse.
+- Running file transfers can be cancelled from either side, and switching off file transfer stops the ones in progress.
+
+## 0.5.6
+
+- The bar on the shared computer is simpler: it shows only the device name.
+- The bar's minimize button sends it to the taskbar; open it again from the PeerDesk connection button there.
+
+## 0.5.5
+
+- When you have control and the other side uses their mouse, you now see their pointer.
+- Device names on the top bars show at most 5 letters; hover to see the full name.
+- The top bar can be tucked away: press the arrow on the bar and reopen it from the small tab at the bottom. Works on both sides.
+
+## 0.5.0
+
+- New "Start with Windows" option in Settings > Device: PeerDesk starts minimized when the computer starts.
+- If a connection request arrives while PeerDesk is minimized, the window comes to the front so the request isn't missed.
+- Uninstalling PeerDesk also removes its startup entry.
+
+## 0.4.0
+
+- Devices now show by name: connection requests, history and the connection bar show the device name instead of a long ID.
+- Name your device on first start; the Windows name is filled in, or type your own.
+- Incognito mode now hides only the device name.
+- Passwords are gone; restricted request mode replaces them: when on, only devices you know can send requests.
+- You can renew your ID in Settings; the old ID stops working for good.
+- Redesigned settings.
+- The other side's pointer is the size of a real mouse pointer with no label, and stays visible while you use your mouse.
+- After an update, what's new is shown in a window.
+
+## 0.3.0
+
+- While the other side only watches, their mouse shows as a separate pointer on your screen.
+- With control on, moving your own mouse pauses the other side's control; it returns once your mouse has been still for 1.5 seconds.
+- The connection bar is now a small window of its own, so whatever you were doing in the app isn't interrupted.
+- During a connection the home screen is closed to new connections and says you already have one.
+- A connection request closes by itself when the other side gives up, and you can cancel while connecting.
+- Transferred files moved to the sidebar: the history is kept and can be cleared with one click.
+- The update window lists what's new item by item.
+
+## 0.2.0
+
+- During a connection the PeerDesk window is hidden from the other side and cannot be clicked remotely.
+- Giving mouse/keyboard control no longer shows two pointers.
+- Sound is sent with redundancy against losses, and the buffer adapts to the network.
+- Better picture quality and smoothness.
+- Automatic updates.
