@@ -184,8 +184,9 @@ mod imp {
     }
 
     pub fn refresh() {
-        // A development build must not take over the installed app's entry.
-        if cfg!(debug_assertions) {
+        // A development build, or an extra test copy (PEERDESK_INSTANCE, see
+        // lib.rs), must not take over the installed app's entry.
+        if cfg!(debug_assertions) || std::env::var_os("PEERDESK_INSTANCE").is_some() {
             return;
         }
         if let Err(e) = command().and_then(|c| refresh_in(&Keys::live(), &c)) {
