@@ -4,6 +4,10 @@ English release notes, shown on the GitHub release pages. The app itself shows
 the Turkish notes from CHANGELOG.md, so keep both files in step: same versions,
 same items, one sentence per item, starting with `- `.
 
+## 0.6.2
+
+- The Windows key and its shortcuts now work on the computer you control: Win, Win+arrow keys (including moving a window to another screen), Win+D, Alt+Tab, Ctrl+Esc and the like act over there instead of on your own computer.
+
 ## 0.6.1
 
 - Security: the computer you connect to can no longer see your screen or control your computer, even if it runs a modified PeerDesk.

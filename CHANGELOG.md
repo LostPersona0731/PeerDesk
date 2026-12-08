@@ -5,6 +5,10 @@ penceresinde aynen görünür. Kısa tut: madde başına bir cümle, `- ` ile
 başlasın. GitHub sürüm sayfaları İngilizce notları CHANGELOG.en.md'den alır;
 iki dosyayı birlikte güncelle.
 
+## 0.6.2
+
+- Windows tuşu ve kısayolları artık bağlandığın bilgisayarda çalışır: Win, Win+ok tuşları (pencereyi diğer ekrana taşımak dahil), Win+D, Alt+Tab, Ctrl+Esc gibi tuşlar senin bilgisayarında değil karşıda açılır.
+
 ## 0.6.1
 
 - Güvenlik: Bağlandığın bilgisayar değiştirilmiş bir PeerDesk kullansa bile artık senin ekranını göremez ve bilgisayarını kontrol edemez.
