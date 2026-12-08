@@ -233,6 +233,64 @@ impl ControlMessage {
     pub fn decode(bytes: &[u8]) -> Result<Self, ProtoError> {
         Ok(postcard::from_bytes(bytes)?)
     }
+
+    /// Which side may send this message once the session runs. Receivers
+    /// drop the rest, so a modified peer cannot make a viewer share its
+    /// screen or obey input, nor a viewer raise its own permissions.
+    /// Deliberately exhaustive: every new message must be given a side.
+    pub fn sent_by(&self) -> SentBy {
+        match self {
+            Self::Hello { .. }
+            | Self::Accepted { .. }
+            | Self::Join { .. }
+            | Self::Joined
+            | Self::Rejected { .. } => SentBy::Handshake,
+            Self::StartScreen(_)
+            | Self::StopScreen
+            | Self::RequestKeyframe
+            | Self::FrameAck { .. }
+            | Self::Input(_)
+            | Self::ViewerPointer { .. } => SentBy::Viewer,
+            Self::ScreenStarted(_)
+            | Self::ScreenStopped { .. }
+            | Self::HostStats(_)
+            | Self::PermissionsChanged(_)
+            | Self::HostBusy(_) => SentBy::Host,
+            Self::Ping { .. }
+            | Self::Pong { .. }
+            | Self::Text(_)
+            | Self::FileOffer(_)
+            | Self::FileAccept { .. }
+            | Self::FileCancel { .. }
+            | Self::FileDone { .. }
+            | Self::Clipboard(_) => SentBy::Either,
+        }
+    }
+}
+
+/// The side of a session allowed to send a [`ControlMessage`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentBy {
+    /// Doorbell and join handshake only; never valid inside a session.
+    Handshake,
+    /// The viewer: the side that asked to connect and watches.
+    Viewer,
+    /// The host: the side that approved and shares its screen.
+    Host,
+    /// Either side (files, clipboard, text, ping).
+    Either,
+}
+
+impl SentBy {
+    /// May the host send it? (Should a viewer act on it?)
+    pub fn host_may_send(self) -> bool {
+        matches!(self, Self::Host | Self::Either)
+    }
+
+    /// May the viewer send it? (Should a host act on it?)
+    pub fn viewer_may_send(self) -> bool {
+        matches!(self, Self::Viewer | Self::Either)
+    }
 }
 
 #[cfg(test)]
@@ -297,6 +355,76 @@ mod tests {
         for msg in messages {
             let bytes = msg.encode().unwrap();
             assert_eq!(ControlMessage::decode(&bytes).unwrap(), msg);
+        }
+    }
+
+    /// A host must never start the viewer's screen share or drive its input.
+    #[test]
+    fn viewer_only_messages_are_not_taken_from_the_host() {
+        for msg in [
+            ControlMessage::StartScreen(ScreenRequest::default()),
+            ControlMessage::StopScreen,
+            ControlMessage::RequestKeyframe,
+            ControlMessage::FrameAck { seq: 1 },
+            ControlMessage::Input(InputEvent::MouseMove { x: 0.5, y: 0.5 }),
+            ControlMessage::Input(InputEvent::Key {
+                scancode: 0x5B,
+                extended: true,
+                down: true,
+            }),
+            ControlMessage::ViewerPointer {
+                x: 0.5,
+                y: 0.5,
+                visible: true,
+            },
+        ] {
+            assert!(!msg.sent_by().host_may_send(), "{msg:?}");
+            assert!(msg.sent_by().viewer_may_send(), "{msg:?}");
+        }
+    }
+
+    /// A viewer must never change its own permissions or fake host state.
+    #[test]
+    fn host_only_messages_are_not_taken_from_the_viewer() {
+        for msg in [
+            ControlMessage::PermissionsChanged(Permissions::FULL),
+            ControlMessage::HostBusy(true),
+            ControlMessage::ScreenStopped { reason: "x".into() },
+            ControlMessage::HostStats(HostStats {
+                cpu_percent: 1.0,
+                memory_mb: 1,
+                target_kbps: 1,
+            }),
+        ] {
+            assert!(!msg.sent_by().viewer_may_send(), "{msg:?}");
+            assert!(msg.sent_by().host_may_send(), "{msg:?}");
+        }
+    }
+
+    #[test]
+    fn handshake_messages_are_refused_inside_a_session() {
+        for msg in [
+            ControlMessage::Joined,
+            ControlMessage::Rejected {
+                reason: RejectReason::UserDeclined,
+            },
+        ] {
+            assert_eq!(msg.sent_by(), SentBy::Handshake);
+            assert!(!msg.sent_by().host_may_send(), "{msg:?}");
+            assert!(!msg.sent_by().viewer_may_send(), "{msg:?}");
+        }
+    }
+
+    #[test]
+    fn shared_features_work_both_ways() {
+        for msg in [
+            ControlMessage::Clipboard("x".into()),
+            ControlMessage::FileCancel { id: 1 },
+            ControlMessage::Ping { nonce: 1 },
+            ControlMessage::Text("merhaba".into()),
+        ] {
+            assert!(msg.sent_by().host_may_send(), "{msg:?}");
+            assert!(msg.sent_by().viewer_may_send(), "{msg:?}");
         }
     }
 }
