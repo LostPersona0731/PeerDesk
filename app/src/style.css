@@ -201,6 +201,14 @@ button.small { padding: 6px 11px; font-size: 12.5px; border-radius: 8px; }
 .chip.ok { color: var(--green); border-color: rgb(52 211 153 / .35); }
 .chip.warn { color: var(--amber); border-color: rgb(245 185 74 / .35); }
 .chip.private { color: var(--green); border-color: rgb(52 211 153 / .35); }
+button.chip { font-weight: 400; transition: border-color .15s, background .15s, color .15s; }
+button.chip:hover { background: rgb(255 255 255 / .06); border-color: var(--muted); color: var(--text); }
+button.chip.ok:hover, button.chip.private:hover { color: var(--green); border-color: rgb(52 211 153 / .6); }
+button.chip.warn:hover { color: var(--amber); border-color: rgb(245 185 74 / .6); }
+button.chip:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
+/* A setting the home page sent the user to. */
+.set-row.flash { animation: flash 1.6s ease-out; }
+@keyframes flash { from { background: var(--accent-soft); } }
 
 .dlg-icon { width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; border: 1px solid; background: rgb(255 255 255 / .03); }
 .dlg-icon.tint-blue { color: var(--blue); border-color: rgb(74 168 255 / .35); }

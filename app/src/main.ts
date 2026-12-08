@@ -218,6 +218,7 @@ function renderNode() {
   chip.classList.toggle("ok", online);
   chip.classList.toggle("warn", !!node && !online);
   chip.querySelector("span")!.textContent = text;
+  chip.title = !node ? "" : online ? "Ağ durumu" : "Yeniden bağlanmak için tıkla";
 
   const id = node?.id ?? "…";
   $("#my-id").textContent = node ? shortId(id) : "…";
@@ -253,6 +254,55 @@ $("#copy-id").onclick = () => copyId($("#id-label-text"));
 input("#q-incognito").onchange = async () => {
   await saveSettings({ incognito: input("#q-incognito").checked });
   toast(settings.incognito ? "Gizli mod açık: cihaz adın kimseye gösterilmeyecek." : "Gizli mod kapandı: cihaz adın görünür.");
+};
+
+// ----- home chips -----
+
+let reconnecting = false;
+/** Network chip: offline, try again; online, say what "ready" means. */
+$("#chip-status").onclick = async () => {
+  if (!node) return toast("Ağ başlatılıyor, birazdan hazır olur.");
+  if (node.online) {
+    // Devices with unattended access get in without a question.
+    const unasked = settings.unattended && settings.devices.some((d) => d.unattended);
+    const who = settings.restricted
+      ? "Kısıtlı mod açık: sadece listendeki cihazlar istek gönderebilir." +
+        (unasked ? " Onaysız erişim verdiğin cihazlar sormadan bağlanabilir." : "")
+      : "ID'ni bilenler sana istek gönderebilir; " +
+        (unasked ? "onaysız erişim verdiğin cihazlar dışında " : "") +
+        "her isteği sen onaylarsın.";
+    return toast(`Ağa bağlısın. ${who}`, 6000);
+  }
+  // Restarting the network would drop the open connection.
+  if (session) return toast("Bağlantı sürerken ağ yeniden başlatılamaz.");
+  if (reconnecting) return;
+  reconnecting = true;
+  $("#chip-status").querySelector("span")!.textContent = "Yeniden bağlanılıyor…";
+  try {
+    node = await invoke<NodeInfo>("start_node");
+    toast(node.online ? "Ağa yeniden bağlandın." : "Hâlâ çevrimdışı. İnternet bağlantını kontrol et.");
+  } catch (e) {
+    toast(`Ağ başlatılamadı: ${e}`);
+  } finally {
+    reconnecting = false;
+    renderNode();
+  }
+};
+
+const e2eDlg = $<HTMLDialogElement>("#e2e-dlg");
+$("#chip-e2e").onclick = () => e2eDlg.showModal();
+$("#e2e-ok").onclick = () => e2eDlg.close();
+
+/** IP chip: straight to the setting behind it. */
+$("#chip-mode").onclick = () => {
+  openSettings("security");
+  const sw = input("#s-private");
+  const row = sw.closest<HTMLElement>(".set-row")!;
+  row.scrollIntoView({ block: "nearest" });
+  row.classList.remove("flash");
+  void row.offsetWidth; // restart the animation
+  row.classList.add("flash");
+  sw.focus();
 };
 
 // ----- devices -----
