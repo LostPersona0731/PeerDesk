@@ -271,6 +271,17 @@ cargo build --release -p peerdesk-cli                   # target/release/peerdes
 2. ~~**Sistem tepsisi simgesi.**~~ 0.6.0'da yapıldı: `tray.rs`, kapatınca gizlenir (`close_to_tray`, varsayılan açık), menü: aç / ID'mi kopyala / çık, ipucu bağlı cihazı gösterir, Windows'la başlatınca gizli açılır. Tek kopya: `tauri-plugin-single-instance` (ikinci açılış penceresi öne getirir).
 3. ~~**Klavyede öncelik.**~~ 0.6.0'da yapıldı: `LocalInputWatch` fareyle birlikte `WH_KEYBOARD_LL` de dinler (`LLKHF_INJECTED` olmayan tuşlar).
 4. ~~**Dosya aktarımını iptal etme.**~~ 0.6.0'da yapıldı: `cancel_file` komutu, mevcut `FileCancel` mesajı (protokol değişmedi). Teklif numaraları host'ta tek, izleyende çift: iptal yön karışmaz. Dosya izni kapanınca `cancel_all_files`.
+5. **Dil desteği (0.7.0): Türkçe + İngilizce.** Önce açık PR'lar (#1–#3) birleşsin; #3 aynı metinlere dokunuyor, sonra yapılırsa çakışma çıkmaz.
+   - **Seçim:** Ayarlar > Cihaz'da "Dil": Otomatik / Türkçe / English. `Settings.language` (`"auto"` varsayılan). Otomatik: Windows dili Türkçeyse Türkçe, değilse İngilizce (`navigator.language`, Rust'ta `GetUserDefaultUILanguage`). Mevcut kullanıcılarda alan yok = otomatik, Türkçe Windows'ta hiçbir şey değişmez. Değişiklik yeniden başlatmadan anında uygulanır.
+   - **Arayüz (kütüphanesiz):** `app/src/i18n/{tr,en}.ts` düz anahtar → metin; `en.ts` `satisfies Record<keyof typeof tr, …>` ile yazılır, eksik anahtar `tsc`'de patlar. `t("key", { name })` yer tutuculu; sayıya bağlı metinler fonksiyon. HTML'de `data-i18n`, `data-i18n-title`, `data-i18n-placeholder`; `applyI18n()` açılışta ve dil değişince. `<html lang>` güncellenir. Tarih/saat `toLocale…("tr-TR")` yerine seçili dil.
+   - **Kapsam:** `index.html` (~95 satır), `main.ts` (~90), `bar.html`/`bar.ts`, `update.ts`, `viewer.ts`, `ERRORS` tablosu. Bar ve imleç pencereleri ayrı webview: dil `get_settings`'ten okunur, değişince `language` olayı tüm pencerelere gider.
+   - **Rust tarafı:** küçük `i18n.rs` (enum anahtar + `match`, her dil zorunlu): tepsi menüsü ("PeerDesk'i aç", "ID'mi kopyala", "Çık"), tepsi ipucu, bar pencere başlığı. Dil değişince menü metinleri `set_text` ile yenilenir.
+   - **Karşıya giden metinler:** `ScreenStopped { reason }` gibi karşı tarafta görünen nedenler düz metin değil kod olarak gönderilir (`not_permitted` …); alan aynı kalır, protokol değişmez. İzleyen bilinen kodları kendi dilinde gösterir, bilinmeyeni olduğu gibi (eski sürümler).
+   - **Yenilikler penceresi:** iki changelog `include_str!`; `app_info.notes` seçili dilden, İngilizce yoksa Türkçe.
+   - **Güncelleme penceresi:** `latest.json` notları tek metin. Türkçe maddeler `- ` ile kalır, İngilizce maddeler altta `> ` ile. Eski `noteItems` sadece `-`, `*`, `•` ile başlayanları aldığından eski sürümler İngilizceyi görmez; yeni `noteItems` dile göre `- ` ya da `> ` satırlarını alır. `release.yml` buna göre `notes.md` üretir.
+   - **Kurulum programı:** `nsis.languages: ["Turkish", "English"]`, `displayLanguageSelector: false` (Windows diline göre seçer).
+   - **Doğrulama:** `tsc`; `index.html` ve `.ts` dosyalarında `tr.ts` dışında Türkçe harf kalmadığını arayan bir test/komut; Rust'ta her anahtarın iki dili de olan test. Elle: iki dilde her ekran (ana, ayarlar, istek, izleme, bar, dosya, güncelleme), canlı dil değişimi, iki farklı dilde iki örnek arası bağlantı.
+   - **Sonra:** başka dil eklemek = yeni `xx.ts` + `i18n.rs` kolu; notlar o dilde yoksa İngilizce gösterilir.
 
 ### Bilinen eksikler / sıradaki küçük işler
 
