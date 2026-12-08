@@ -1,5 +1,6 @@
 mod autostart;
 mod core;
+mod keygrab;
 mod settings;
 mod tray;
 
@@ -222,6 +223,12 @@ async fn send_key(core: State<'_, Arc<Core>>, code: String, down: bool) -> R<()>
     core.send_input(vec![ev]).await.map_err(err)
 }
 
+/// Viewer: take the Windows key and other system shortcuts for the other side.
+#[tauri::command]
+fn set_key_grab(core: State<'_, Arc<Core>>, on: bool) -> R<()> {
+    core.inner().set_key_grab(on).map_err(err)
+}
+
 #[tauri::command]
 async fn send_files(core: State<'_, Arc<Core>>, paths: Vec<PathBuf>) -> R<u64> {
     core.send_files(paths).await.map_err(err)
@@ -264,6 +271,15 @@ fn open_downloads(core: State<'_, Arc<Core>>) -> R<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // A helper copy that only holds the viewer's keyboard hook (keygrab.rs).
+    #[cfg(windows)]
+    {
+        let mut args = std::env::args().skip(1);
+        if args.next().as_deref() == Some(keygrab::FLAG) {
+            keygrab::helper_main(args.next().and_then(|w| w.parse().ok()).unwrap_or(0));
+            return;
+        }
+    }
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -361,6 +377,7 @@ pub fn run() {
             set_permissions,
             send_input,
             send_key,
+            set_key_grab,
             send_files,
             answer_files,
             cancel_file,

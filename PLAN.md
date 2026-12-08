@@ -254,6 +254,8 @@ cargo build --release -p peerdesk-cli                   # target/release/peerdes
 - İkinci kimlik: `APPDATA` ve `LOCALAPPDATA` ortam değişkenlerini boş bir klasöre yönlendirip CLI'yi veya uygulamayı çalıştır. Uygulamada ayrıca `PEERDESK_INSTANCE=1` ver, yoksa tek kopya kuralı ikinci kopyayı kapatır.
 - Uygulama + CLI: `peerdesk listen --yes --allow view,files` (paylaşan) veya `peerdesk connect <ID>` (izleyen; `/move 0.5 0.5`, `/send <yol>` gibi komutlar stdin'den).
 - Arayüzü otomatik sürmek için: `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333` ile başlat, Chrome DevTools Protocol ile `Runtime.evaluate` / `Page.captureScreenshot` kullan. Kullanıcının kendi açık uygulaması varsa ayrıca `WEBVIEW2_USER_DATA_FOLDER` farklı bir klasör olmalı.
+- İzleyenin tuşlarını güvenle denemek: paylaşan taraf `peerdesk listen --yes --allow view,control --print-input` (tuşları uygulamaz, yazdırır). Win tuşu yakalamayı sadece gerçek klavye tetikler: kanca sanal (injected) tuşları bilerek yok sayar, aynı bilgisayardaki iki kopya tuşu birbirine geri yollamasın diye.
+- Win tuşu / Alt+Tab yakalama (`keygrab.rs`, `peerdesk_input::KeyGrab`) ayrı bir yardımcı süreçte çalışır (`peerdesk-app --key-grab <hwnd>`): Windows, kancanın kendi sürecine ait bir pencere öndeyken alt seviye klavye kancasına hiç tuş vermiyor (denendi). Yardımcı, stdin kapanınca kendiliğinden çıkar.
 - Çalışan bir `peerdesk-app.exe` derlemeyi kilitler: Windows çalışan exe'nin yeniden adlandırılmasına izin verir, derlemeden önce adını değiştir (kullanıcının açık uygulamasını kapatma).
 
 ### Sürüm ve otomatik güncelleme

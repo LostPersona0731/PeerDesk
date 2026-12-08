@@ -1,8 +1,8 @@
 use std::{
     collections::HashSet,
     sync::{
-        OnceLock,
-        atomic::{AtomicU64, Ordering},
+        Mutex, OnceLock,
+        atomic::{AtomicIsize, AtomicU64, Ordering},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -17,20 +17,20 @@ use windows::Win32::{
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
         Input::KeyboardAndMouse::{
-            INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-            KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSE_EVENT_FLAGS,
-            MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-            MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
-            MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
-            MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
+            KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
+            MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+            MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+            MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
+            MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
         },
         WindowsAndMessaging::{
             CallNextHookEx, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetMessageW,
-            GetSystemMetrics, GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
-            LLMHF_INJECTED, MONITORINFOF_PRIMARY, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-            SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-            SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
-            WindowFromPoint,
+            GetSystemMetrics, GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN,
+            LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, MONITORINFOF_PRIMARY, MSG,
+            MSLLHOOKSTRUCT, PostThreadMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetWindowsHookExW, UnhookWindowsHookEx,
+            WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT, WindowFromPoint,
         },
     },
 };
@@ -217,6 +217,186 @@ impl Drop for LocalInputWatch {
             let _ = t.join();
         }
         LAST_LOCAL_INPUT.store(0, Ordering::Relaxed);
+    }
+}
+
+/// The window whose keys a [`KeyGrab`] takes; 0 = none.
+static GRAB_WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// Where a [`KeyGrab`] sends the keys it takes.
+type Forward = Box<dyn Fn(InputEvent) + Send>;
+static GRAB_FORWARD: Mutex<Option<Forward>> = Mutex::new(None);
+
+const VK_TAB: u32 = 0x09;
+const VK_ESCAPE: u32 = 0x1B;
+const VK_LWIN: u32 = 0x5B;
+const VK_RWIN: u32 = 0x5C;
+const VK_CONTROL: i32 = 0x11;
+
+/// Should the viewer take this key away from Windows? These are the keys
+/// Windows acts on before any app sees them: the Windows key and everything
+/// pressed while it is held (Win+arrows, Win+D, Win+Shift+arrows ...),
+/// Alt+Tab, Alt+Esc and Ctrl+Esc. Everything else reaches the viewer window
+/// and goes out the normal way.
+fn grab_key(vk: u32, alt: bool, ctrl: bool, win_held: bool) -> bool {
+    matches!(vk, VK_LWIN | VK_RWIN)
+        || win_held
+        || (vk == VK_TAB && alt)
+        || (vk == VK_ESCAPE && (alt || ctrl))
+}
+
+/// Keys the grab took, so their release is taken too (and sent on), even if
+/// the window lost focus in between; and which Windows keys are held.
+#[derive(Default)]
+struct GrabState {
+    taken: HashSet<u32>,
+    wins: HashSet<u32>,
+}
+
+impl GrabState {
+    /// Take the key (`true`) or let Windows have it.
+    fn on_key(&mut self, vk: u32, up: bool, active: bool, alt: bool, ctrl: bool) -> bool {
+        let take = if up {
+            self.taken.remove(&vk)
+        } else if active && grab_key(vk, alt, ctrl, !self.wins.is_empty()) {
+            self.taken.insert(vk);
+            true
+        } else {
+            false
+        };
+        if matches!(vk, VK_LWIN | VK_RWIN) {
+            if up {
+                self.wins.remove(&vk);
+            } else if take {
+                self.wins.insert(vk);
+            }
+        }
+        take
+    }
+}
+
+/// Viewer side: while the viewer window is in front, the system shortcuts
+/// [`grab_key`] names go to the other computer instead of this one, the way
+/// a remote desktop is expected to behave. Only keys typed by the person here
+/// count, never injected ones. Stops when dropped; one at a time.
+///
+/// Run it in a process that owns no window: Windows hands a low-level hook
+/// no keys at all while a window of the hook's own process is in front,
+/// which is exactly when the viewer needs them.
+pub struct KeyGrab {
+    thread_id: u32,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl KeyGrab {
+    /// `window`: the viewer's top-level window handle. `forward` gets the
+    /// keys taken, already as scancodes; it runs on the hook thread and must
+    /// return at once.
+    #[allow(unsafe_code)]
+    pub fn start(window: isize, forward: impl Fn(InputEvent) + Send + 'static) -> Result<Self> {
+        thread_local! {
+            static STATE: std::cell::RefCell<GrabState> = std::cell::RefCell::default();
+        }
+        unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            if code == HC_ACTION as i32 {
+                // SAFETY: for HC_ACTION, lparam points to a KBDLLHOOKSTRUCT.
+                let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+                if info.flags.0 & LLKHF_INJECTED.0 == 0 {
+                    let target = GRAB_WINDOW.load(Ordering::Relaxed);
+                    // SAFETY: plain queries about the window in front.
+                    let active = target != 0
+                        && unsafe {
+                            let front = GetForegroundWindow();
+                            !front.is_invalid() && GetAncestor(front, GA_ROOT).0 as isize == target
+                        };
+                    let up = info.flags.0 & LLKHF_UP.0 != 0;
+                    let alt = info.flags.0 & LLKHF_ALTDOWN.0 != 0;
+                    // SAFETY: plain key state query.
+                    let ctrl = unsafe { GetAsyncKeyState(VK_CONTROL) } < 0;
+                    let take =
+                        STATE.with(|s| s.borrow_mut().on_key(info.vkCode, up, active, alt, ctrl));
+                    if take {
+                        if let Some(f) = GRAB_FORWARD.lock().unwrap().as_ref() {
+                            f(InputEvent::Key {
+                                scancode: info.scanCode as u16,
+                                extended: info.flags.0 & LLKHF_EXTENDED.0 != 0,
+                                down: !up,
+                            });
+                        }
+                        return LRESULT(1);
+                    }
+                }
+            }
+            // SAFETY: passing the event on, as every hook must.
+            unsafe { CallNextHookEx(None, code, wparam, lparam) }
+        }
+
+        {
+            let mut slot = GRAB_FORWARD.lock().unwrap();
+            if slot.is_some() {
+                bail!("keys are already grabbed");
+            }
+            *slot = Some(Box::new(forward));
+        }
+        GRAB_WINDOW.store(window, Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("key-grab".into())
+            .spawn(move || {
+                // SAFETY: the hook lives on this thread, which pumps messages
+                // (required for low-level hooks) until WM_QUIT, then unhooks.
+                unsafe {
+                    let module = GetModuleHandleW(None).ok();
+                    let hook = SetWindowsHookExW(
+                        WH_KEYBOARD_LL,
+                        Some(keyboard),
+                        module.map(Into::into),
+                        0,
+                    );
+                    let _ = tx.send(hook.is_ok().then(|| GetCurrentThreadId()));
+                    let Ok(hook) = hook else { return };
+                    let mut msg = MSG::default();
+                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
+                    let _ = UnhookWindowsHookEx(hook);
+                }
+            });
+        let started = match thread {
+            Ok(thread) => match rx.recv() {
+                Ok(Some(thread_id)) => Ok(Self {
+                    thread_id,
+                    thread: Some(thread),
+                }),
+                _ => {
+                    let _ = thread.join();
+                    Err(anyhow::anyhow!("could not grab system keys"))
+                }
+            },
+            Err(e) => Err(e.into()),
+        };
+        if started.is_err() {
+            GRAB_WINDOW.store(0, Ordering::Relaxed);
+            GRAB_FORWARD.lock().unwrap().take();
+        }
+        started
+    }
+}
+
+impl KeyGrab {
+    /// Take keys again for `window`, or pause (0) without unhooking.
+    pub fn set_window(&self, window: isize) {
+        GRAB_WINDOW.store(window, Ordering::Relaxed);
+    }
+}
+
+impl Drop for KeyGrab {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        GRAB_WINDOW.store(0, Ordering::Relaxed);
+        // SAFETY: posting to the hook thread we started; it exits on WM_QUIT.
+        let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        GRAB_FORWARD.lock().unwrap().take();
     }
 }
 
@@ -470,4 +650,56 @@ fn send(inputs: &[INPUT]) -> Result<()> {
         bail!("input blocked by Windows (elevated window or secure desktop?)");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VK_LEFT: u32 = 0x25;
+    const VK_A: u32 = 0x41;
+    const VK_MENU: u32 = 0x12;
+
+    #[test]
+    fn windows_key_and_its_shortcuts_are_taken() {
+        let mut s = GrabState::default();
+        // Win, Left (Win+Left), Left up, Win up: all go to the other side.
+        assert!(s.on_key(VK_LWIN, false, true, false, false));
+        assert!(s.on_key(VK_LEFT, false, true, false, false));
+        assert!(s.on_key(VK_LEFT, true, true, false, false));
+        assert!(s.on_key(VK_LWIN, true, true, false, false));
+        // Win released: plain keys are the viewer window's again.
+        assert!(!s.on_key(VK_LEFT, false, true, false, false));
+        assert!(!s.on_key(VK_A, false, true, false, false));
+    }
+
+    #[test]
+    fn alt_tab_and_ctrl_esc_are_taken_plain_keys_are_not() {
+        let mut s = GrabState::default();
+        assert!(!s.on_key(VK_MENU, false, true, true, false));
+        assert!(s.on_key(VK_TAB, false, true, true, false));
+        assert!(s.on_key(VK_TAB, true, true, true, false));
+        assert!(!s.on_key(VK_TAB, false, true, false, false));
+        assert!(s.on_key(VK_ESCAPE, false, true, false, true));
+        assert!(s.on_key(VK_ESCAPE, true, true, false, false));
+        assert!(!s.on_key(VK_ESCAPE, false, true, false, false));
+    }
+
+    #[test]
+    fn nothing_is_taken_while_the_viewer_is_not_in_front() {
+        let mut s = GrabState::default();
+        assert!(!s.on_key(VK_LWIN, false, false, false, false));
+        assert!(!s.on_key(VK_LEFT, false, false, false, false));
+        assert!(!s.on_key(VK_LWIN, true, false, false, false));
+    }
+
+    #[test]
+    fn a_taken_key_is_released_on_the_other_side_even_after_focus_moves() {
+        let mut s = GrabState::default();
+        assert!(s.on_key(VK_LWIN, false, true, false, false));
+        // The viewer lost focus while Win was down: its release still goes
+        // out, so nothing stays pressed over there or appears here.
+        assert!(s.on_key(VK_LWIN, true, false, false, false));
+        assert!(s.wins.is_empty() && s.taken.is_empty());
+    }
 }

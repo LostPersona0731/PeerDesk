@@ -30,8 +30,21 @@ export class Viewer {
   private held = new Set<string>();
   private detach: (() => void)[] = [];
   private gotFrame = false;
-  control = false;
+  private allowed = false;
+  /** Input is attached (a session is on screen). */
+  private attached = false;
+  /** The Windows key and other system shortcuts go to the other side. */
+  private grabbed = false;
   private fit: Fit = "fit";
+
+  /** The other side lets us use its mouse and keyboard. */
+  get control() {
+    return this.allowed;
+  }
+  set control(on: boolean) {
+    this.allowed = on;
+    this.syncGrab();
+  }
   onFirstFrame: () => void = () => {};
 
   constructor(private canvas: HTMLCanvasElement) {
@@ -281,7 +294,32 @@ export class Viewer {
       this.held.delete(e.code);
       this.send(() => invoke("send_key", { code: e.code, down: false }));
     });
-    on(window, "blur", () => this.releaseAll());
+    on(window, "blur", () => {
+      this.releaseAll();
+      this.syncGrab();
+    });
+    // Focus moving into a text field or a dialog gives the keys back; wait
+    // until it has landed (focusout comes before the next focusin).
+    const later = () => setTimeout(() => this.syncGrab(), 0);
+    on(window, "focus", later);
+    on(window, "focusin", later);
+    on(window, "focusout", later);
+    this.attached = true;
+    this.syncGrab();
+  }
+
+  /**
+   * Windows acts on some keys before the page sees them (the Windows key,
+   * Win+arrows, Alt+Tab ...). While we control and the keys are ours, the
+   * app takes those from this computer and sends them to the other side.
+   */
+  private syncGrab() {
+    const on = this.attached && this.allowed && document.hasFocus() && this.capturesKeys();
+    if (on === this.grabbed) return;
+    this.grabbed = on;
+    invoke("set_key_grab", { on }).catch(() => {
+      this.grabbed = false;
+    });
   }
 
   /** Keys go to the remote side unless a text field or dialog has focus. */
@@ -300,5 +338,7 @@ export class Viewer {
   detachInput() {
     for (const d of this.detach) d();
     this.detach = [];
+    this.attached = false;
+    this.syncGrab();
   }
 }

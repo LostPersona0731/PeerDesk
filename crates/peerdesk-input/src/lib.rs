@@ -12,7 +12,7 @@ pub use keymap::code_to_scancode;
 pub use peerdesk_proto::{InputEvent, MouseButton};
 #[cfg(windows)]
 pub use windows::{
-    Injector, LOCAL_PRIORITY, LocalInputWatch, MonitorRect, enable_dpi_awareness,
+    Injector, KeyGrab, LOCAL_PRIORITY, LocalInputWatch, MonitorRect, enable_dpi_awareness,
     local_input_active, monitor_rect,
 };
 

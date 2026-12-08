@@ -69,7 +69,7 @@ Diğer seçenekler: `peerdesk id --regenerate` (yeni ID), `--relay <URL>` (kendi
 
 ## Güvenlik seçenekleri
 
-- `listen` her bağlantı isteğinde sorar: `y` tam izin, `v` sadece izleme, `n` ret. Verilecek izinler `--allow view,control,files,clipboard,audio` ile sınırlanır; `--yes` sormadan kabul eder (test için).
+- `listen` her bağlantı isteğinde sorar: `y` tam izin, `v` sadece izleme, `n` ret. Verilecek izinler `--allow view,control,files,clipboard,audio` ile sınırlanır; `--yes` sormadan kabul eder (test için). `--print-input` karşı tarafın fare ve klavye olaylarını uygulamaz, sadece yazdırır: izleyenin tuşlarını bu bilgisayara dokunmadan denemek için.
 - `--require-password`: önce parola, sonra onay. Tek kullanımlık parola `listen` çıktısında görünür. Kalıcı parola `peerdesk password` ile belirlenir, `peerdesk password --clear` ile silinir. Bağlanan taraf `connect <ID> --password <parola>` kullanır ya da sorulunca yazar.
 - `--private`: her şey relay üzerinden (gizli mod).
 - `--relay <URL>`: kendi relay sunucun. `--no-relay`: relay kullanma.

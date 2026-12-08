@@ -94,6 +94,10 @@ enum Cmd {
         /// Accept every connection without asking (testing only).
         #[arg(long)]
         yes: bool,
+        /// Print the peer's mouse and keyboard events instead of applying
+        /// them (testing a viewer's keys without touching this computer).
+        #[arg(long)]
+        print_input: bool,
         /// What an accepted peer may do: view, control, files, clipboard.
         #[arg(
             long,
@@ -169,6 +173,8 @@ struct Ctx {
     accept_files: bool,
     /// Our device name for the peer.
     name: Option<String>,
+    /// `listen --print-input`: show remote input, never apply it.
+    print_input: bool,
 }
 
 #[tokio::main]
@@ -213,12 +219,19 @@ async fn main() -> Result<()> {
             .unwrap_or_else(identity::default_downloads_dir),
         accept_files: cli.accept_files,
         name: cli.name.clone(),
+        print_input: matches!(
+            cli.cmd,
+            Cmd::Listen {
+                print_input: true,
+                ..
+            }
+        ),
     });
     let stdin: Stdin = Arc::new(Mutex::new(BufReader::new(tokio::io::stdin()).lines()));
 
     let res = match cli.cmd {
         Cmd::Id { .. } => unreachable!(),
-        Cmd::Listen { yes, allow } => match parse_permissions(&allow) {
+        Cmd::Listen { yes, allow, .. } => match parse_permissions(&allow) {
             Ok(allow) => listen(&ctx, stdin, yes, allow).await,
             Err(e) => Err(e),
         },
@@ -602,6 +615,10 @@ impl Chat {
     fn on_input(&self, ev: InputEvent) {
         if !self.hosting || !self.session.granted().control {
             self.input_error_once("peer sent input but has no control permission");
+            return;
+        }
+        if self.ctx.print_input {
+            println!("< input {ev:?}");
             return;
         }
         let mut guard = self.input.lock().unwrap();

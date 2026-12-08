@@ -116,6 +116,9 @@ pub struct Active {
     local_input: Mutex<Option<peerdesk_input::LocalInputWatch>>,
     // Viewer side.
     view_tasks: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
+    /// Takes the Windows key and other system shortcuts while we control.
+    #[cfg(windows)]
+    key_grab: Mutex<Option<crate::keygrab::Helper>>,
     // Files, both directions.
     outgoing: Mutex<HashMap<u64, Hash>>,
     incoming: Mutex<HashMap<u64, FileOffer>>,
@@ -417,6 +420,8 @@ impl Core {
             input: Mutex::new(None),
             #[cfg(windows)]
             local_input: Mutex::new(None),
+            #[cfg(windows)]
+            key_grab: Mutex::new(None),
             view_tasks: Mutex::new(Vec::new()),
             outgoing: Mutex::new(HashMap::new()),
             incoming: Mutex::new(HashMap::new()),
@@ -835,6 +840,10 @@ impl Core {
             ControlMessage::Text(t) => self.emit("text", t),
             ControlMessage::PermissionsChanged(p) if a.role == Role::Viewer => {
                 s.set_granted(p);
+                if !p.control {
+                    #[cfg(windows)]
+                    a.key_grab.lock().unwrap().take();
+                }
                 if !p.file_transfer {
                     self.cancel_all_files(a).await;
                 }
@@ -954,6 +963,52 @@ impl Core {
         a.session
             .send(&ControlMessage::ViewerPointer { x, y, visible })
             .await
+    }
+
+    /// Viewer: send the Windows key and other system shortcuts to the other
+    /// side (`on`) while the viewer has focus and we may control, or give
+    /// them back to this computer.
+    pub fn set_key_grab(self: &Arc<Self>, on: bool) -> Result<()> {
+        let a = self.active()?;
+        let on = on && a.role == Role::Viewer && a.session.granted().control;
+        #[cfg(windows)]
+        {
+            let mut grab = a.key_grab.lock().unwrap();
+            if let Some(helper) = grab.as_mut() {
+                helper.set_active(on);
+                tracing::info!(
+                    "system keys: {}",
+                    if on { "to the other side" } else { "here" }
+                );
+                return Ok(());
+            }
+            if !on {
+                return Ok(());
+            }
+            let window = self
+                .app
+                .get_webview_window("main")
+                .context("no main window")?
+                .hwnd()?
+                .0 as isize;
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            *grab = Some(crate::keygrab::Helper::spawn(window, move |ev| {
+                let _ = tx.send(ev);
+            })?);
+            tracing::info!("system keys: to the other side");
+            let session = a.session.clone();
+            tauri::async_runtime::spawn(async move {
+                // Ends with the helper (its reader thread owns the sender).
+                while let Some(ev) = rx.recv().await {
+                    if session.send(&ControlMessage::Input(ev)).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        #[cfg(not(windows))]
+        let _ = on;
+        Ok(())
     }
 
     pub async fn send_input(&self, events: Vec<InputEvent>) -> Result<()> {
@@ -1214,6 +1269,8 @@ impl Active {
         self.input.lock().unwrap().take();
         #[cfg(windows)]
         self.local_input.lock().unwrap().take();
+        #[cfg(windows)]
+        self.key_grab.lock().unwrap().take();
         for t in self.view_tasks.lock().unwrap().drain(..) {
             t.abort();
         }
