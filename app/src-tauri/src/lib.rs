@@ -321,6 +321,9 @@ pub fn run() {
                 return;
             }
             api.prevent_close();
+            // A request still waiting for an answer goes too: approved later,
+            // it would open a session in a window nobody sees.
+            core.cancel_connect();
             // Watching someone in a hidden window makes no sense: leave.
             if core
                 .session_info()

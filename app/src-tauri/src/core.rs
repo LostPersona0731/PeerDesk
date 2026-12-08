@@ -272,13 +272,21 @@ impl Core {
         if let Some(allowed) = allowed {
             let me = self.clone();
             tauri::async_runtime::spawn(async move {
+                // Another session may have begun since the check above.
+                if me.active.lock().unwrap().is_some() {
+                    incoming.reject(RejectReason::UserDeclined).await;
+                    return;
+                }
                 let requested = incoming.requested;
                 let granted = peerdesk_net::intersect(allowed, requested);
                 let name = me.settings.lock().unwrap().my_name();
-                match incoming.accept(granted, name).await {
-                    Ok(session) => {
+                let started = match incoming.accept(granted, name).await {
+                    Ok(session) => me.start_session(session, Role::Host, requested).await,
+                    Err(e) => Err(e),
+                };
+                match started {
+                    Ok(_) => {
                         tracing::info!("unattended session from {peer}");
-                        me.start_session(session, Role::Host, requested).await;
                         me.emit("unattended-session", peer);
                     }
                     Err(e) => tracing::warn!("unattended session failed: {e:#}"),
@@ -326,11 +334,17 @@ impl Core {
             incoming.reject(RejectReason::UserDeclined).await;
             return Ok(());
         };
+        // The question may have stayed open while another session began
+        // (an unattended one, say).
+        if self.active.lock().unwrap().is_some() {
+            incoming.reject(RejectReason::UserDeclined).await;
+            bail!("already connected");
+        }
         let requested = incoming.requested;
         let granted = peerdesk_net::intersect(grant, requested);
         let name = self.settings.lock().unwrap().my_name();
         let session = incoming.accept(granted, name).await?;
-        self.start_session(session, Role::Host, requested).await;
+        self.start_session(session, Role::Host, requested).await?;
         Ok(())
     }
 
@@ -366,9 +380,8 @@ impl Core {
                 });
             }
         };
-        Ok(self
-            .start_session(session, Role::Viewer, Permissions::FULL)
-            .await)
+        self.start_session(session, Role::Viewer, Permissions::FULL)
+            .await
     }
 
     /// Give up the connection request that is waiting for an answer.
@@ -383,7 +396,7 @@ impl Core {
         session: Session,
         role: Role,
         requested: Permissions,
-    ) -> SessionInfo {
+    ) -> Result<SessionInfo> {
         let node = self.node().await.expect("node exists while sessions run");
         let session = Arc::new(session);
         let info = SessionInfo {
@@ -412,22 +425,38 @@ impl Core {
             clipboard: Mutex::new(ClipboardState::default()),
             requested,
         });
-        *self.active.lock().unwrap() = Some(active.clone());
+        // One session at a time, claimed in one step: a second session that
+        // got in alongside would run on unseen, outside the bar and the
+        // disconnect button.
+        let claimed = {
+            let mut slot = self.active.lock().unwrap();
+            let free = slot.is_none();
+            if free {
+                *slot = Some(active.clone());
+            }
+            free
+        };
+        if !claimed {
+            session.close();
+            bail!("already connected");
+        }
         if role == Role::Host {
             // The other side must not see (or be able to aim at) our windows.
             self.hide_from_capture(true);
             self.open_bar();
             self.spawn_local_priority(&active);
         }
-        let devices = {
+        let (devices, shown) = {
             let mut s = self.settings.lock().unwrap();
             s.touch_device(&info.peer, info.peer_name.as_deref());
-            crate::tray::set_connected(&self.app, Some(&s.display_name(&info.peer)));
             if let Err(e) = s.save() {
                 tracing::warn!("saving device history: {e:#}");
             }
-            s.devices.clone()
+            (s.devices.clone(), s.display_name(&info.peer))
         };
+        // Not under the settings lock: the tray waits for the main thread,
+        // which may be waiting for that lock (a settings command, say).
+        crate::tray::set_connected(&self.app, Some(&shown));
         // Now a known device: it may ask again in restricted mode.
         self.apply_restricted(&active.node);
         self.emit("devices", devices);
@@ -450,7 +479,7 @@ impl Core {
         });
         // Runs all session long; sends only while the clipboard permission is on.
         self.spawn_clipboard_sync();
-        info
+        Ok(info)
     }
 
     async fn end_session(&self, active: &Arc<Active>, reason: &str) {

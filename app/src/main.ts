@@ -736,7 +736,7 @@ listen<{ request_id: number; peer: string; name: string | null; requested: Permi
     try {
       await invoke("respond_incoming", { requestId: payload.request_id, grant });
     } catch (e) {
-      toast(`Bağlantı kurulamadı: ${e}`);
+      toast(ERRORS[String(e)] ?? `Bağlantı kurulamadı: ${e}`);
     }
   };
   $("#in-accept").onclick = () => answer(true);
