@@ -4,6 +4,18 @@ English release notes, shown on the GitHub release pages. The app itself shows
 the Turkish notes from CHANGELOG.md, so keep both files in step: same versions,
 same items, one sentence per item, starting with `- `.
 
+## 0.6.1
+
+- Security: the computer you connect to can no longer see your screen or control your computer, even if it runs a modified PeerDesk.
+- Only one connection can be open at a time; an unattended connection that arrives while an approval dialog is open can no longer stay hidden.
+- Fixed a rare freeze when a connection starts.
+- Closing the window while waiting to connect also cancels the request.
+- The installer now carries the PeerDesk logo.
+- "Start with Windows" stays in step with the startup apps list in Task Manager, so you can switch it there too.
+- The labels on the home page can be clicked: network status, what end-to-end encryption means, and the connection route setting.
+
+Thanks to LostPersona0731 for these fixes.
+
 ## 0.6.0
 
 - Unattended access: devices you choose can connect without waiting for approval, even when nobody is at the computer.

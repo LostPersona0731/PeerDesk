@@ -5,6 +5,16 @@ penceresinde aynen görünür. Kısa tut: madde başına bir cümle, `- ` ile
 başlasın. GitHub sürüm sayfaları İngilizce notları CHANGELOG.en.md'den alır;
 iki dosyayı birlikte güncelle.
 
+## 0.6.1
+
+- Güvenlik: Bağlandığın bilgisayar değiştirilmiş bir PeerDesk kullansa bile artık senin ekranını göremez ve bilgisayarını kontrol edemez.
+- Aynı anda yalnızca bir bağlantı açılabilir; onay penceresi açıkken gelen onaysız bağlantı artık gizli kalamaz.
+- Bağlantı başlarken nadiren yaşanan donma giderildi.
+- Bağlanmayı beklerken pencereyi kapatınca istek de iptal edilir.
+- Kurulum dosyası artık PeerDesk logosuyla geliyor.
+- "Windows açılınca başlat", Görev Yöneticisi'ndeki Başlangıç uygulamaları listesiyle uyumlu; oradan da açıp kapatabilirsin.
+- Ana sayfadaki etiketlere tıklanabiliyor: ağ durumu, uçtan uca şifreleme açıklaması ve bağlantı yolu ayarı.
+
 ## 0.6.0
 
 - Gözetimsiz erişim geldi: seçtiğin cihazlar, sen başında değilken de onay beklemeden bağlanabilir.
