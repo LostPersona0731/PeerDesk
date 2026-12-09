@@ -137,6 +137,7 @@
             <option value="stretch" data-i18n="sess.fitStretch"></option>
             <option value="original" data-i18n="sess.fitOriginal"></option>
           </select>
+          <button class="pb" id="v-chat" data-i18n-title="chat.toggle"><i data-icon="chat" data-size="17"></i><span class="pb-badge" id="v-chat-badge" hidden></span></button>
           <button class="pb" id="v-files" data-i18n-title="sess.files"><i data-icon="transfer" data-size="17"></i></button>
           <button class="pb" id="v-full" data-i18n-title="sess.fullScreen"><i data-icon="expand" data-size="17"></i></button>
           <button class="pb" id="v-hide" data-i18n-title="sess.hideBar"><i data-icon="hide-down" data-size="17"></i></button>
@@ -152,6 +153,16 @@
       <aside class="float-transfers" id="float-transfers" hidden>
         <div class="float-head"><strong data-i18n="set.files"></strong><button class="icon-btn" id="close-float"><i data-icon="x" data-size="15"></i></button></div>
         <ul class="transfer-list compact" id="float-list"></ul>
+      </aside>
+      <aside class="float-chat chat-box" id="float-chat" hidden>
+        <div class="float-head"><strong data-i18n="chat.title"></strong><button class="icon-btn" id="close-chat" data-i18n-title="common.close"><i data-icon="x" data-size="15"></i></button></div>
+        <ol class="chat-list"></ol>
+        <p class="chat-empty" data-i18n="chat.empty"></p>
+        <p class="chat-error" hidden></p>
+        <div class="chat-compose">
+          <textarea rows="1" data-i18n-placeholder="chat.placeholder"></textarea>
+          <button class="pb chat-send" data-i18n-title="chat.send"><i data-icon="send" data-size="17"></i></button>
+        </div>
       </aside>
     </div>
 

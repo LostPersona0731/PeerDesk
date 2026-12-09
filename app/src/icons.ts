@@ -41,6 +41,8 @@ const P: Record<string, string> = {
   "hide-down": '<path d="m7 7 5 5 5-5M7 13l5 5 5-5"/>',
   "show-up": '<path d="m7 11 5-5 5 5M7 17l5-5 5 5"/>',
   sparkle: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6.3 6.3l2.5 2.5M15.2 15.2l2.5 2.5M6.3 17.7l2.5-2.5M15.2 8.8l2.5-2.5"/>',
+  chat: '<path d="M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-8l-5 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/><path d="M8 9h8M8 12.5h5"/>',
+  send: '<path d="M21 3 3 10.5l7.5 3L13.5 21z"/><path d="M21 3 10.5 13.5"/>',
 };
 
 export function icon(name: keyof typeof P | string, size = 18) {

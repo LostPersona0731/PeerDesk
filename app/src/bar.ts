@@ -1,9 +1,10 @@
 // Small always-on-top bar on the shared side while someone is connected:
-// who it is, what they may do (switch live), disconnect.
+// who it is, what they may do (switch live), chat, disconnect.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { ChatBox } from "./chat";
 import { initLang, pickLang, setLang, t, type Key } from "./i18n";
 import { hydrateIcons } from "./icons";
 import { barName } from "./names";
@@ -87,6 +88,34 @@ $("#hb-disconnect").onclick = () => invoke("disconnect").catch(() => {});
 // Like any app: down to its own taskbar button, back with a click there.
 $("#hb-hide").onclick = () => getCurrentWindow().minimize().catch((e) => console.warn(e));
 
+// Chat: the window grows to show it under the bar. A message from the other
+// side opens it, without taking the keyboard from what the person is doing.
+const chat = new ChatBox($("#bar-chat"));
+let chatOpen = false;
+async function showChat(open: boolean) {
+  if (open === chatOpen) return;
+  chatOpen = open;
+  $("#hb-chat").classList.toggle("active", open);
+  if (open) {
+    await invoke("bar_chat", { open }).catch((e) => console.warn(e));
+    // Closed again meanwhile.
+    if (!chatOpen) return;
+    $("#bar-chat").hidden = false;
+    chat.scrollToEnd();
+  } else {
+    $("#bar-chat").hidden = true;
+    await invoke("bar_chat", { open }).catch((e) => console.warn(e));
+  }
+}
+$("#hb-chat").onclick = async () => {
+  await showChat(!chatOpen);
+  if (chatOpen) chat.focus();
+};
+chat.onEscape = () => void showChat(false);
+chat.onMessage = (m) => {
+  if (!m.mine) void showChat(true);
+};
+
 listen<Permissions>("permissions", ({ payload }) => {
   if (session) session.granted = payload;
   render();
@@ -119,5 +148,7 @@ async function init() {
   $("#hb-peer").title = name ? `${name}
 ${session.peer}` : session.peer;
   render();
+  // Messages may have come before this window was listening.
+  await chat.load();
 }
 void init();

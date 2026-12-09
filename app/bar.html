@@ -17,9 +17,20 @@
       <button class="pb" data-hperm="clipboard"><i data-icon="clipboard" data-size="17"></i></button>
       <button class="pb" data-hperm="audio"><i data-icon="volume" data-size="17"></i></button>
       <span class="pill-sep"></span>
+      <button class="pb" id="hb-chat" data-i18n-title="chat.toggle"><i data-icon="chat" data-size="17"></i></button>
       <button class="pb" id="hb-hide" data-i18n-title="bar.minimize"><i data-icon="win-min" data-size="15"></i></button>
       <button class="pb red" id="hb-disconnect" data-i18n-title="common.disconnect"><i data-icon="power" data-size="17"></i></button>
     </div>
+    <!-- Chat: the window grows to show it under the bar. -->
+    <section class="bar-chat chat-box" id="bar-chat" hidden>
+      <ol class="chat-list"></ol>
+      <p class="chat-empty" data-i18n="chat.empty"></p>
+      <p class="chat-error" hidden></p>
+      <div class="chat-compose">
+        <textarea rows="1" data-i18n-placeholder="chat.placeholder"></textarea>
+        <button class="pb chat-send" data-i18n-title="chat.send"><i data-icon="send" data-size="17"></i></button>
+      </div>
+    </section>
     <script type="module" src="/src/bar.ts"></script>
   </body>
 </html>

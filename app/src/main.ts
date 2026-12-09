@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { ChatBox, preview } from "./chat";
 import { initLang, locale, pickLang, setLang, t, tSaved, type Key } from "./i18n";
 import { hydrateIcons, icon } from "./icons";
 import { barName } from "./names";
@@ -873,6 +874,8 @@ listen<SessionInfo>("session-started", async ({ payload }) => {
     $("#v-files").hidden = !payload.granted.file_transfer;
     $("#stage-msg").textContent = t(payload.granted.view ? "sess.waiting" : "sess.noScreen");
     $("#stage-msg").hidden = false;
+    resetChat();
+    void chat.load();
     $("#viewer").hidden = false;
     renderSwitches();
     viewer.attachInput();
@@ -901,6 +904,7 @@ listen<string>("session-ended", async ({ payload }) => {
   $("#viewer").hidden = true;
   $("#float-transfers").hidden = true;
   $("#stage-busy").hidden = true;
+  resetChat();
   renderHome();
   toast(payload === "disconnected" ? t("sess.closed") : t("sess.ended", { reason: payload }));
 });
@@ -1300,6 +1304,45 @@ $("#v-files").onclick = () => {
   $("#float-transfers").hidden = !$("#float-transfers").hidden;
   if (![...transfers.values()].some((x) => x.run === run)) toast(t("file.dragHint"));
 };
+
+// ----- chat (viewer; the shared side has it under its bar) -----
+
+const chat = new ChatBox($("#float-chat"));
+let unread = 0;
+function setUnread(n: number) {
+  unread = n;
+  $("#v-chat-badge").hidden = n === 0;
+  $("#v-chat-badge").textContent = n > 9 ? "9+" : String(n);
+  $("#v-tab").classList.toggle("unread", n > 0);
+}
+function showChat(open: boolean) {
+  $("#float-chat").hidden = !open;
+  $("#v-chat").classList.toggle("active", open);
+  if (open) {
+    setUnread(0);
+    chat.scrollToEnd();
+    chat.focus();
+  } else {
+    // The keyboard goes back to the remote screen.
+    $<HTMLCanvasElement>("#screen").focus();
+  }
+}
+$("#v-chat").onclick = () => showChat($("#float-chat").hidden);
+$("#close-chat").onclick = () => showChat(false);
+chat.onEscape = () => showChat(false);
+chat.onMessage = (m, fresh) => {
+  if (m.mine || !fresh || session?.role !== "viewer" || !$("#float-chat").hidden) return;
+  setUnread(unread + 1);
+  toast(t("chat.newMessage", { text: preview(m.text) }), 6000);
+  if (!pillTucked) showPill(4000);
+};
+/** A new session starts with an empty, closed chat. */
+function resetChat() {
+  $("#float-chat").hidden = true;
+  $("#v-chat").classList.remove("active");
+  setUnread(0);
+  chat.clear();
+}
 
 getCurrentWebview().onDragDropEvent(async (e) => {
   const canSend = !!session?.granted.file_transfer;

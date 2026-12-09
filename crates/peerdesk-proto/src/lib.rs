@@ -98,7 +98,7 @@ pub enum ControlMessage {
     Pong {
         nonce: u64,
     },
-    /// Plain text message (Aşama 1 test channel).
+    /// A chat message, either way. Untrusted: shown only after [`clean_chat`].
     Text(String),
 
     /// Sender offers files. The receiver fetches `root` (an iroh-blobs collection)
@@ -232,6 +232,45 @@ pub fn clean_name(name: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+/// Longest chat message we send or show, in characters.
+pub const MAX_CHAT: usize = 2000;
+
+/// Most line breaks kept in one chat message; later ones become spaces.
+pub const MAX_CHAT_LINES: usize = 30;
+
+/// Make a chat message from the network safe to show: no control characters
+/// apart from line breaks (at most [`MAX_CHAT_LINES`]), no direction-override
+/// or invisible characters that make text read differently from what it is,
+/// at most [`MAX_CHAT`] chars, trimmed. `None` when nothing is left.
+///
+/// Zero-width joiners stay: emoji and some scripts need them.
+pub fn clean_chat(text: &str) -> Option<String> {
+    let mut breaks = 0;
+    let out: String = text
+        .chars()
+        .filter_map(|c| match c {
+            '\n' => {
+                breaks += 1;
+                Some(if breaks <= MAX_CHAT_LINES { '\n' } else { ' ' })
+            }
+            // Line and paragraph separators break lines too, uncounted.
+            '\t' | '\u{2028}' | '\u{2029}' => Some(' '),
+            '\u{061C}'
+            | '\u{200B}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}' => None,
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .take(MAX_CHAT)
+        .collect();
+    let out = out.trim();
+    (!out.is_empty()).then(|| out.to_string())
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ProtoError {
     #[error("encode/decode failed: {0}")]
@@ -319,6 +358,28 @@ mod tests {
             clean_name(&"ş".repeat(100)).unwrap().chars().count(),
             MAX_NAME
         );
+    }
+
+    #[test]
+    fn chat_is_cleaned() {
+        assert_eq!(
+            clean_chat("  merhaba\r\n nasılsın?\t "),
+            Some("merhaba\n nasılsın?".into())
+        );
+        assert_eq!(
+            clean_chat("\u{202E}gpj.exe\u{1b}[2J"),
+            Some("gpj.exe[2J".into())
+        );
+        assert_eq!(clean_chat(" \u{200B}\n\u{FEFF} "), None);
+        // A family emoji is joined with zero-width joiners: it stays whole.
+        assert_eq!(clean_chat("👨‍👩‍👧"), Some("👨‍👩‍👧".into()));
+        assert_eq!(
+            clean_chat(&"ş".repeat(5000)).unwrap().chars().count(),
+            MAX_CHAT
+        );
+        let tall = clean_chat(&"a\n".repeat(100)).unwrap();
+        assert_eq!(tall.matches('\n').count(), MAX_CHAT_LINES);
+        assert_eq!(clean_chat("a\u{2028}b\u{2029}c"), Some("a b c".into()));
     }
 
     #[test]

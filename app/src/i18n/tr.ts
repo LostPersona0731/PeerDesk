@@ -344,4 +344,13 @@ export const tr = {
   "bar.connected": "bağlı",
   "bar.seesAndControls": "ekranını görüyor, kontrol edebilir",
   "bar.sees": "ekranını görüyor",
+
+  // ----- Chat (both sides; kept only while connected) -----
+  "chat.title": "Sohbet",
+  "chat.toggle": "Sohbet",
+  "chat.placeholder": "Mesaj yaz…",
+  "chat.send": "Gönder (Enter). Yeni satır: Shift+Enter",
+  "chat.empty": "Mesajlar sadece bu bağlantı süresince durur, bağlantı bitince silinir.",
+  "chat.newMessage": "Yeni mesaj: {text}",
+  "chat.sendFailed": "Mesaj gönderilemedi: {e}",
 } satisfies Record<string, Entry>;

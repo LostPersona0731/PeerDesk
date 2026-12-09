@@ -2,13 +2,13 @@
 //! runs while connected. Talks to the UI through events and commands.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -17,7 +17,7 @@ use peerdesk_net::{
 };
 use peerdesk_proto::{
     ControlMessage, EncoderPreference, FileEntry, FileOffer, InputEvent, Permissions, RejectReason,
-    ScreenRequest, stop_reason,
+    ScreenRequest, clean_chat, stop_reason,
 };
 use peerdesk_stream::{audio::AudioReceiver, host::ScreenHost, viewer::VideoReceiver};
 use peerdesk_transfer::Hash;
@@ -93,7 +93,83 @@ pub struct Core {
 }
 
 /// Host bar size (logical pixels).
-const BAR_SIZE: (f64, f64) = (340.0, 52.0);
+const BAR_SIZE: (f64, f64) = (376.0, 52.0);
+
+/// Height the host bar grows by to show the chat under it (logical pixels).
+const BAR_CHAT_HEIGHT: f64 = 300.0;
+
+/// Chat messages kept per session; older ones drop off.
+const CHAT_KEEP: usize = 200;
+
+/// At most this many messages from the peer per [`CHAT_BURST_WINDOW`]; more
+/// are dropped, so a modified peer cannot flood the screen with them.
+const CHAT_BURST: usize = 20;
+const CHAT_BURST_WINDOW: Duration = Duration::from_secs(10);
+
+/// One chat message, as the windows show it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatMessage {
+    /// Counts up from 0 in each session: a window that loads the chat so far
+    /// while new messages come in shows each one once.
+    pub id: u64,
+    /// We sent it.
+    pub mine: bool,
+    pub text: String,
+    /// Unix time in milliseconds.
+    pub at: u64,
+}
+
+/// A session's chat. Only in memory: it goes when the session ends.
+#[derive(Default)]
+struct Chat {
+    log: VecDeque<ChatMessage>,
+    next_id: u64,
+    /// When the peer's latest messages came in, to drop a flood.
+    recent: VecDeque<Instant>,
+}
+
+impl Chat {
+    /// Add a message we sent (already cleaned).
+    fn sent(&mut self, text: String) -> ChatMessage {
+        self.push(true, text)
+    }
+
+    /// Add a message from the peer, unless it is part of a flood or nothing
+    /// is left of it after cleaning.
+    fn received(&mut self, text: &str, now: Instant) -> Option<ChatMessage> {
+        while self
+            .recent
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= CHAT_BURST_WINDOW)
+        {
+            self.recent.pop_front();
+        }
+        if self.recent.len() >= CHAT_BURST {
+            return None;
+        }
+        let text = clean_chat(text)?;
+        self.recent.push_back(now);
+        Some(self.push(false, text))
+    }
+
+    fn push(&mut self, mine: bool, text: String) -> ChatMessage {
+        let at = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let m = ChatMessage {
+            id: self.next_id,
+            mine,
+            text,
+            at,
+        };
+        self.next_id += 1;
+        if self.log.len() == CHAT_KEEP {
+            self.log.pop_front();
+        }
+        self.log.push_back(m.clone());
+        m
+    }
+}
 
 /// Window labels: the small bar shown while someone is connected to us, and
 /// the viewer's pointer drawn on our screen.
@@ -131,6 +207,7 @@ pub struct Active {
     downloading: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<()>>>,
     next_offer: AtomicU64,
     clipboard: Mutex<ClipboardState>,
+    chat: Mutex<Chat>,
     /// What the viewer asked for; the host never grants more.
     requested: Permissions,
 }
@@ -433,6 +510,7 @@ impl Core {
             downloading: Mutex::new(HashMap::new()),
             next_offer: AtomicU64::new(0),
             clipboard: Mutex::new(ClipboardState::default()),
+            chat: Mutex::new(Chat::default()),
             requested,
         });
         // One session at a time, claimed in one step: a second session that
@@ -845,7 +923,7 @@ impl Core {
                 }
                 self.emit("file-delivered", id);
             }
-            ControlMessage::Text(t) => self.emit("text", t),
+            ControlMessage::Text(text) => self.on_chat(a, &text),
             ControlMessage::PermissionsChanged(p) if a.role == Role::Viewer => {
                 s.set_granted(p);
                 if !p.control {
@@ -864,6 +942,81 @@ impl Core {
                 self.emit("host-busy", busy);
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    // ----- chat, both sides -----
+
+    /// Send a chat message. Every window gets it through the `chat` event.
+    pub async fn send_chat(&self, text: &str) -> Result<()> {
+        let a = self.active()?;
+        let text = clean_chat(text).context("empty message")?;
+        a.session.send(&ControlMessage::Text(text.clone())).await?;
+        let m = a.chat.lock().unwrap().sent(text);
+        self.emit("chat", m);
+        Ok(())
+    }
+
+    /// The chat so far, for a window that opens during the session.
+    pub fn chat_log(&self) -> Vec<ChatMessage> {
+        let Some(a) = self.active.lock().unwrap().clone() else {
+            return Vec::new();
+        };
+        let chat = a.chat.lock().unwrap();
+        chat.log.iter().cloned().collect()
+    }
+
+    fn on_chat(&self, a: &Active, text: &str) {
+        let Some(m) = a.chat.lock().unwrap().received(text, Instant::now()) else {
+            return;
+        };
+        match a.role {
+            // The bar opens its chat on the event; it may be on the taskbar.
+            Role::Host => {
+                if let Some(bar) = self.app.get_webview_window(BAR_WINDOW)
+                    && bar.is_minimized().unwrap_or(false)
+                {
+                    show_without_focus(&bar);
+                }
+            }
+            Role::Viewer => {
+                if let Some(main) = self.app.get_webview_window("main")
+                    && !main.is_focused().unwrap_or(true)
+                {
+                    let _ =
+                        main.request_user_attention(Some(tauri::UserAttentionType::Informational));
+                }
+            }
+        }
+        self.emit("chat", m);
+    }
+
+    /// Host: grow the bar to show the chat under it, or shrink it back. A bar
+    /// near the bottom of the screen moves up so the chat stays on it.
+    pub fn set_bar_chat(&self, open: bool) -> Result<()> {
+        let bar = self
+            .app
+            .get_webview_window(BAR_WINDOW)
+            .context("no host bar")?;
+        let (w, h) = BAR_SIZE;
+        let h = if open { h + BAR_CHAT_HEIGHT } else { h };
+        bar.set_size(tauri::LogicalSize::new(w, h))?;
+        if open
+            && !bar.is_minimized().unwrap_or(false)
+            && let (Ok(Some(m)), Ok(pos), Ok(sf)) = (
+                bar.current_monitor(),
+                bar.outer_position(),
+                bar.scale_factor(),
+            )
+        {
+            let area = m.work_area();
+            let bottom = area.position.y + area.size.height as i32;
+            let over = pos.y + (h * sf).round() as i32 - bottom;
+            if over > 0 {
+                let y = (pos.y - over).max(area.position.y);
+                bar.set_position(tauri::PhysicalPosition::new(pos.x, y))?;
+            }
         }
         Ok(())
     }
@@ -1313,6 +1466,25 @@ fn exclude_from_capture(w: &WebviewWindow, hide: bool) {
 #[cfg(not(windows))]
 fn exclude_from_capture(_w: &WebviewWindow, _hide: bool) {}
 
+/// Bring a minimized window back without making it the active one: keys
+/// typed here, or sent by the viewer, keep going where they went.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn show_without_focus(w: &WebviewWindow) {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow},
+    };
+    let Ok(hwnd) = w.hwnd() else { return };
+    // SAFETY: a live top-level window handle owned by this process.
+    let _ = unsafe { ShowWindow(HWND(hwnd.0), SW_SHOWNOACTIVATE) };
+}
+
+#[cfg(not(windows))]
+fn show_without_focus(w: &WebviewWindow) {
+    let _ = w.unminimize();
+}
+
 /// Decode the host's audio datagrams and play them.
 async fn play_audio(session: Arc<Session>) {
     let Ok(mut receiver) = AudioReceiver::new() else {
@@ -1375,4 +1547,36 @@ pub fn key_event(code: &str, down: bool) -> Option<InputEvent> {
         extended,
         down,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_drops_a_flood_and_keeps_the_latest() {
+        let mut chat = Chat::default();
+        let start = Instant::now();
+        let shown = (0..30)
+            .filter(|_| chat.received("selam", start).is_some())
+            .count();
+        assert_eq!(shown, CHAT_BURST);
+        // A while later the peer may write again.
+        assert!(chat.received("selam", start + CHAT_BURST_WINDOW).is_some());
+        // Nothing left to show: not shown.
+        assert!(
+            chat.received(" \u{202E} ", start + CHAT_BURST_WINDOW)
+                .is_none()
+        );
+        for i in 0..CHAT_KEEP {
+            chat.sent(i.to_string());
+        }
+        assert_eq!(chat.log.len(), CHAT_KEEP);
+        assert!(chat.log.iter().all(|m| m.mine));
+        // Ids keep counting after old messages drop off.
+        let ids: Vec<u64> = chat.log.iter().map(|m| m.id).collect();
+        assert!(ids.windows(2).all(|w| w[1] == w[0] + 1));
+        assert_eq!(ids[0], (CHAT_BURST + 1) as u64);
+        assert_eq!(chat.log.back().unwrap().text, (CHAT_KEEP - 1).to_string());
+    }
 }

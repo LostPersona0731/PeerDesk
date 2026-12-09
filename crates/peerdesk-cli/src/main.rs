@@ -25,7 +25,7 @@ use peerdesk_input::Injector;
 use peerdesk_net::{Node, NodeId, NodeOptions, PathKind, RelayChoice, Session, identity};
 use peerdesk_proto::{
     ControlMessage, EncoderPreference, FileEntry, FileOffer, InputEvent, MouseButton, Permissions,
-    RejectReason, ScreenRequest, stop_reason,
+    RejectReason, ScreenRequest, clean_chat, stop_reason,
 };
 use peerdesk_stream::host::ScreenHost;
 use peerdesk_transfer::Hash;
@@ -603,9 +603,9 @@ impl Chat {
             }
             _ if cmd.starts_with('/') => bail!("unknown command {cmd}"),
             _ => {
-                self.session
-                    .send(&ControlMessage::Text(line.into()))
-                    .await?
+                if let Some(text) = clean_chat(line) {
+                    self.session.send(&ControlMessage::Text(text)).await?
+                }
             }
         }
         Ok(())
@@ -759,7 +759,12 @@ impl Chat {
             return Ok(());
         }
         match msg {
-            ControlMessage::Text(t) => println!("< {t}"),
+            // Cleaned: raw text could carry terminal control sequences.
+            ControlMessage::Text(t) => {
+                if let Some(t) = clean_chat(&t) {
+                    println!("< {t}");
+                }
+            }
             ControlMessage::PermissionsChanged(p) => {
                 self.session.set_granted(p);
                 println!("* permissions changed: {}", describe_permissions(p));

@@ -370,4 +370,13 @@ export const en = {
   "bar.connected": "connected",
   "bar.seesAndControls": "sees your screen, can control it",
   "bar.sees": "sees your screen",
+
+  // ----- Chat (both sides; kept only while connected) -----
+  "chat.title": "Chat",
+  "chat.toggle": "Chat",
+  "chat.placeholder": "Write a message…",
+  "chat.send": "Send (Enter). New line: Shift+Enter",
+  "chat.empty": "Messages are kept only while you're connected; they're deleted when the connection ends.",
+  "chat.newMessage": "New message: {text}",
+  "chat.sendFailed": "Couldn't send the message: {e}",
 } satisfies Record<keyof typeof tr, Entry>;
