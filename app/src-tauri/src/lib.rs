@@ -1,5 +1,6 @@
 mod autostart;
 mod core;
+mod i18n;
 mod keygrab;
 mod settings;
 mod tray;
@@ -8,7 +9,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use peerdesk_proto::{InputEvent, Permissions};
 use serde::Serialize;
-use tauri::{Manager, State, ipc::Channel, ipc::InvokeResponseBody};
+use tauri::{AppHandle, Emitter, Manager, State, ipc::Channel, ipc::InvokeResponseBody};
 
 use crate::{
     core::{Core, NodeInfo, SessionInfo},
@@ -29,11 +30,16 @@ struct AppInfo {
     first_run: bool,
     /// The Windows computer name, offered as the device name.
     system_name: String,
-    /// This version's items from CHANGELOG.md.
+    /// "tr" when Windows is in Turkish, otherwise "en": what the "auto"
+    /// language is, the same for every window and the tray.
+    system_lang: &'static str,
+    /// This version's items from the changelog of the language in use;
+    /// the Turkish ones when that has none.
     notes: Vec<String>,
 }
 
 const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
+const CHANGELOG_EN: &str = include_str!("../../../CHANGELOG.en.md");
 
 /// The `- ` items under `## <version>` in the changelog.
 fn release_notes(changelog: &str, version: &str) -> Vec<String> {
@@ -46,6 +52,19 @@ fn release_notes(changelog: &str, version: &str) -> Vec<String> {
         .collect()
 }
 
+fn notes(version: &str) -> Vec<String> {
+    let log = match i18n::current() {
+        i18n::Lang::Tr => CHANGELOG,
+        i18n::Lang::En => CHANGELOG_EN,
+    };
+    let notes = release_notes(log, version);
+    if notes.is_empty() {
+        release_notes(CHANGELOG, version)
+    } else {
+        notes
+    }
+}
+
 #[tauri::command]
 fn app_info(core: State<'_, Arc<Core>>) -> AppInfo {
     let version = env!("CARGO_PKG_VERSION");
@@ -54,7 +73,8 @@ fn app_info(core: State<'_, Arc<Core>>) -> AppInfo {
         protocol_version: peerdesk_proto::PROTOCOL_VERSION,
         first_run: core.first_run,
         system_name: settings::system_name(),
-        notes: release_notes(CHANGELOG, version),
+        system_lang: i18n::system().code(),
+        notes: notes(version),
     }
 }
 
@@ -65,19 +85,29 @@ fn get_settings(core: State<'_, Arc<Core>>) -> Settings {
 
 /// Save settings; restarts the network when a network option changed.
 #[tauri::command]
-async fn save_settings(core: State<'_, Arc<Core>>, settings: Settings) -> R<()> {
-    let restart = {
+async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Settings) -> R<()> {
+    let (restart, language) = {
         let mut cur = core.settings.lock().unwrap();
         let restart = cur.relay_url != settings.relay_url
             || cur.private_mode != settings.private_mode
             || cur.upload_limit_mbps != settings.upload_limit_mbps;
+        let language = (cur.language != settings.language).then(|| settings.language.clone());
         let devices = std::mem::take(&mut cur.devices);
         *cur = settings;
         // The device list has its own commands; never overwrite it from here.
         cur.devices = devices;
         cur.save().map_err(err)?;
-        restart
+        (restart, language)
     };
+    // Outside the settings lock: the tray and windows work on the main thread.
+    if let Some(l) = language {
+        i18n::set(&l);
+        tray::retranslate(&app);
+        if let Some(bar) = app.get_webview_window(core::BAR_WINDOW) {
+            let _ = bar.set_title(core::bar_title());
+        }
+        let _ = app.emit("language", i18n::current().code());
+    }
     if restart && core.active().is_err() {
         core.start_node().await.map_err(err)?;
     } else {
@@ -305,6 +335,7 @@ pub fn run() {
         .setup(|app| {
             let core = Core::new(app.handle().clone());
             app.manage(core.clone());
+            i18n::set(&core.settings.lock().unwrap().language);
             if let Err(e) = tray::create(app.handle()) {
                 tracing::warn!("tray icon: {e}");
             }
@@ -399,5 +430,18 @@ mod tests {
         assert_eq!(release_notes(log, "0.4.0"), ["Yeni", "İkinci"]);
         assert_eq!(release_notes(log, "0.3.0"), ["Eski"]);
         assert!(release_notes(log, "9.9.9").is_empty());
+    }
+
+    /// The app shows one or the other, so both list the same versions
+    /// with the same number of items.
+    #[test]
+    fn changelogs_in_step() {
+        let versions = |log: &str| -> Vec<(String, usize)> {
+            log.lines()
+                .filter_map(|l| l.strip_prefix("## "))
+                .map(|v| (v.to_string(), release_notes(log, v).len()))
+                .collect()
+        };
+        assert_eq!(versions(CHANGELOG), versions(CHANGELOG_EN));
     }
 }

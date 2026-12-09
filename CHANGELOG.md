@@ -2,8 +2,9 @@
 
 Her sürümün maddeleri, uygulamanın açılışta gösterdiği "Güncelleme geldi"
 penceresinde aynen görünür. Kısa tut: madde başına bir cümle, `- ` ile
-başlasın. GitHub sürüm sayfaları İngilizce notları CHANGELOG.en.md'den alır;
-iki dosyayı birlikte güncelle.
+başlasın. İngilizce arayüz ve GitHub sürüm sayfaları İngilizce notları
+CHANGELOG.en.md'den alır; iki dosyayı birlikte güncelle (aynı sürümler, aynı
+sayıda madde; bir test bunu denetler).
 
 ## 0.6.2
 

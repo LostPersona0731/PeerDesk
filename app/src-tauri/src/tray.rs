@@ -2,27 +2,52 @@
 //! closed, so requests still arrive. Left click opens the window; the menu
 //! opens it, copies the ID or quits for real.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tauri::{
-    AppHandle, Manager as _,
+    AppHandle, Manager as _, Wry,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
-use crate::core::Core;
+use crate::{
+    core::Core,
+    i18n::{Text, t},
+};
 
 const ID: &str = "main";
 
-pub fn create(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "PeerDesk'i aç", true, None::<&str>)?;
-    let copy = MenuItem::with_id(app, "copy-id", "ID'mi kopyala", true, None::<&str>)?;
-    let exit = MenuItem::with_id(app, "quit", "Çık", true, None::<&str>)?;
+/// Who is connected, for the tooltip; kept to redo it in another language.
+static PEER: Mutex<Option<String>> = Mutex::new(None);
+
+/// The menu's items with their texts, to change the language later.
+static ITEMS: Mutex<Vec<(MenuItem<Wry>, Text)>> = Mutex::new(Vec::new());
+
+fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+    let item = |id: &str, text: Text| -> tauri::Result<MenuItem<Wry>> {
+        let i = MenuItem::with_id(app, id, t(text), true, None::<&str>)?;
+        ITEMS.lock().unwrap().push((i.clone(), text));
+        Ok(i)
+    };
+    let open = item("open", Text::Open)?;
+    let copy = item("copy-id", Text::CopyId)?;
+    let exit = item("quit", Text::Quit)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &copy, &sep, &exit])?;
+    Menu::with_items(app, &[&open, &copy, &sep, &exit])
+}
+
+fn tooltip() -> String {
+    let peer = PEER.lock().unwrap().clone();
+    match peer {
+        Some(p) => t(Text::ConnectedTo).replace("{peer}", &p),
+        None => "PeerDesk".to_string(),
+    }
+}
+
+pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let mut tray = TrayIconBuilder::with_id(ID)
-        .tooltip("PeerDesk")
-        .menu(&menu)
+        .tooltip(tooltip())
+        .menu(&menu(app)?)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, e| match e.id().as_ref() {
             "open" => core(app).show_main(),
@@ -58,12 +83,21 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 
 /// Tooltip that says whether someone is connected.
 pub fn set_connected(app: &AppHandle, peer: Option<&str>) {
+    *PEER.lock().unwrap() = peer.map(str::to_string);
     if let Some(t) = app.tray_by_id(ID) {
-        let text = match peer {
-            Some(p) => format!("PeerDesk: {p} ile bağlı"),
-            None => "PeerDesk".to_string(),
-        };
-        let _ = t.set_tooltip(Some(text));
+        let _ = t.set_tooltip(Some(tooltip()));
+    }
+}
+
+/// Menu and tooltip again, in the language now chosen.
+pub fn retranslate(app: &AppHandle) {
+    // Cloned out: the menu works on the main thread, never under our lock.
+    let items = ITEMS.lock().unwrap().clone();
+    for (item, text) in items {
+        let _ = item.set_text(t(text));
+    }
+    if let Some(tray) = app.tray_by_id(ID) {
+        let _ = tray.set_tooltip(Some(tooltip()));
     }
 }
 

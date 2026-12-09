@@ -43,7 +43,8 @@
       "nsis": {
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico",
-        "installerHooks": "./installer-hooks.nsh"
+        "installerHooks": "./installer-hooks.nsh",
+        "languages": ["English", "Turkish"]
       }
     },
     "createUpdaterArtifacts": true

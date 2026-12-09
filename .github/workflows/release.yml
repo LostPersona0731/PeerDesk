@@ -30,9 +30,12 @@ jobs:
             exit 1
           fi
 
-      # The version's section of CHANGELOG.md (Turkish) goes into latest.json,
-      # which the app shows as "what's new" when it offers the update. The same
-      # section of CHANGELOG.en.md becomes the text of the GitHub release pages.
+      # The version's sections of CHANGELOG.md and CHANGELOG.en.md go into
+      # latest.json, which the app shows as "what's new" when it offers the
+      # update: the Turkish items as "- " lines, the English ones below them as
+      # "> " lines; the app takes those of its language (versions before the
+      # languages only read "- "). The English section becomes the text of the
+      # GitHub release pages.
       - name: Release notes
         id: notes
         shell: bash
@@ -47,8 +50,9 @@ jobs:
             fi
             cat "$2"
           }
-          section CHANGELOG.md notes.md
+          section CHANGELOG.md notes.tr.md
           section CHANGELOG.en.md notes.en.md
+          { cat notes.tr.md; echo; grep '^- ' notes.en.md | sed 's/^- /> /'; } > notes.md
           { echo 'body<<NOTES_EOF'; cat notes.md; echo 'NOTES_EOF'; } >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@stable
@@ -82,7 +86,7 @@ jobs:
           prerelease: false
           includeUpdaterJson: true
 
-      # latest.json keeps the Turkish notes for the app; the page shows English.
+      # latest.json keeps both languages for the app; the page shows English.
       - name: English release page
         shell: bash
         env:

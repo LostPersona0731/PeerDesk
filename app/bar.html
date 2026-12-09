@@ -7,7 +7,7 @@
   </head>
   <body class="bar-window">
     <div class="host-bar">
-      <div class="hb-peer" data-tauri-drag-region title="Sürükleyerek taşı">
+      <div class="hb-peer" data-tauri-drag-region data-i18n-title="bar.drag">
         <span class="live-dot" id="hb-dot"></span>
         <strong class="hb-name" id="hb-peer"></strong>
       </div>
@@ -17,8 +17,8 @@
       <button class="pb" data-hperm="clipboard"><i data-icon="clipboard" data-size="17"></i></button>
       <button class="pb" data-hperm="audio"><i data-icon="volume" data-size="17"></i></button>
       <span class="pill-sep"></span>
-      <button class="pb" id="hb-hide" title="Görev çubuğuna küçült"><i data-icon="win-min" data-size="15"></i></button>
-      <button class="pb red" id="hb-disconnect" title="Bağlantıyı kes"><i data-icon="power" data-size="17"></i></button>
+      <button class="pb" id="hb-hide" data-i18n-title="bar.minimize"><i data-icon="win-min" data-size="15"></i></button>
+      <button class="pb red" id="hb-disconnect" data-i18n-title="common.disconnect"><i data-icon="power" data-size="17"></i></button>
     </div>
     <script type="module" src="/src/bar.ts"></script>
   </body>

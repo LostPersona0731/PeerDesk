@@ -25,7 +25,7 @@ use peerdesk_input::Injector;
 use peerdesk_net::{Node, NodeId, NodeOptions, PathKind, RelayChoice, Session, identity};
 use peerdesk_proto::{
     ControlMessage, EncoderPreference, FileEntry, FileOffer, InputEvent, MouseButton, Permissions,
-    RejectReason, ScreenRequest,
+    RejectReason, ScreenRequest, stop_reason,
 };
 use peerdesk_stream::host::ScreenHost;
 use peerdesk_transfer::Hash;
@@ -800,10 +800,16 @@ impl Chat {
                         *self.screen.lock().unwrap() = Some(host);
                     }
                     Err(e) => {
-                        let reason = format!("{e:#}");
-                        println!("! cannot share screen: {reason}");
+                        println!("! cannot share screen: {e:#}");
+                        let reason = if self.session.granted().view {
+                            stop_reason::START_FAILED
+                        } else {
+                            stop_reason::NOT_PERMITTED
+                        };
                         self.session
-                            .send(&ControlMessage::ScreenStopped { reason })
+                            .send(&ControlMessage::ScreenStopped {
+                                reason: reason.into(),
+                            })
                             .await?;
                     }
                 }

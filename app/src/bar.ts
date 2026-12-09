@@ -4,6 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { initLang, pickLang, setLang, t, type Key } from "./i18n";
 import { hydrateIcons } from "./icons";
 import { barName } from "./names";
 
@@ -22,16 +23,17 @@ interface SessionInfo {
   requested: Permissions;
 }
 
-const PERM_NAMES: Record<string, string> = {
-  control: "Fare ve klavye",
-  file_transfer: "Dosya aktarımı",
-  clipboard: "Kopyala / yapıştır",
-  audio: "Ses",
+const PERM_NAMES: Record<string, Key> = {
+  control: "perm.control",
+  file_transfer: "perm.files",
+  clipboard: "perm.clipboard",
+  audio: "perm.audio",
 };
 type Live = "control" | "file_transfer" | "clipboard" | "audio";
 
 const $ = (sel: string) => document.querySelector<HTMLElement>(sel)!;
 hydrateIcons();
+initLang();
 
 let session: SessionInfo | null = null;
 let watching = false;
@@ -47,21 +49,24 @@ function render() {
     el.setAttribute("aria-pressed", String(on));
     el.classList.toggle("active", on);
     el.classList.toggle("off", asked && !on);
+    const perm = t(PERM_NAMES[k]);
     el.title = !asked
-      ? `${PERM_NAMES[k]}: istenmedi`
+      ? t("bar.notRequested", { perm })
       : on
-        ? `${PERM_NAMES[k]} açık. Kapatmak için tıkla.`
-        : `${PERM_NAMES[k]} kapalı. Açmak için tıkla.`;
+        ? t("bar.on", { perm })
+        : t("bar.off", { perm });
   }
   $("#hb-dot").classList.toggle("on", watching);
   // Only the name is shown; the state is in the dot's tooltip.
-  $("#hb-dot").title = local
-    ? "fareyi veya klavyeyi sen kullanıyorsun"
-    : !watching
-      ? "bağlı"
-      : session.granted.control
-        ? "ekranını görüyor, kontrol edebilir"
-        : "ekranını görüyor";
+  $("#hb-dot").title = t(
+    local
+      ? "bar.youAreUsing"
+      : !watching
+        ? "bar.connected"
+        : session.granted.control
+          ? "bar.seesAndControls"
+          : "bar.sees",
+  );
 }
 
 for (const el of document.querySelectorAll<HTMLButtonElement>("[data-hperm]")) {
@@ -94,11 +99,20 @@ listen<boolean>("local-priority", ({ payload }) => {
   local = payload;
   render();
 });
+// Chosen in the main window's settings.
+listen<string>("language", ({ payload }) => {
+  setLang(payload === "en" ? "en" : "tr");
+  render();
+});
 
 async function init() {
   session = await invoke<SessionInfo | null>("session_info");
   if (!session) return;
-  const settings = await invoke<{ devices: { id: string; name: string; remote_name: string }[] }>("get_settings");
+  const [settings, app] = await Promise.all([
+    invoke<{ language: string; devices: { id: string; name: string; remote_name: string }[] }>("get_settings"),
+    invoke<{ system_lang: string }>("app_info"),
+  ]);
+  setLang(pickLang(settings.language, app.system_lang));
   const d = settings.devices.find((d) => d.id === session!.peer);
   const name = d?.name || session.peer_name || d?.remote_name || "";
   $("#hb-peer").textContent = name ? barName(name) : session.peer.slice(0, 5) + "…";
