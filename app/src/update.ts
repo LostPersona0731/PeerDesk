@@ -1,5 +1,7 @@
 // Checks for a new version at start-up and asks to install it, listing
 // what is new (the release notes, one item per line; see `noteItems`).
+// Only with "Update automatically" off, or in a copy that does not update
+// itself; otherwise autoupdate.rs does it in the background.
 
 import { getVersion } from "@tauri-apps/api/app";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -34,11 +36,17 @@ function fillNotes(items: string[]) {
   list.hidden = items.length === 0;
 }
 
-/** After an update: what this version brought. Resolves when closed. */
-export function showWhatsNew(version: string, notes: string[]) {
+/**
+ * After an update: what this version brought. `auto`: PeerDesk updated
+ * itself (autoupdate.rs), so say so and where to turn it off. Resolves when
+ * closed.
+ */
+export function showWhatsNew(version: string, notes: string[], auto = false) {
   const dlg = $("#update-dlg") as HTMLDialogElement;
   $("#up-title").textContent = t("up.installed", { v: version });
-  $("#up-sub").textContent = t("up.brings");
+  $("#up-sub").textContent = t(auto ? "up.autoBrings" : "up.brings");
+  $("#up-hint").textContent = t("up.autoHint");
+  $("#up-hint").hidden = !auto;
   fillNotes(notes);
   $("#up-progress").hidden = true;
   $("#up-error").hidden = true;
@@ -77,6 +85,7 @@ export async function checkForUpdate(busy: () => boolean) {
   const later = $("#up-later") as HTMLButtonElement;
   const current = await getVersion().catch(() => "");
   $("#up-title").textContent = t("up.available");
+  $("#up-hint").hidden = true;
   install.hidden = false;
   later.textContent = t("up.later");
   later.className = "ghost";

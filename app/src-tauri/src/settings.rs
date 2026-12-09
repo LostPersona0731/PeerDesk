@@ -58,6 +58,10 @@ pub struct Settings {
     pub incognito: bool,
     /// Last version whose "what's new" the user saw.
     pub seen_version: String,
+    /// Download new versions in the background and install them while
+    /// PeerDesk is not in use (see `autoupdate`). Off: the start-up check
+    /// asks first.
+    pub auto_update: bool,
     /// When viewing: ask the host to encode on its GPU.
     pub prefer_gpu: bool,
     /// When viewing: stream the host's sound.
@@ -87,6 +91,7 @@ impl Default for Settings {
             name_set: false,
             incognito: false,
             seen_version: String::new(),
+            auto_update: true,
             prefer_gpu: true,
             audio: true,
             upload_limit_mbps: 0,
@@ -357,5 +362,14 @@ mod tests {
         assert_eq!(lang(r#"{"incognito":true}"#), "auto");
         assert_eq!(Settings::default().language, "auto");
         assert_eq!(lang(r#"{"language":"en"}"#), "en");
+    }
+
+    #[test]
+    fn updates_itself_unless_turned_off() {
+        let auto = |json: &str| serde_json::from_str::<Settings>(json).unwrap().auto_update;
+        // From before the setting, or a fresh install.
+        assert!(auto(r#"{"incognito":true}"#));
+        assert!(Settings::default().auto_update);
+        assert!(!auto(r#"{"auto_update":false}"#));
     }
 }

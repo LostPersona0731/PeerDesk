@@ -216,6 +216,12 @@ export const tr = {
   "set.version": "Sürüm {v} · protokol v{p}",
   "set.aboutText": "Açık kaynaklı uzak masaüstü ve dosya aktarımı. Bağlantılar uçtan uca şifreli. AGPL-3.0 lisanslı.",
   "set.whatsNewHint": "Bu sürümde neler değişti.",
+  "set.autoUpdate": "Otomatik güncelle",
+  "set.autoUpdateHint":
+    "Yeni sürüm arka planda iner ve PeerDesk'i kullanmadığın bir anda kurulur; bağlantı sürerken asla. Kapalıysa yeni sürüm çıkınca sorulur.",
+  "set.updateReady": "PeerDesk {v} indirildi",
+  "set.updateReadyHint": "PeerDesk'i kullanmadığın bir anda kendiliğinden kurulacak.",
+  "set.updateNow": "Şimdi kur",
 
   // ----- Device name dialog -----
   "name.title": "Bu cihaza bir ad ver",
@@ -333,6 +339,9 @@ export const tr = {
   "up.downloading": "İndiriliyor…",
   "up.installing": "Kuruluyor, uygulama yeniden açılacak…",
   "up.failed": "Güncellenemedi: {e}",
+  "up.readyToast": "PeerDesk {v} indirildi. Kullanmadığın bir anda kendini güncelleyecek.",
+  "up.autoBrings": "PeerDesk kendini güncelledi. Bu güncellemeyle gelenler:",
+  "up.autoHint": "Otomatik güncellemeyi Ayarlar > Hakkında bölümünden kapatabilirsin.",
 
   // ----- Bar on the shared side -----
   "bar.drag": "Sürükleyerek taşı",

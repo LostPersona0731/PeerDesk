@@ -11,6 +11,7 @@ use tauri::{
 };
 
 use crate::{
+    autoupdate::AutoUpdate,
     core::Core,
     i18n::{Text, t},
 };
@@ -106,6 +107,8 @@ pub fn quit(app: &AppHandle) {
     let (app, core) = (app.clone(), core(&app.clone()));
     tauri::async_runtime::spawn(async move {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), core.disconnect()).await;
+        // A downloaded update goes in on the way out (Windows: ends here).
+        app.state::<Arc<AutoUpdate>>().install_on_quit(&app, &core);
         app.exit(0);
     });
 }

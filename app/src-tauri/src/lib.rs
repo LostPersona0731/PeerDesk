@@ -1,4 +1,5 @@
 mod autostart;
+mod autoupdate;
 mod core;
 mod i18n;
 mod keygrab;
@@ -12,6 +13,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, ipc::Channel, ipc::InvokeResponseBody};
 
 use crate::{
+    autoupdate::{AutoUpdate, WindowState},
     core::{Core, NodeInfo, SessionInfo},
     settings::{Device, Settings},
 };
@@ -36,6 +38,11 @@ struct AppInfo {
     /// This version's items from the changelog of the language in use;
     /// the Turkish ones when that has none.
     notes: Vec<String>,
+    /// This copy updates itself while the switch is on (see `autoupdate`);
+    /// otherwise the start-up check asks.
+    self_update: bool,
+    /// This start came right after it updated itself.
+    auto_updated: bool,
 }
 
 const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
@@ -66,7 +73,7 @@ fn notes(version: &str) -> Vec<String> {
 }
 
 #[tauri::command]
-fn app_info(core: State<'_, Arc<Core>>) -> AppInfo {
+fn app_info(core: State<'_, Arc<Core>>, auto: State<'_, Arc<AutoUpdate>>) -> AppInfo {
     let version = env!("CARGO_PKG_VERSION");
     AppInfo {
         version,
@@ -75,7 +82,25 @@ fn app_info(core: State<'_, Arc<Core>>) -> AppInfo {
         system_name: settings::system_name(),
         system_lang: i18n::system().code(),
         notes: notes(version),
+        self_update: autoupdate::allowed(),
+        auto_updated: auto.after_update().is_some(),
     }
+}
+
+/// The version downloaded in the background, waiting for a quiet moment.
+#[tauri::command]
+fn update_ready(auto: State<'_, Arc<AutoUpdate>>) -> Option<String> {
+    auto.ready()
+}
+
+/// Install the waiting update now; PeerDesk starts again.
+#[tauri::command]
+fn install_update(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+    auto: State<'_, Arc<AutoUpdate>>,
+) -> R<()> {
+    auto.install_now(&app, &core).map_err(err)
 }
 
 #[tauri::command]
@@ -86,19 +111,23 @@ fn get_settings(core: State<'_, Arc<Core>>) -> Settings {
 /// Save settings; restarts the network when a network option changed.
 #[tauri::command]
 async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Settings) -> R<()> {
-    let (restart, language) = {
+    let (restart, language, auto_update) = {
         let mut cur = core.settings.lock().unwrap();
         let restart = cur.relay_url != settings.relay_url
             || cur.private_mode != settings.private_mode
             || cur.upload_limit_mbps != settings.upload_limit_mbps;
         let language = (cur.language != settings.language).then(|| settings.language.clone());
+        let auto_update = cur.auto_update != settings.auto_update;
         let devices = std::mem::take(&mut cur.devices);
         *cur = settings;
         // The device list has its own commands; never overwrite it from here.
         cur.devices = devices;
         cur.save().map_err(err)?;
-        (restart, language)
+        (restart, language, auto_update)
     };
+    if auto_update {
+        app.state::<Arc<AutoUpdate>>().wake();
+    }
     // Outside the settings lock: the tray and windows work on the main thread.
     if let Some(l) = language {
         i18n::set(&l);
@@ -340,16 +369,23 @@ pub fn run() {
                 tracing::warn!("tray icon: {e}");
             }
             autostart::refresh();
-            if autostart::launched_at_login()
-                && let Some(w) = app.get_webview_window("main")
-            {
-                // Waits in the tray if it may; otherwise on the taskbar.
-                if core.settings.lock().unwrap().close_to_tray {
-                    let _ = w.hide();
+            // The window is created hidden (tauri.conf.json). Right after an
+            // update it goes back the way it was; at login it waits in the
+            // tray if it may, otherwise on the taskbar.
+            let auto = AutoUpdate::start(app.handle());
+            let start = auto.after_update().unwrap_or_else(|| {
+                if !autostart::launched_at_login() {
+                    WindowState::Shown
+                } else if core.settings.lock().unwrap().close_to_tray {
+                    WindowState::Hidden
                 } else {
-                    let _ = w.minimize();
+                    WindowState::Minimized
                 }
+            });
+            if let Some(w) = app.get_webview_window("main") {
+                start.apply(&w);
             }
+            app.manage(auto);
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = core.start_node().await {
                     tracing::error!("network start failed: {e:#}");
@@ -415,6 +451,8 @@ pub fn run() {
             open_downloads,
             get_autostart,
             set_autostart,
+            update_ready,
+            install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PeerDesk");

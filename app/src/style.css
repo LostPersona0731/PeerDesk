@@ -517,6 +517,7 @@ dialog.update-dlg { width: min(460px, 92vw); }
 .up-notes { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 7px; max-height: 260px; overflow: auto; }
 .up-notes li { position: relative; padding-left: 18px; font-size: 13px; line-height: 1.45; color: var(--text); }
 .up-notes li::before { content: ""; position: absolute; left: 3px; top: 7px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.up-hint { margin-top: 16px; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
 .up-progress { display: grid; gap: 6px; margin-top: 16px; font-size: 12.5px; color: var(--muted); }
 .up-progress .bar { margin: 0; }
 

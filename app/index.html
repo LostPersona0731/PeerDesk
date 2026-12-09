@@ -308,6 +308,14 @@
           <p class="pane-sub" data-i18n="set.aboutText"></p>
           <div class="set-group">
             <div class="set-row">
+              <div class="set-text"><strong data-i18n="set.autoUpdate"></strong><p data-i18n="set.autoUpdateHint"></p></div>
+              <label class="switch"><input type="checkbox" id="s-auto-update" /><span></span></label>
+            </div>
+            <div class="set-row" id="s-update-row" hidden>
+              <div class="set-text"><strong id="s-update-title"></strong><p data-i18n="set.updateReadyHint"></p></div>
+              <button class="ghost small" id="s-update-now"><i data-icon="download" data-size="14"></i><span data-i18n="set.updateNow"></span></button>
+            </div>
+            <div class="set-row">
               <div class="set-text"><strong data-i18n="common.whatsNew"></strong><p data-i18n="set.whatsNewHint"></p></div>
               <button class="ghost small" id="s-whats-new"><i data-icon="sparkle" data-size="14"></i><span data-i18n="common.show"></span></button>
             </div>
@@ -456,6 +464,7 @@
       <p class="muted" id="up-sub"></p>
       <div class="up-notes-head" id="up-notes-head" data-i18n="common.whatsNew"></div>
       <ul class="up-notes" id="up-notes"></ul>
+      <p class="up-hint" id="up-hint" hidden></p>
       <div class="up-progress" id="up-progress" hidden><div class="bar"><div id="up-bar"></div></div><span id="up-status"></span></div>
       <p class="error" id="up-error" hidden></p>
       <div class="actions">

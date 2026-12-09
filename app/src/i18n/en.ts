@@ -236,6 +236,12 @@ export const en = {
   "set.aboutText": 
     "Open-source remote desktop and file transfer. Connections are end-to-end encrypted. Licensed under AGPL-3.0.",
   "set.whatsNewHint": "What changed in this version.",
+  "set.autoUpdate": "Update automatically",
+  "set.autoUpdateHint":
+    "New versions download in the background and install at a moment you're not using PeerDesk; never during a connection. When off, you're asked when a new version comes out.",
+  "set.updateReady": "PeerDesk {v} downloaded",
+  "set.updateReadyHint": "It installs by itself at a moment you're not using PeerDesk.",
+  "set.updateNow": "Install now",
 
   // ----- Device name dialog -----
   "name.title": "Give this device a name",
@@ -359,6 +365,9 @@ export const en = {
   "up.downloading": "Downloading…",
   "up.installing": "Installing; the app will restart…",
   "up.failed": "Couldn't update: {e}",
+  "up.readyToast": "PeerDesk {v} is downloaded. It will update itself when you're not using it.",
+  "up.autoBrings": "PeerDesk updated itself. What this update brings:",
+  "up.autoHint": "You can turn automatic updates off in Settings > About.",
 
   // ----- Bar on the shared side -----
   "bar.drag": "Drag to move",

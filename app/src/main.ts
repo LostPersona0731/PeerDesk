@@ -39,6 +39,8 @@ interface Settings {
   name_set: boolean;
   incognito: boolean;
   seen_version: string;
+  /** Download new versions in the background, install them while unused. */
+  auto_update: boolean;
   prefer_gpu: boolean;
   audio: boolean;
   upload_limit_mbps: number;
@@ -60,6 +62,10 @@ interface AppInfo {
   system_lang: string;
   /** This version's notes, in the language in use. */
   notes: string[];
+  /** This copy updates itself while `auto_update` is on (not a development build or test copy). */
+  self_update: boolean;
+  /** This start came right after it updated itself. */
+  auto_updated: boolean;
 }
 interface SessionInfo {
   role: "viewer" | "host";
@@ -632,6 +638,7 @@ function fillSettings() {
   input("#s-restricted").checked = settings.restricted;
   input("#s-unattended").checked = settings.unattended;
   input("#s-tray").checked = settings.close_to_tray;
+  input("#s-auto-update").checked = settings.auto_update;
   renderUnattendedList();
   input("#s-private").checked = settings.private_mode;
   input("#s-relay").value = settings.relay_url;
@@ -653,6 +660,7 @@ function applyLang() {
   renderPrivacy();
   renderDevices();
   renderTransfers();
+  renderUpdateReady();
   void syncMaximized();
   if (settingsDlg.open) fillSettings();
 }
@@ -683,11 +691,15 @@ input("#s-unattended").onchange = async () => {
   renderDevices();
 };
 
-const bindSwitch = (sel: string, key: "restricted" | "private_mode" | "prefer_gpu" | "audio" | "close_to_tray") => {
+const bindSwitch = (
+  sel: string,
+  key: "restricted" | "private_mode" | "prefer_gpu" | "audio" | "close_to_tray" | "auto_update",
+) => {
   input(sel).onchange = () => saveSettings({ [key]: input(sel).checked });
 };
 bindSwitch("#s-restricted", "restricted");
 bindSwitch("#s-tray", "close_to_tray");
+bindSwitch("#s-auto-update", "auto_update");
 bindSwitch("#s-private", "private_mode");
 bindSwitch("#s-gpu", "prefer_gpu");
 bindSwitch("#s-audio", "audio");
@@ -710,6 +722,35 @@ input("#s-upload").onchange = () =>
   saveSettings({ upload_limit_mbps: Math.max(0, Math.floor(Number(input("#s-upload").value) || 0)) });
 $("#s-copy-id").onclick = () => copyId();
 $("#s-whats-new").onclick = () => showWhatsNew(app.version, app.notes);
+
+// A new version downloaded in the background (autoupdate.rs), waiting for a
+// moment PeerDesk is not in use; null when there is none.
+let updateReady: string | null = null;
+
+function renderUpdateReady() {
+  $("#s-update-row").hidden = !updateReady;
+  if (updateReady) $("#s-update-title").textContent = t("set.updateReady", { v: updateReady });
+}
+
+listen<string | null>("update-ready", ({ payload }) => {
+  updateReady = payload;
+  renderUpdateReady();
+  if (payload) toast(t("up.readyToast", { v: payload }), 8000);
+});
+
+$("#s-update-now").onclick = async () => {
+  if (session) return toast(t("up.closeConnectionFirst"), 5000);
+  const button = $<HTMLButtonElement>("#s-update-now");
+  button.disabled = true;
+  toast(t("up.installing"), 10_000);
+  try {
+    // PeerDesk closes and starts again from here.
+    await invoke("install_update");
+  } catch (e) {
+    toast(t("up.failed", { e: String(e) }), 6000);
+    button.disabled = false;
+  }
+};
 
 /** Small yes/no question; resolves true on yes. */
 function confirmAction(title: string, text: string, ok: string) {
@@ -1404,15 +1445,23 @@ async function init() {
     }
     renderDevices();
   }, 30_000);
+  // After the page was reloaded: what the background found meanwhile.
+  updateReady = await invoke<string | null>("update_ready");
+  renderUpdateReady();
   await welcome();
-  void checkForUpdate(() => session !== null);
+  // Otherwise autoupdate.rs looks in the background.
+  if (!(settings.auto_update && app.self_update)) void checkForUpdate(() => session !== null);
 }
 
-/** Name screen when no name was chosen yet, then "what's new" once per update. */
+/**
+ * Name screen when no name was chosen yet, then "what's new" once per update.
+ * After an update in the background the window may still be closed; the
+ * dialog waits in it for the next time it opens.
+ */
 async function welcome() {
   if (!settings.name_set) await askName();
   if (settings.seen_version === app.version) return;
-  if (!app.first_run && app.notes.length) await showWhatsNew(app.version, app.notes);
+  if (!app.first_run && app.notes.length) await showWhatsNew(app.version, app.notes, app.auto_updated);
   await saveSettings({ seen_version: app.version });
 }
 

@@ -692,6 +692,14 @@ impl Core {
         })
     }
 
+    /// Something a restart would break: a session, or a connection request
+    /// waiting for an answer on either side.
+    pub fn busy(&self) -> bool {
+        self.active.lock().unwrap().is_some()
+            || !self.pending.lock().unwrap().is_empty()
+            || self.cancel_connect.lock().unwrap().is_some()
+    }
+
     /// Bring the main window back (e.g. a question needs answering there).
     pub fn show_main(&self) {
         if let Some(w) = self.app.get_webview_window("main") {

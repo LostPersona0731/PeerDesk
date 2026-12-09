@@ -19,7 +19,8 @@
         "decorations": false,
         "shadow": true,
         "theme": "Dark",
-        "backgroundColor": "#0b0c12"
+        "backgroundColor": "#0b0c12",
+        "visible": false
       }
     ],
     "security": {
