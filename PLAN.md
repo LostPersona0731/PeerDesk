@@ -24,7 +24,7 @@ Farklı şehirlerdeki iki kişinin düşük gecikmeyle, yüksek görüntü kalit
 - Adaptif bitrate, kare onayı (FrameAck) ile gecikme kontrolü, host istatistikleri.
 - Uzaktan kontrol: fare + scancode klavye (Türkçe Q/F, AltGr), oransal koordinat, kopunca tuşlar bırakılır.
 - Ses: WASAPI loopback, Opus 128 kbit/s, 10 ms paket, QUIC datagram; her pakette bir önceki paketin kopyası; uyarlanan çalma tamponu (30–120 ms) ve saat kayması düzeltmesi.
-- Dosya aktarımı: iroh-blobs, BLAKE3, kaldığı yerden devam, sürükle-bırak, iki yön.
+- Dosya aktarımı: iroh-blobs, BLAKE3, kaldığı yerden devam, sürükle-bırak, iki yön. Art arda gelen teklifler sırayla sorulur (sıradakiler sayıyla belirtilir, yanıttan sonra kısa bir aradan sonra açılır).
 - Pano: metin, iki yön, 700 ms yoklama, bağlantıdan önceki içerik gönderilmez.
 - Çoklu monitör seçimi, görüntü boyutu modları (Sığdır / Uzat / Gerçek boyut), tam ekran (F11).
 - Paylaşan taraf, bağlantı süresince izinleri anında açıp kapatır (fare/klavye, dosya, pano, ses) — her zaman önde duran ayrı küçük çubuk penceresinden.

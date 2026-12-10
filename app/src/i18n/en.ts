@@ -337,6 +337,12 @@ export const en = {
   "file.incoming": "Incoming files",
   "file.incomingText": (v) =>
     plural(v.n, "{name} wants to send 1 file ({size}).", "{name} wants to send {n} files ({size})."),
+  "file.queued": (v) =>
+    plural(
+      v.n,
+      "1 more file offer is waiting. It comes up once you answer this one.",
+      "{n} more file offers are waiting. The next comes up once you answer this one.",
+    ),
   "file.saved": (v) =>
     plural(v.n, "1 file saved to the Downloads folder.", "{n} files saved to the Downloads folder."),
   "file.receiveFailed": "Couldn't receive the file: {e}",

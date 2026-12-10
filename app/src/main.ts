@@ -896,6 +896,7 @@ listen<SessionInfo>("session-started", async ({ payload }) => {
 
 listen<string>("session-ended", async ({ payload }) => {
   session = null;
+  dropAllOffers();
   viewer.stop();
   setFullscreen(false);
   $("#viewer").hidden = true;
@@ -1330,30 +1331,48 @@ listen<number>("file-delivered", ({ payload }) => {
 listen<{ id: number; dir: "in" | "out" }>("file-cancelled", ({ payload: { id, dir } }) => {
   const t = transfers.get(keyOf(dir, id));
   if (t && t.state !== "done") upsert(dir, id, { state: "failed", note: "file.cancelled" });
-  const dlg = $<HTMLDialogElement>("#file-dlg");
-  if (dir === "in" && dlg.open && dlg.dataset.id === String(id)) dlg.close();
+  // An offer still waiting for an answer goes too.
+  if (dir === "in") dropOffer(id);
 });
 
-listen<FileOffer>("file-offer", async ({ payload }) => {
+// Incoming offers are asked about one at a time: one that arrives while
+// another is shown waits its turn. (It used to take the dialog over, and the
+// first offer could then never be answered.)
+const offers: FileOffer[] = [];
+/** Set during the short pause between two offers. */
+let offerGap: number | undefined;
+
+function renderQueued() {
+  const n = offers.length - 1;
+  const queued = $("#f-queue");
+  queued.hidden = n < 1;
+  queued.textContent = n < 1 ? "" : t("file.queued", { n });
+}
+
+/** Ask about the oldest offer (if any, and not during the pause). */
+function showOffer() {
   const dlg = $<HTMLDialogElement>("#file-dlg");
-  dlg.dataset.id = String(payload.id);
+  const o = offers[0];
+  if (!o || offerGap !== undefined) return;
+  dlg.dataset.id = String(o.id);
   $("#f-summary").textContent = t("file.incomingText", {
     name: nameOf(session?.peer ?? "", session?.peer_name),
-    n: payload.files.length,
-    size: fmtBytes(payload.total_bytes),
+    n: o.files.length,
+    size: fmtBytes(o.total_bytes),
   });
   const names = $("#f-names");
   names.replaceChildren();
-  for (const f of payload.files.slice(0, 50)) {
+  for (const f of o.files.slice(0, 50)) {
     const li = document.createElement("li");
     li.textContent = `${f.name} — ${fmtBytes(f.size)}`;
     names.append(li);
   }
+  renderQueued();
   const answer = async (accept: boolean) => {
-    dlg.close();
-    if (accept) upsert("in", payload.id, { ...offerName(payload), total: payload.total_bytes, state: "active" });
+    dropOffer(o.id);
+    if (accept) upsert("in", o.id, { ...offerName(o), total: o.total_bytes, state: "active" });
     try {
-      await invoke("answer_files", { id: payload.id, accept });
+      await invoke("answer_files", { id: o.id, accept });
     } catch (e) {
       toast(String(e));
     }
@@ -1364,7 +1383,38 @@ listen<FileOffer>("file-offer", async ({ payload }) => {
     e.preventDefault();
     answer(false);
   };
-  dlg.showModal();
+  if (!dlg.open) dlg.showModal();
+}
+
+/** Offer `id` was answered or withdrawn. */
+function dropOffer(id: number) {
+  const i = offers.findIndex((o) => o.id === id);
+  if (i < 0) return;
+  offers.splice(i, 1);
+  // One that waited behind: only the count changes.
+  if (i > 0) return renderQueued();
+  // The one shown: the dialog closes, and the next comes after a short pause,
+  // so that a click meant for this one cannot answer that one.
+  $<HTMLDialogElement>("#file-dlg").close();
+  clearTimeout(offerGap);
+  offerGap = window.setTimeout(() => {
+    offerGap = undefined;
+    showOffer();
+  }, 400);
+}
+
+/** The session ended: its offers can no longer be answered. */
+function dropAllOffers() {
+  offers.length = 0;
+  clearTimeout(offerGap);
+  offerGap = undefined;
+  $<HTMLDialogElement>("#file-dlg").close();
+}
+
+listen<FileOffer>("file-offer", ({ payload }) => {
+  offers.push(payload);
+  if (offers.length > 1) renderQueued();
+  else showOffer();
 });
 listen<{ id: number; done: number; total: number }>("file-progress", ({ payload }) => {
   const t = transfers.get(keyOf("in", payload.id));
