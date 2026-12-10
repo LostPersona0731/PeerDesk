@@ -106,6 +106,13 @@ pub fn quit(app: &AppHandle) {
     let (app, core) = (app.clone(), core(&app.clone()));
     tauri::async_runtime::spawn(async move {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), core.disconnect()).await;
+        // A hidden desktop picture goes back first (wallpaper.rs); past
+        // this, the next start puts it back.
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            crate::wallpaper::settle(),
+        )
+        .await;
         app.exit(0);
     });
 }

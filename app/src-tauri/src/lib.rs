@@ -4,6 +4,7 @@ mod i18n;
 mod keygrab;
 mod settings;
 mod tray;
+mod wallpaper;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -86,19 +87,25 @@ fn get_settings(core: State<'_, Arc<Core>>) -> Settings {
 /// Save settings; restarts the network when a network option changed.
 #[tauri::command]
 async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Settings) -> R<()> {
-    let (restart, language) = {
+    let (restart, language, wallpaper) = {
         let mut cur = core.settings.lock().unwrap();
         let restart = cur.relay_url != settings.relay_url
             || cur.private_mode != settings.private_mode
             || cur.upload_limit_mbps != settings.upload_limit_mbps;
         let language = (cur.language != settings.language).then(|| settings.language.clone());
+        let wallpaper =
+            (cur.hide_wallpaper != settings.hide_wallpaper).then_some(settings.hide_wallpaper);
         let devices = std::mem::take(&mut cur.devices);
         *cur = settings;
         // The device list has its own commands; never overwrite it from here.
         cur.devices = devices;
         cur.save().map_err(err)?;
-        (restart, language)
+        (restart, language, wallpaper)
     };
+    // Turned on or off while this screen is shared: at once.
+    if let Some(on) = wallpaper {
+        core.set_hide_wallpaper(on);
+    }
     // Outside the settings lock: the tray and windows work on the main thread.
     if let Some(l) = language {
         i18n::set(&l);
@@ -335,6 +342,8 @@ pub fn run() {
         .setup(|app| {
             let core = Core::new(app.handle().clone());
             app.manage(core.clone());
+            // A run that ended while hiding the wallpaper leaves it hidden.
+            wallpaper::restore_leftover();
             i18n::set(&core.settings.lock().unwrap().language);
             if let Err(e) = tray::create(app.handle()) {
                 tracing::warn!("tray icon: {e}");

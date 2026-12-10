@@ -43,6 +43,8 @@ interface Settings {
   audio: boolean;
   /** Where Windows shortcuts act when controlling: "remote", "local" or "fullscreen" (remote in full screen). */
   system_keys: string;
+  /** While this screen is shared: no desktop picture. */
+  hide_wallpaper: boolean;
   upload_limit_mbps: number;
   downloads_dir: string;
   /** "auto" (the system's language), "tr" or "en". */
@@ -640,6 +642,7 @@ function fillSettings() {
   input("#s-gpu").checked = settings.prefer_gpu;
   input("#s-audio").checked = settings.audio;
   $<HTMLSelectElement>("#s-keys").value = systemKeysMode();
+  input("#s-wallpaper").checked = settings.hide_wallpaper;
   input("#s-downloads").value = settings.downloads_dir;
   input("#s-upload").value = String(settings.upload_limit_mbps);
   $<HTMLButtonElement>("#s-regen").disabled = !!session;
@@ -699,6 +702,7 @@ $<HTMLSelectElement>("#s-keys").onchange = async () => {
   await saveSettings({ system_keys: $<HTMLSelectElement>("#s-keys").value });
   syncSystemKeys();
 };
+input("#s-wallpaper").onchange = () => saveSettings({ hide_wallpaper: input("#s-wallpaper").checked });
 input("#s-use-system").onchange = async () => {
   const on = input("#s-use-system").checked;
   // Turning it off without a name of your own keeps the Windows name as a start.

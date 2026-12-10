@@ -119,6 +119,8 @@ pub struct Active {
     /// Notices the person at this computer using the mouse or keyboard.
     #[cfg(windows)]
     local_input: Mutex<Option<peerdesk_input::LocalInputWatch>>,
+    /// The desktop picture is hidden for this session (wallpaper.rs).
+    wallpaper: Mutex<bool>,
     // Viewer side.
     view_tasks: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
     /// Takes the Windows key and other system shortcuts while we control.
@@ -425,6 +427,7 @@ impl Core {
             input: Mutex::new(None),
             #[cfg(windows)]
             local_input: Mutex::new(None),
+            wallpaper: Mutex::new(false),
             #[cfg(windows)]
             key_grab: Mutex::new(None),
             view_tasks: Mutex::new(Vec::new()),
@@ -453,6 +456,17 @@ impl Core {
         if role == Role::Host {
             // The other side must not see (or be able to aim at) our windows.
             self.hide_from_capture(true);
+            // Before the first frame: a plain desktop streams sharper.
+            if info.granted.view && self.settings.lock().unwrap().hide_wallpaper {
+                // As in set_hide_wallpaper: not once ended (end_session took
+                // the flag already), and the flag and the order of the asks
+                // go together.
+                let mut hidden = active.wallpaper.lock().unwrap();
+                if self.is_current(&active) {
+                    *hidden = true;
+                    crate::wallpaper::hide();
+                }
+            }
             self.open_bar();
             self.spawn_local_priority(&active);
         }
@@ -500,6 +514,9 @@ impl Core {
             }
             *slot = None;
         }
+        // Asked first, so the picture comes back while the rest closes.
+        let wallpaper =
+            std::mem::take(&mut *active.wallpaper.lock().unwrap()).then(crate::wallpaper::restore);
         active.shutdown();
         if active.role == Role::Host {
             for label in [BAR_WINDOW, POINTER_WINDOW] {
@@ -520,6 +537,39 @@ impl Core {
         }
         crate::tray::set_connected(&self.app, None);
         self.emit("session-ended", reason.to_string());
+        // So that a disconnect returns with the picture back, mostly; quitting
+        // waits for it again (tray::quit).
+        if let Some(back) = wallpaper {
+            let _ = tokio::time::timeout(Duration::from_millis(1500), back).await;
+        }
+    }
+
+    /// The wallpaper switch changed: apply it to a session sharing this screen.
+    pub fn set_hide_wallpaper(&self, on: bool) {
+        let Ok(a) = self.active() else { return };
+        if a.role != Role::Host || !a.session.granted().view {
+            return;
+        }
+        let mut hidden = a.wallpaper.lock().unwrap();
+        // Ended meanwhile: end_session puts it back (or did already).
+        if !self.is_current(&a) || *hidden == on {
+            return;
+        }
+        *hidden = on;
+        if on {
+            crate::wallpaper::hide();
+        } else {
+            drop(crate::wallpaper::restore());
+        }
+    }
+
+    /// `a` is still the session in the slot (end_session clears it first).
+    fn is_current(&self, a: &Arc<Active>) -> bool {
+        self.active
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|x| Arc::ptr_eq(x, a))
     }
 
     /// Keep PeerDesk's own window out of every screen capture, including the
