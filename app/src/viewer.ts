@@ -13,6 +13,23 @@ type MouseButtonName ="Left" | "Right" | "Middle" | "Back" | "Forward";
 const BUTTONS: MouseButtonName[] = ["Left", "Middle", "Right", "Back", "Forward"];
 const HEADER = 17; // [key u8][w u32][h u32][captured_us u64]
 
+/**
+ * Keys Windows acts on itself: the Windows key and anything pressed while it
+ * is held, Alt+Tab, Alt+Esc and Ctrl+Esc. The same keys as `grab_key` in
+ * crates/peerdesk-input/src/windows.rs; change both together.
+ */
+function systemShortcut(e: KeyboardEvent) {
+  return (
+    e.code === "MetaLeft" ||
+    e.code === "MetaRight" ||
+    e.metaKey ||
+    (e.code === "Tab" && e.altKey) ||
+    (e.code === "Escape" && (e.altKey || e.ctrlKey))
+  );
+}
+
+const MODIFIERS = new Set(["ControlLeft", "ControlRight", "ShiftLeft", "ShiftRight", "AltLeft", "AltRight"]);
+
 export class Viewer {
   private decoder: VideoDecoder | null = null;
   private ctx: CanvasRenderingContext2D;
@@ -33,8 +50,12 @@ export class Viewer {
   private allowed = false;
   /** Input is attached (a session is on screen). */
   private attached = false;
-  /** The Windows key and other system shortcuts go to the other side. */
+  /** The app takes the Windows key and other system shortcuts from this computer now. */
   private grabbed = false;
+  /** The user wants system shortcuts on the other side right now (setting and full screen). */
+  private shortcutsOut = true;
+  /** Ctrl, Shift and Alt presses held back while shortcuts stay here, in order (see keydown). */
+  private pendingMods: string[] = [];
   private fit: Fit = "fit";
 
   /** The other side lets us use its mouse and keyboard. */
@@ -43,6 +64,15 @@ export class Viewer {
   }
   set control(on: boolean) {
     this.allowed = on;
+    this.syncGrab();
+  }
+
+  /** Whether the Windows key and other system shortcuts go to the other side; off keeps them here. */
+  set systemKeys(out: boolean) {
+    // From now on Windows' keys go over: the Ctrl, Shift or Alt already down
+    // must be down over there before them.
+    if (out) this.flushMods();
+    this.shortcutsOut = out;
     this.syncGrab();
   }
   onFirstFrame: () => void = () => {};
@@ -254,6 +284,7 @@ export class Viewer {
       e.preventDefault();
       const button = BUTTONS[e.button];
       if (!button) return;
+      this.flushMods();
       this.pendingMove = null;
       this.sendEvents([{ MouseMove: this.normalize(e) }, { MouseButton: { button, down: true } }]);
     });
@@ -273,6 +304,7 @@ export class Viewer {
       (e) => {
         if (!this.control) return;
         e.preventDefault();
+        this.flushMods();
         const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1;
         const toNotch = (d: number) =>
           Math.max(-32000, Math.min(32000, Math.round((-d * unit * 120) / 100)));
@@ -284,11 +316,42 @@ export class Viewer {
       if (!this.control || !this.capturesKeys()) return;
       // F11 stays local: toggles full screen.
       if (e.code === "F11") return;
+      if (!this.shortcutsOut) {
+        // Shortcuts kept on this computer: Windows acts on them, and nothing
+        // goes out, not even the Ctrl, Shift or Alt pressed for them.
+        if (systemShortcut(e)) {
+          this.pendingMods = [];
+          return;
+        }
+        // On their own, Ctrl, Shift and Alt still do something over there: a
+        // lone Alt opens the menu bar, Alt+Shift and Ctrl+Shift switch the
+        // keyboard language. So after Alt+Tab or Ctrl+Shift+Esc here, none of
+        // them may be left over there: they wait for the key or click that
+        // goes with them (or their own release), and are dropped with a
+        // shortcut of this computer or when the window loses focus.
+        if (MODIFIERS.has(e.code)) {
+          e.preventDefault();
+          // Not on repeat: a shortcut may have dropped it while it is held.
+          if (!e.repeat && !this.held.has(e.code) && !this.pendingMods.includes(e.code)) {
+            this.pendingMods.push(e.code);
+          }
+          return;
+        }
+      }
       e.preventDefault();
+      this.flushMods();
       this.held.add(e.code);
       this.send(() => invoke("send_key", { code: e.code, down: true }));
     });
     on(window, "keyup", (e) => {
+      if (this.control && this.pendingMods.includes(e.code)) {
+        // Pressed and released with nothing else (Alt for the menu, Alt+Shift
+        // for the language): the whole tap goes over. Not when the keys have
+        // left the screen meanwhile, for a menu, a text field or a dialog.
+        e.preventDefault();
+        if (this.capturesKeys()) this.flushMods();
+        else this.pendingMods = [];
+      }
       if (!this.control || !this.held.has(e.code)) return;
       e.preventDefault();
       this.held.delete(e.code);
@@ -310,11 +373,13 @@ export class Viewer {
 
   /**
    * Windows acts on some keys before the page sees them (the Windows key,
-   * Win+arrows, Alt+Tab ...). While we control and the keys are ours, the
-   * app takes those from this computer and sends them to the other side.
+   * Win+arrows, Alt+Tab ...). While we control, the keys are ours and the
+   * user wants them over there, the app takes those from this computer and
+   * sends them to the other side.
    */
   private syncGrab() {
-    const on = this.attached && this.allowed && document.hasFocus() && this.capturesKeys();
+    const on =
+      this.attached && this.allowed && this.shortcutsOut && document.hasFocus() && this.capturesKeys();
     if (on === this.grabbed) return;
     this.grabbed = on;
     invoke("set_key_grab", { on }).catch(() => {
@@ -329,7 +394,19 @@ export class Viewer {
     return !(a instanceof HTMLInputElement || a instanceof HTMLSelectElement || a instanceof HTMLTextAreaElement);
   }
 
+  /** Send the held-back Ctrl, Shift and Alt presses, in order, ahead of what goes with them. */
+  private flushMods() {
+    const codes = this.pendingMods;
+    if (!codes.length) return;
+    this.pendingMods = [];
+    for (const code of codes) {
+      this.held.add(code);
+      this.send(() => invoke("send_key", { code, down: true }));
+    }
+  }
+
   releaseAll() {
+    this.pendingMods = [];
     if (!this.control) return;
     this.held.clear();
     this.sendEvents(["ReleaseAll"]);
@@ -339,6 +416,7 @@ export class Viewer {
     for (const d of this.detach) d();
     this.detach = [];
     this.attached = false;
+    this.pendingMods = [];
     this.syncGrab();
   }
 }

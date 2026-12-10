@@ -41,6 +41,8 @@ interface Settings {
   seen_version: string;
   prefer_gpu: boolean;
   audio: boolean;
+  /** Where Windows shortcuts act when controlling: "remote", "local" or "fullscreen" (remote in full screen). */
+  system_keys: string;
   upload_limit_mbps: number;
   downloads_dir: string;
   /** "auto" (the system's language), "tr" or "en". */
@@ -637,6 +639,7 @@ function fillSettings() {
   input("#s-relay").value = settings.relay_url;
   input("#s-gpu").checked = settings.prefer_gpu;
   input("#s-audio").checked = settings.audio;
+  $<HTMLSelectElement>("#s-keys").value = systemKeysMode();
   input("#s-downloads").value = settings.downloads_dir;
   input("#s-upload").value = String(settings.upload_limit_mbps);
   $<HTMLButtonElement>("#s-regen").disabled = !!session;
@@ -653,6 +656,7 @@ function applyLang() {
   renderPrivacy();
   renderDevices();
   renderTransfers();
+  syncSystemKeys();
   void syncMaximized();
   if (settingsDlg.open) fillSettings();
 }
@@ -691,6 +695,10 @@ bindSwitch("#s-tray", "close_to_tray");
 bindSwitch("#s-private", "private_mode");
 bindSwitch("#s-gpu", "prefer_gpu");
 bindSwitch("#s-audio", "audio");
+$<HTMLSelectElement>("#s-keys").onchange = async () => {
+  await saveSettings({ system_keys: $<HTMLSelectElement>("#s-keys").value });
+  syncSystemKeys();
+};
 input("#s-use-system").onchange = async () => {
   const on = input("#s-use-system").checked;
   // Turning it off without a name of your own keeps the Windows name as a start.
@@ -1007,6 +1015,8 @@ function renderSwitches() {
   );
   if (viewer.control && !g?.control) viewer.releaseAll();
   viewer.control = !!g?.control;
+  // Without the keyboard there are no shortcuts to send.
+  $("#v-keys-pick").hidden = !g?.control;
 
   const au = $("#v-audio");
   const on = !!g?.audio && settings.audio && (screen?.audio ?? true);
@@ -1035,6 +1045,44 @@ fitSel.onchange = () => {
   viewer.setFit(f);
   $<HTMLCanvasElement>("#screen").focus();
 };
+
+type SystemKeys = "remote" | "local" | "fullscreen";
+/** Where Windows shortcuts act when controlling; anything unknown is the default. */
+function systemKeysMode(): SystemKeys {
+  const m = settings.system_keys;
+  return m === "remote" || m === "local" ? m : "fullscreen";
+}
+const SYSTEM_KEYS_TEXT = {
+  remote: "set.systemKeysRemote",
+  fullscreen: "set.systemKeysFullScreen",
+  local: "set.systemKeysLocal",
+} as const;
+/** Tell the viewer whether Windows shortcuts go to the other side right now. */
+function syncSystemKeys() {
+  const m = systemKeysMode();
+  const out = m === "remote" || (m === "fullscreen" && fullscreen);
+  viewer.systemKeys = out;
+  const sel = $<HTMLSelectElement>("#v-keys");
+  sel.value = m;
+  sel.title = t("sess.systemKeys", { mode: t(SYSTEM_KEYS_TEXT[m]) });
+  $("#v-keys-pick").classList.toggle("active", out);
+}
+// The settings can't be opened while viewing, so the bar has the choice too.
+$<HTMLSelectElement>("#v-keys").onchange = async () => {
+  await saveSettings({ system_keys: $<HTMLSelectElement>("#v-keys").value });
+  syncSystemKeys();
+  $<HTMLCanvasElement>("#screen").focus();
+};
+// Its menu closed without a change, the select keeps the focus, and the next
+// key (an arrow, a letter) would quietly pick and save another mode. Such a
+// key goes back to the screen instead, and on to the other side; Esc only
+// goes back. Keys that open the menu, and Tab, stay with the select.
+$<HTMLSelectElement>("#v-keys").addEventListener("keydown", (e) => {
+  if (e.key === " " || e.key === "F4" || e.key === "Tab" || (e.altKey && /^Arrow(Up|Down)$/.test(e.key))) return;
+  e.preventDefault();
+  if (e.key === "Escape") e.stopPropagation();
+  $<HTMLCanvasElement>("#screen").focus();
+});
 
 $<HTMLSelectElement>("#v-monitor").onchange = async (e) => {
   const m = Number((e.target as HTMLSelectElement).value);
@@ -1105,6 +1153,7 @@ let fullscreen = false;
 async function setFullscreen(on: boolean) {
   if (fullscreen === on) return;
   fullscreen = on;
+  syncSystemKeys();
   document.body.classList.toggle("fullscreen", on);
   $("#v-full").innerHTML = icon("expand", 17);
   $("#v-full").title = t(on ? "sess.window" : "sess.fullScreen");

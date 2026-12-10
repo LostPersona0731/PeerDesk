@@ -137,6 +137,14 @@
             <option value="stretch" data-i18n="sess.fitStretch"></option>
             <option value="original" data-i18n="sess.fitOriginal"></option>
           </select>
+          <label class="pb pick" id="v-keys-pick">
+            <i data-icon="keyboard" data-size="17"></i>
+            <select id="v-keys">
+              <option value="remote" data-i18n="set.systemKeysRemote"></option>
+              <option value="fullscreen" data-i18n="set.systemKeysFullScreen"></option>
+              <option value="local" data-i18n="set.systemKeysLocal"></option>
+            </select>
+          </label>
           <button class="pb" id="v-files" data-i18n-title="sess.files"><i data-icon="transfer" data-size="17"></i></button>
           <button class="pb" id="v-full" data-i18n-title="sess.fullScreen"><i data-icon="expand" data-size="17"></i></button>
           <button class="pb" id="v-hide" data-i18n-title="sess.hideBar"><i data-icon="hide-down" data-size="17"></i></button>
@@ -274,6 +282,14 @@
             <div class="set-row">
               <div class="set-text"><strong data-i18n="set.audio"></strong><p data-i18n="set.audioHint"></p></div>
               <label class="switch"><input type="checkbox" id="s-audio" /><span></span></label>
+            </div>
+            <div class="set-row">
+              <div class="set-text"><strong data-i18n="set.systemKeys"></strong><p data-i18n="set.systemKeysHint"></p></div>
+              <select id="s-keys">
+                <option value="remote" data-i18n="set.systemKeysRemote"></option>
+                <option value="fullscreen" data-i18n="set.systemKeysFullScreen"></option>
+                <option value="local" data-i18n="set.systemKeysLocal"></option>
+              </select>
             </div>
           </div>
         </section>

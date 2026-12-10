@@ -236,7 +236,9 @@ const VK_CONTROL: i32 = 0x11;
 /// Windows acts on before any app sees them: the Windows key and everything
 /// pressed while it is held (Win+arrows, Win+D, Win+Shift+arrows ...),
 /// Alt+Tab, Alt+Esc and Ctrl+Esc. Everything else reaches the viewer window
-/// and goes out the normal way.
+/// and goes out the normal way. When the user keeps these keys on their own
+/// computer, the viewer page holds back the same ones (`systemShortcut` in
+/// app/src/viewer.ts); change both together.
 fn grab_key(vk: u32, alt: bool, ctrl: bool, win_held: bool) -> bool {
     matches!(vk, VK_LWIN | VK_RWIN)
         || win_held

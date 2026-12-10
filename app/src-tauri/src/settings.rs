@@ -62,6 +62,11 @@ pub struct Settings {
     pub prefer_gpu: bool,
     /// When viewing: stream the host's sound.
     pub audio: bool,
+    /// When controlling: where the Windows key and the other system shortcuts
+    /// act. "remote": on the other side (always, as in 0.6.2), "local": on
+    /// this computer, "fullscreen": on the other side while the viewer is
+    /// full screen. Settings from before it are "fullscreen".
+    pub system_keys: String,
     /// Upper limit for file uploads in Mbit/s; 0 = unlimited.
     pub upload_limit_mbps: u32,
     /// Where received files go; empty = Downloads\PeerDesk.
@@ -89,6 +94,7 @@ impl Default for Settings {
             seen_version: String::new(),
             prefer_gpu: true,
             audio: true,
+            system_keys: "fullscreen".into(),
             upload_limit_mbps: 0,
             downloads_dir: String::new(),
             language: "auto".into(),
@@ -357,5 +363,14 @@ mod tests {
         assert_eq!(lang(r#"{"incognito":true}"#), "auto");
         assert_eq!(Settings::default().language, "auto");
         assert_eq!(lang(r#"{"language":"en"}"#), "en");
+    }
+
+    #[test]
+    fn system_keys_go_over_in_full_screen_unless_chosen() {
+        let keys = |json: &str| serde_json::from_str::<Settings>(json).unwrap().system_keys;
+        // From before the setting (0.6.2 always sent them), or a fresh install.
+        assert_eq!(keys(r#"{"audio":true}"#), "fullscreen");
+        assert_eq!(Settings::default().system_keys, "fullscreen");
+        assert_eq!(keys(r#"{"system_keys":"local"}"#), "local");
     }
 }
