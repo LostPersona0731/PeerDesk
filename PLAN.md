@@ -72,6 +72,7 @@ Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışı
 
 - n0'ın ücretsiz public relay ve discovery sunucuları. İçeriği göremezler, sadece meta veri (IP, Node ID, zaman).
 - Kendi relay: Ayarlar → Ağ → özel relay adresi (`iroh-relay`). Kod değişmez.
+- Bağlantı portu: Ayarlar → Güvenlik → Ağ → Bağlantı portu (CLI: `--port`). Boşken oturum uç noktası her açılışta rastgele boş bir UDP portu alır. Sabit port (1024–65535) IPv4'te ve olabiliyorsa IPv6'da açılır; modemde yönlendirmek ya da güvenlik duvarına kural yazmak için. Port doluysa PeerDesk çevrimdışı kalır ve nedenini ana ekrandaki durum düğmesinde ve port satırının altında yazar (`PortInUse` → `node-error` olayı / `node_error` komutu). Az önce kapanan kendi düğümümüz portu bir an daha tutar, bu yüzden bağlamadan önce 2 sn beklenir. Ağ aynı anda tek kez başlatılır (`Core::starting`); yoksa art arda kaydedilen iki ayar aynı port için yarışır. Kapının portu yoktur (sadece relay); gizli modda port kullanılmaz.
 - n0 relay'leri yavaş (testte ~1 Mbit/s): relay üzerinden görüntü düşük kalitede akar.
 
 ### Bağlantı sırası

@@ -41,6 +41,9 @@ pub struct Settings {
     pub relay_url: String,
     /// Always relay: the peer never sees our IP, even after approval.
     pub private_mode: bool,
+    /// UDP port for direct connections; 0 = a free one at random on every
+    /// start. A fixed one can be forwarded on a router.
+    pub port: u16,
     /// Only devices from `devices` may send connection requests; everyone
     /// else is turned away without asking.
     pub restricted: bool,
@@ -83,6 +86,7 @@ impl Default for Settings {
         Self {
             relay_url: String::new(),
             private_mode: false,
+            port: 0,
             restricted: false,
             unattended: false,
             close_to_tray: true,
@@ -105,6 +109,9 @@ impl Default for Settings {
 
 /// Unpinned devices kept in history; the UI shows fewer.
 const HISTORY: usize = 30;
+
+/// The lowest port that may be chosen: the ones below are other services'.
+pub const MIN_PORT: u16 = 1024;
 
 fn path() -> PathBuf {
     peerdesk_net::identity::default_config_dir().join("settings.json")
@@ -144,6 +151,14 @@ impl Settings {
             }
         }
         (s, first_run)
+    }
+
+    /// Refuse values the settings page never sends.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if self.port != 0 && self.port < MIN_PORT {
+            anyhow::bail!("the port must be between {MIN_PORT} and 65535");
+        }
+        Ok(())
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
@@ -362,6 +377,23 @@ mod tests {
         assert_eq!(lang(r#"{"incognito":true}"#), "auto");
         assert_eq!(Settings::default().language, "auto");
         assert_eq!(lang(r#"{"language":"en"}"#), "en");
+    }
+
+    #[test]
+    fn port_is_random_unless_chosen() {
+        let port = |json: &str| serde_json::from_str::<Settings>(json).unwrap().port;
+        // From before the setting, or a fresh install.
+        assert_eq!(port(r#"{"incognito":true}"#), 0);
+        assert_eq!(Settings::default().port, 0);
+        assert_eq!(port(r#"{"port":41641}"#), 41641);
+        let with = |port| Settings {
+            port,
+            ..Default::default()
+        };
+        assert!(with(0).validate().is_ok());
+        assert!(with(MIN_PORT).validate().is_ok());
+        assert!(with(65535).validate().is_ok());
+        assert!(with(80).validate().is_err());
     }
 
     #[test]

@@ -38,6 +38,9 @@ export const tr = {
   "net.backOnline": "Ağa yeniden bağlandın.",
   "net.stillOffline": "Hâlâ çevrimdışı. İnternet bağlantını kontrol et.",
   "net.startFailed": "Ağ başlatılamadı: {e}",
+  "net.portBusyShort": "Port kullanımda",
+  "net.portBusy":
+    "Port {port} kullanılamıyor: başka bir program kullanıyor olabilir. PeerDesk bu yüzden bağlantı alamıyor. Ayarlar > Güvenlik'ten başka bir port seç ya da portu otomatiğe al.",
 
   // ----- Own ID -----
   "id.copy": "ID'yi kopyala",
@@ -203,6 +206,15 @@ export const tr = {
   "set.relay": "Kendi sunucun",
   "set.relayHint": "Boş bırakılırsa ücretsiz genel sunucular kullanılır.",
   "set.relayPlaceholder": "https://relay.ornek.com",
+  "set.port": "Bağlantı portu",
+  "set.portHint":
+    "Doğrudan bağlantıların geldiği UDP portu. Boş bırakılırsa her açılışta boş bir port seçilir. Modemde yönlendirmek ya da güvenlik duvarına kural yazmak için 1024 ile 65535 arasında sabit bir port gir.",
+  "set.portAuto": "Otomatik",
+  "set.portCurrent": "Şu an kullanılan port: {port}",
+  "set.portPrivate": "IP adresin gizliyken port kullanılmaz: bağlantı hep sunucu üzerinden geçer.",
+  "set.portBusy":
+    "Port {port} kullanılamıyor: başka bir program kullanıyor olabilir. PeerDesk bu yüzden şu an bağlantı alamıyor; başka bir port seç ya da kutuyu boşalt.",
+  "set.portInvalid": "Port 1024 ile 65535 arasında olmalı. Otomatik için kutuyu boş bırak.",
   "set.mediaSub": "Başka bir cihazı izlerken geçerli olur.",
   "set.gpu": "Ekran kartıyla kodla",
   "set.gpuHint": "Karşı taraf görüntüyü ekran kartıyla sıkıştırır: daha az işlemci, daha akıcı.",

@@ -13,7 +13,8 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use peerdesk_net::{
-    IncomingSession, Node, NodeId, NodeOptions, PathKind, Rejected, RelayChoice, Session, identity,
+    IncomingSession, Node, NodeId, NodeOptions, PathKind, PortInUse, Rejected, RelayChoice,
+    Session, identity,
 };
 use peerdesk_proto::{
     ControlMessage, EncoderPreference, FileEntry, FileOffer, InputEvent, Permissions, RejectReason,
@@ -56,6 +57,29 @@ pub enum Role {
 pub struct NodeInfo {
     pub id: String,
     pub online: bool,
+    /// The UDP port direct connections arrive on; `None` in private mode.
+    pub port: Option<u16>,
+}
+
+/// Why the network did not start; it stays offline until the next start.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NetError {
+    /// The port chosen in Settings is taken.
+    PortBusy { port: u16 },
+    /// Anything else.
+    Failed { message: String },
+}
+
+impl NetError {
+    fn of(e: &anyhow::Error) -> Self {
+        match e.downcast_ref::<PortInUse>() {
+            Some(&PortInUse(port)) => Self::PortBusy { port },
+            None => Self::Failed {
+                message: format!("{e:#}"),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -85,6 +109,12 @@ pub struct Core {
     /// No settings existed at start-up: a fresh install.
     pub first_run: bool,
     node: RwLock<Option<Arc<Node>>>,
+    /// One network start at a time (a port and a speed limit saved one right
+    /// after the other, say): two at once would race for a fixed port, and the
+    /// slower one would report it taken by the other.
+    starting: tokio::sync::Mutex<()>,
+    /// The last start failed: no node, offline.
+    net_error: Mutex<Option<NetError>>,
     pending: Mutex<HashMap<u64, IncomingSession>>,
     active: Mutex<Option<Arc<Active>>>,
     next_id: AtomicU64,
@@ -152,6 +182,8 @@ impl Core {
             settings: Mutex::new(settings),
             first_run,
             node: RwLock::new(None),
+            starting: tokio::sync::Mutex::new(()),
+            net_error: Mutex::new(None),
             pending: Mutex::new(HashMap::new()),
             active: Mutex::new(None),
             next_id: AtomicU64::new(1),
@@ -165,8 +197,26 @@ impl Core {
         }
     }
 
-    /// (Re)start the node with the current settings.
+    /// (Re)start the node with the current settings. When that fails (the
+    /// port chosen in Settings is taken, say), the network stays offline and
+    /// the UI hears why (`node-error`, [`Self::net_error`]).
     pub async fn start_node(self: &Arc<Self>) -> Result<NodeInfo> {
+        let _one = self.starting.lock().await;
+        let result = self.start().await;
+        let error = result.as_ref().err().map(NetError::of);
+        *self.net_error.lock().unwrap() = error.clone();
+        if let Some(error) = error {
+            self.emit("node-error", error);
+        }
+        result
+    }
+
+    /// Why the last start failed, while the network is offline because of it.
+    pub fn net_error(&self) -> Option<NetError> {
+        self.net_error.lock().unwrap().clone()
+    }
+
+    async fn start(self: &Arc<Self>) -> Result<NodeInfo> {
         if let Some(old) = self.node.write().await.take() {
             old.close().await;
         }
@@ -183,6 +233,7 @@ impl Core {
             upload_limit: (s.upload_limit_mbps > 0)
                 .then(|| u64::from(s.upload_limit_mbps) * 1_000_000 / 8),
             private: s.private_mode,
+            port: s.port,
         };
         let key = identity::load_or_create(&identity::default_key_path())?;
         let node = Arc::new(Node::bind(key, &identity::default_data_dir(), opts).await?);
@@ -207,6 +258,7 @@ impl Core {
         NodeInfo {
             id: node.id().to_string(),
             online,
+            port: node.port(),
         }
     }
 

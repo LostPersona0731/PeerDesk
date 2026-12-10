@@ -73,6 +73,10 @@ struct Cli {
     #[arg(long, global = true, conflicts_with = "no_relay")]
     private: bool,
 
+    /// UDP port for direct connections (default: a free one at random).
+    #[arg(long, global = true, value_name = "PORT")]
+    port: Option<u16>,
+
     /// Device name shown to the peer (none = stay unnamed).
     #[arg(long, global = true)]
     name: Option<String>,
@@ -205,6 +209,7 @@ async fn main() -> Result<()> {
         relay: relay_choice(&cli.relays, cli.no_relay)?,
         upload_limit: cli.limit_mbps.map(|mbps| (mbps * 1_000_000.0 / 8.0) as u64),
         private: cli.private,
+        port: cli.port.unwrap_or(0),
     };
     let data_dir = cli
         .data_dir

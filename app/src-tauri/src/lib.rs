@@ -8,13 +8,14 @@ mod tray;
 
 use std::{path::PathBuf, sync::Arc};
 
+use peerdesk_net::PortInUse;
 use peerdesk_proto::{InputEvent, Permissions};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, ipc::Channel, ipc::InvokeResponseBody};
 
 use crate::{
     autoupdate::{AutoUpdate, WindowState},
-    core::{Core, NodeInfo, SessionInfo},
+    core::{Core, NetError, NodeInfo, SessionInfo},
     settings::{Device, Settings},
 };
 
@@ -118,10 +119,12 @@ fn get_settings(core: State<'_, Arc<Core>>) -> Settings {
 /// Save settings; restarts the network when a network option changed.
 #[tauri::command]
 async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Settings) -> R<()> {
+    settings.validate().map_err(err)?;
     let (restart, language, auto_update) = {
         let mut cur = core.settings.lock().unwrap();
         let restart = cur.relay_url != settings.relay_url
             || cur.private_mode != settings.private_mode
+            || cur.port != settings.port
             || cur.upload_limit_mbps != settings.upload_limit_mbps;
         let language = (cur.language != settings.language).then(|| settings.language.clone());
         let auto_update = cur.auto_update != settings.auto_update;
@@ -145,7 +148,13 @@ async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Set
         let _ = app.emit("language", i18n::current().code());
     }
     if restart && core.active().is_err() {
-        core.start_node().await.map_err(err)?;
+        if let Err(e) = core.start_node().await {
+            // Saved all the same: a taken port keeps the network offline, and
+            // the port setting says why (`node_error`).
+            if e.downcast_ref::<PortInUse>().is_none() {
+                return Err(err(e));
+            }
+        }
     } else {
         core.sync_restricted().await;
     }
@@ -207,6 +216,12 @@ async fn regenerate_id(core: State<'_, Arc<Core>>) -> R<NodeInfo> {
 #[tauri::command]
 async fn node_info(core: State<'_, Arc<Core>>) -> R<Option<NodeInfo>> {
     Ok(core.node_info().await)
+}
+
+/// Why the network did not start, while it is offline because of that.
+#[tauri::command]
+fn node_error(core: State<'_, Arc<Core>>) -> Option<NetError> {
+    core.net_error()
 }
 
 #[tauri::command]
@@ -437,6 +452,7 @@ pub fn run() {
             remove_device,
             set_unattended,
             node_info,
+            node_error,
             start_node,
             regenerate_id,
             respond_incoming,

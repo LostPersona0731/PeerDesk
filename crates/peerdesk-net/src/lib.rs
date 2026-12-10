@@ -9,6 +9,7 @@
 //!   address is handed out only after approval, together with a single-use
 //!   token, in [`peerdesk_proto::SessionTicket`]. The whole session (control,
 //!   video, file transfer) runs here. In private mode it is relay-only too.
+//!   Its UDP port is a random free one unless [`NodeOptions::port`] fixes it.
 //!
 //! Modules:
 //! - [`identity`]: persistent node key, DPAPI-encrypted on Windows.
@@ -22,6 +23,7 @@ mod session;
 
 use std::{
     collections::HashMap,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     path::Path,
     sync::{Arc, Mutex as StdMutex},
     time::{Duration, Instant},
@@ -31,7 +33,7 @@ use anyhow::{Context, Result, bail};
 use iroh::{
     Endpoint, EndpointAddr, RelayMode, RelayUrl, SecretKey,
     address_lookup::{AddrFilter, MemoryLookup},
-    endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, presets},
+    endpoint::{BindOpts, Connection, QuicTransportConfig, RecvStream, SendStream, presets},
     protocol::{AcceptError, ProtocolHandler, Router},
 };
 use peerdesk_proto::{Permissions, SESSION_ALPN};
@@ -47,6 +49,9 @@ pub use session::{IncomingSession, PathInfo, PathKind, Rejected, Session};
 const TICKET_TTL: Duration = Duration::from_secs(30);
 /// A session is considered dead after this long without any packet.
 pub const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long a fixed port is waited for before it counts as taken: a node
+/// closed a moment ago still holds it until its last handle goes.
+const PORT_GRACE: Duration = Duration::from_secs(2);
 
 /// Which relay servers to use for hole punching coordination and fallback.
 #[derive(Debug, Clone, Default)]
@@ -79,6 +84,11 @@ pub struct NodeOptions {
     /// Never use direct connections: the IP stays hidden even from approved
     /// peers. Costs latency and bandwidth.
     pub private: bool,
+    /// UDP port for direct connections (the session endpoint's), on IPv4 and,
+    /// where it can, IPv6; 0 = a free one at random. A fixed port can be
+    /// forwarded on a router; when it is still taken after a short wait (2 s),
+    /// [`Node::bind`] fails with [`PortInUse`]. Unused in private mode.
+    pub port: u16,
 }
 
 impl Default for NodeOptions {
@@ -87,9 +97,16 @@ impl Default for NodeOptions {
             relay: RelayChoice::Default,
             upload_limit: None,
             private: false,
+            port: 0,
         }
     }
 }
+
+/// The UDP port chosen in [`NodeOptions::port`] is taken by another program,
+/// or Windows keeps it for itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("UDP port {0} is in use")]
+pub struct PortInUse(pub u16);
 
 /// State shared by the node, its protocol handlers and pending sessions.
 pub(crate) struct Shared {
@@ -189,6 +206,15 @@ impl Node {
         if relay_disabled && opts.private {
             bail!("private mode needs a relay");
         }
+        let fixed_port = (!opts.private && opts.port != 0).then_some(opts.port);
+        if let Some(port) = fixed_port {
+            // The node this one replaces lets go of its sockets when the last
+            // handle to it goes (not on `close`), which can be a moment later.
+            let deadline = Instant::now() + PORT_GRACE;
+            while port_taken(port) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
 
         let mut door = Endpoint::builder(presets::N0)
             .secret_key(secret_key)
@@ -223,11 +249,27 @@ impl Node {
             .relay_mode(opts.relay.mode());
         if opts.private {
             session_ep = session_ep.clear_ip_transports();
+        } else if let Some(port) = fixed_port {
+            // In place of the default sockets on random ports. IPv6 may be
+            // missing, as by default.
+            session_ep = session_ep
+                .clear_ip_transports()
+                .bind_addr(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?
+                .bind_addr_with_opts(
+                    SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)),
+                    BindOpts::default().set_is_required(false),
+                )?;
         }
-        let session_ep = session_ep
-            .bind()
-            .await
-            .context("failed to bind session endpoint")?;
+        let session_ep = match session_ep.bind().await {
+            Ok(ep) => ep,
+            Err(e) => {
+                door.close().await;
+                if let Some(port) = fixed_port.filter(|&p| port_taken(p)) {
+                    return Err(PortInUse(port).into());
+                }
+                return Err(anyhow::Error::from(e).context("failed to bind session endpoint"));
+            }
+        };
 
         let shared = Arc::new(Shared {
             session_ep: session_ep.clone(),
@@ -300,6 +342,17 @@ impl Node {
         self.door.endpoint().addr().relay_urls().next().cloned()
     }
 
+    /// The UDP port direct connections arrive on (the IPv4 one if there are
+    /// two); `None` in private mode, which has no IP sockets.
+    pub fn port(&self) -> Option<u16> {
+        let sockets = self.session_ep().bound_sockets();
+        sockets
+            .iter()
+            .find(|a| a.is_ipv4())
+            .or(sockets.first())
+            .map(SocketAddr::port)
+    }
+
     fn session_ep(&self) -> &Endpoint {
         self.session.endpoint()
     }
@@ -337,6 +390,12 @@ impl Node {
 /// Parse a Node ID typed by the user, tolerating surrounding whitespace.
 pub fn parse_node_id(s: &str) -> Result<NodeId> {
     s.trim().parse().context("invalid PeerDesk ID")
+}
+
+/// Whether UDP `port` cannot be had on IPv4: another program holds it, or
+/// Windows keeps it for itself (an excluded port range).
+fn port_taken(port: u16) -> bool {
+    std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).is_err()
 }
 
 /// Grant only what the host allows and the peer asked for.
@@ -386,7 +445,68 @@ mod tests {
         };
         let node = Node::bind(SecretKey::generate(), &dir, opts).await.unwrap();
         assert!(node.session_ep().bound_sockets().is_empty());
+        assert_eq!(node.port(), None);
         node.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A port nobody holds right now.
+    fn free_port() -> u16 {
+        let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        socket.local_addr().unwrap().port()
+    }
+
+    #[tokio::test]
+    async fn fixed_port_is_used_and_given_back() {
+        let dir = std::env::temp_dir().join(format!("peerdesk-port-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let port = free_port();
+        let opts = NodeOptions {
+            port,
+            ..Default::default()
+        };
+        let node = Node::bind(SecretKey::generate(), &dir, opts.clone())
+            .await
+            .unwrap();
+        assert_eq!(node.port(), Some(port));
+        node.close().await;
+        // Restarting the network: the old node lets go of the port when its
+        // last handle goes, here a moment after closing. Binding waits.
+        assert!(port_taken(port));
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            drop(node);
+        });
+        let node = Node::bind(SecretKey::generate(), &dir, opts).await.unwrap();
+        assert_eq!(node.port(), Some(port));
+        node.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn taken_port_is_reported() {
+        let dir = std::env::temp_dir().join(format!("peerdesk-taken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let held = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        let opts = NodeOptions {
+            port,
+            ..Default::default()
+        };
+        let err = Node::bind(SecretKey::generate(), &dir, opts)
+            .await
+            .err()
+            .expect("bound a port another socket holds");
+        assert_eq!(err.downcast_ref::<PortInUse>(), Some(&PortInUse(port)));
+        // Private mode has no IP sockets, so the port does not matter.
+        let opts = NodeOptions {
+            port,
+            private: true,
+            ..Default::default()
+        };
+        let node = Node::bind(SecretKey::generate(), &dir, opts).await.unwrap();
+        node.close().await;
+        drop(held);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

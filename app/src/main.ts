@@ -31,6 +31,8 @@ interface Device {
 interface Settings {
   relay_url: string;
   private_mode: boolean;
+  /** UDP port for direct connections; 0 = a free one at random. */
+  port: number;
   restricted: boolean;
   unattended: boolean;
   close_to_tray: boolean;
@@ -52,7 +54,11 @@ interface Settings {
 interface NodeInfo {
   id: string;
   online: boolean;
+  /** The UDP port direct connections arrive on; null in private mode. */
+  port: number | null;
 }
+/** Why the network did not start; it stays offline until the next start. */
+type NetError = { kind: "port_busy"; port: number } | { kind: "failed"; message: string };
 interface AppInfo {
   version: string;
   protocol_version: number;
@@ -184,6 +190,8 @@ function errorText(code: string): string | undefined {
 let settings: Settings;
 let app: AppInfo;
 let node: NodeInfo | null = null;
+/** Set while the network is offline because it could not start. */
+let netError: NetError | null = null;
 let session: SessionInfo | null = null;
 let screen: ScreenInfo | null = null;
 let stats: HostStats | null = null;
@@ -228,23 +236,58 @@ $("#scrim").onclick = closeSide;
 
 // ----- this device -----
 
+/** Why the network did not start, to show the user. */
+function netErrorText(e: NetError): string {
+  return e.kind === "port_busy" ? t("net.portBusy", { port: e.port }) : t("net.startFailed", { e: e.message });
+}
+
 function renderNode() {
   const online = !!node?.online;
-  const text = t(!node ? "net.starting" : online ? "net.ready" : "net.offline");
+  // Running, or stopped by an error: no longer starting either way.
+  const known = !!node || !!netError;
+  const text = t(
+    !known ? "net.starting" : online ? "net.ready" : netError?.kind === "port_busy" ? "net.portBusyShort" : "net.offline",
+  );
   const side = $("#net-status");
   side.classList.toggle("online", online);
-  side.classList.toggle("offline", !!node && !online);
+  side.classList.toggle("offline", known && !online);
   side.querySelector(".txt")!.textContent = text;
   const chip = $("#chip-status");
   chip.classList.toggle("ok", online);
-  chip.classList.toggle("warn", !!node && !online);
+  chip.classList.toggle("warn", known && !online);
   chip.querySelector("span")!.textContent = text;
-  chip.title = !node ? "" : t(online ? "net.status" : "net.clickToReconnect");
+  chip.title = !known
+    ? ""
+    : netError
+      ? `${netErrorText(netError)}\n${t("net.clickToReconnect")}`
+      : t(online ? "net.status" : "net.clickToReconnect");
 
   const id = node?.id ?? "…";
   $("#my-id").textContent = node ? shortId(id) : "…";
   $("#copy-id").title = node ? `${id}\n${t("id.clickToCopy")}` : "";
   $("#full-id").textContent = id;
+  renderPort();
+}
+
+/** Under the port setting: the port in use, or why there is none. */
+function renderPort() {
+  // Before the settings arrive at start-up.
+  if (!settings) return;
+  const box = input("#s-port");
+  // Changing it restarts the network, which would drop the connection.
+  box.disabled = !!session || settings.private_mode;
+  box.title = session ? t("set.closeConnectionFirst") : "";
+  const busy = netError?.kind === "port_busy" ? netError.port : null;
+  const status = $("#s-port-status");
+  status.textContent = settings.private_mode
+    ? t("set.portPrivate")
+    : busy !== null
+      ? t("set.portBusy", { port: busy })
+      : node?.port
+        ? t("set.portCurrent", { port: node.port })
+        : "";
+  status.classList.toggle("warn", !settings.private_mode && busy !== null);
+  status.hidden = !status.textContent;
 }
 
 /** Sidebar and home chips: incognito, name, IP hiding. */
@@ -290,8 +333,8 @@ input("#q-incognito").onchange = async () => {
 let reconnecting = false;
 /** Network chip: offline, try again; online, say what "ready" means. */
 $("#chip-status").onclick = async () => {
-  if (!node) return toast(t("net.startingToast"));
-  if (node.online) {
+  if (!node && !netError) return toast(t("net.startingToast"));
+  if (node?.online) {
     // Devices with unattended access get in without a question.
     const unasked = settings.unattended && settings.devices.some((d) => d.unattended);
     const who = settings.restricted
@@ -311,9 +354,13 @@ $("#chip-status").onclick = async () => {
   $("#chip-status").querySelector("span")!.textContent = t("net.reconnecting");
   try {
     node = await invoke<NodeInfo>("start_node");
+    netError = null;
     toast(t(node.online ? "net.backOnline" : "net.stillOffline"));
   } catch (e) {
-    toast(t("net.startFailed", { e: String(e) }));
+    // The network stays offline (a taken port, say): say why.
+    netError = await invoke<NetError | null>("node_error");
+    if (netError) node = null;
+    toast(netError ? netErrorText(netError) : t("net.startFailed", { e: String(e) }), 8000);
   } finally {
     reconnecting = false;
     renderNode();
@@ -597,6 +644,7 @@ async function saveSettings(change: Partial<Settings>) {
     settings = next;
     $("#s-error").hidden = true;
     renderPrivacy();
+    renderPort();
   } catch (e) {
     $("#s-error").textContent = String(e);
     $("#s-error").hidden = false;
@@ -648,6 +696,8 @@ function fillSettings() {
   renderUnattendedList();
   input("#s-private").checked = settings.private_mode;
   input("#s-relay").value = settings.relay_url;
+  input("#s-port").value = settings.port ? String(settings.port) : "";
+  renderPort();
   input("#s-gpu").checked = settings.prefer_gpu;
   input("#s-audio").checked = settings.audio;
   input("#s-downloads").value = settings.downloads_dir;
@@ -724,6 +774,27 @@ input("#s-name").onchange = () => {
   saveSettings({ device_name: name });
 };
 input("#s-relay").onchange = () => saveSettings({ relay_url: input("#s-relay").value.trim() });
+input("#s-port").onchange = async () => {
+  const raw = input("#s-port").value.trim();
+  // Empty: a free port at random, as before there was a setting.
+  const port = raw === "" ? 0 : Number(raw);
+  if (!Number.isInteger(port) || (port !== 0 && (port < 1024 || port > 65535))) {
+    $("#s-error").textContent = t("set.portInvalid");
+    $("#s-error").hidden = false;
+    input("#s-port").value = settings.port ? String(settings.port) : "";
+    return;
+  }
+  if (port === settings.port) return;
+  const status = $("#s-port-status");
+  status.classList.remove("warn");
+  status.textContent = t("net.reconnecting");
+  status.hidden = false;
+  await saveSettings({ port });
+  // The network started again on the new port, or could not.
+  node = await invoke<NodeInfo | null>("node_info");
+  netError = await invoke<NetError | null>("node_error");
+  renderNode();
+};
 input("#s-downloads").onchange = () => saveSettings({ downloads_dir: input("#s-downloads").value.trim() });
 input("#s-upload").onchange = () =>
   saveSettings({ upload_limit_mbps: Math.max(0, Math.floor(Number(input("#s-upload").value) || 0)) });
@@ -1493,6 +1564,14 @@ listen<{ id: number; error: string }>("file-failed", ({ payload }) => {
 
 listen<NodeInfo>("node", ({ payload }) => {
   node = payload;
+  netError = null;
+  renderNode();
+});
+
+// The network could not start (a taken port, say) and stays offline.
+listen<NetError>("node-error", ({ payload }) => {
+  netError = payload;
+  node = null;
   renderNode();
 });
 
@@ -1504,12 +1583,15 @@ async function init() {
   // Renders the home page and the lists too.
   applyLang();
   node = await invoke<NodeInfo | null>("node_info");
+  // The network may have failed to start before this page was there.
+  netError = await invoke<NetError | null>("node_error");
   renderNode();
   // Re-check reachability now and then (Wi-Fi changes, sleep), refresh "x minutes ago".
   setInterval(async () => {
     const n = await invoke<NodeInfo | null>("node_info");
     if (n) {
       node = n;
+      netError = null;
       renderNode();
     }
     renderDevices();
