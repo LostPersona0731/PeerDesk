@@ -29,7 +29,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use iroh::{
-    Endpoint, EndpointAddr, RelayMode, RelayUrl, SecretKey,
+    Endpoint, EndpointAddr, RelayMode, RelayUrl,
     address_lookup::{AddrFilter, MemoryLookup},
     endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, presets},
     protocol::{AcceptError, ProtocolHandler, Router},
@@ -38,6 +38,8 @@ use peerdesk_proto::{Permissions, SESSION_ALPN};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 pub use iroh::EndpointId as NodeId;
+/// Identity key; the app also makes throwaway ones (incognito mode).
+pub use iroh::SecretKey;
 pub use peerdesk_proto::ALPN;
 pub use peerdesk_transfer::Transfer;
 pub use security::Security;

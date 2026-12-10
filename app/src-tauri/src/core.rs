@@ -13,7 +13,8 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use peerdesk_net::{
-    IncomingSession, Node, NodeId, NodeOptions, PathKind, Rejected, RelayChoice, Session, identity,
+    IncomingSession, Node, NodeId, NodeOptions, PathKind, Rejected, RelayChoice, SecretKey,
+    Session, identity,
 };
 use peerdesk_proto::{
     ControlMessage, EncoderPreference, FileEntry, FileOffer, InputEvent, Permissions, RejectReason,
@@ -21,13 +22,14 @@ use peerdesk_proto::{
 };
 use peerdesk_stream::{audio::AudioReceiver, host::ScreenHost, viewer::VideoReceiver};
 use peerdesk_transfer::Hash;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, Manager as _, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     ipc::Channel, ipc::InvokeResponseBody,
 };
 use tokio::sync::RwLock;
 
+use crate::history::{Dir, Entry, FileState, Files, History, Outcome, What};
 use crate::settings::Settings;
 
 /// A download stopped on purpose (by either side), not a failure.
@@ -42,7 +44,7 @@ impl std::fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     /// We watch / control the peer.
@@ -56,6 +58,50 @@ pub enum Role {
 pub struct NodeInfo {
     pub id: String,
     pub online: bool,
+    /// Incognito: the made-up name we go by until it is switched off.
+    pub incognito: Option<String>,
+}
+
+/// Who we are while incognito: made up when it is switched on, forgotten when
+/// it is switched off, never written anywhere.
+struct Ghost {
+    key: SecretKey,
+    name: String,
+}
+
+impl Ghost {
+    fn new() -> Self {
+        let key = SecretKey::generate();
+        // No 0/O or 1/I to mix up.
+        const ABC: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        let tag: String = key.public().as_bytes()[28..]
+            .iter()
+            .map(|b| ABC[usize::from(b % 32)] as char)
+            .collect();
+        Self {
+            key,
+            name: format!("PeerDesk-{tag}"),
+        }
+    }
+}
+
+/// The transfer store while incognito, removed when it ends: nothing sent or
+/// received then stays behind in the usual one.
+fn incognito_dir() -> PathBuf {
+    identity::default_data_dir().join("incognito")
+}
+
+fn forget_incognito_files() {
+    match std::fs::remove_dir_all(incognito_dir()) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!("removing incognito data: {e}"),
+    }
+}
+
+/// Enough of an ID to tell devices apart in the troubleshooting log.
+fn short(id: &str) -> String {
+    id.chars().take(8).collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -90,6 +136,9 @@ pub struct Core {
     next_id: AtomicU64,
     /// Fires to give up the connection request in progress.
     cancel_connect: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    pub history: Mutex<History>,
+    /// Incognito mode: on while `Some`. Always off at start.
+    incognito: Mutex<Option<Ghost>>,
 }
 
 /// Host bar size (logical pixels).
@@ -133,6 +182,8 @@ pub struct Active {
     clipboard: Mutex<ClipboardState>,
     /// What the viewer asked for; the host never grants more.
     requested: Permissions,
+    /// Its entry in the history; 0 = not recorded (incognito).
+    history: AtomicU64,
 }
 
 #[derive(Default)]
@@ -147,6 +198,8 @@ impl Core {
         // Passwords are gone (restricted mode replaced them): drop the hash
         // an older version may have left behind.
         let _ = std::fs::remove_file(identity::default_config_dir().join("password"));
+        // Left over if PeerDesk stopped while incognito; it starts off.
+        forget_incognito_files();
         Arc::new(Self {
             app,
             settings: Mutex::new(settings),
@@ -156,7 +209,65 @@ impl Core {
             active: Mutex::new(None),
             next_id: AtomicU64::new(1),
             cancel_connect: Mutex::new(None),
+            history: Mutex::new(History::load()),
+            incognito: Mutex::new(None),
         })
+    }
+
+    pub fn is_incognito(&self) -> bool {
+        self.incognito.lock().unwrap().is_some()
+    }
+
+    /// The name we introduce ourselves with.
+    fn my_name(&self) -> Option<String> {
+        if let Some(g) = self.incognito.lock().unwrap().as_ref() {
+            return Some(g.name.clone());
+        }
+        self.settings.lock().unwrap().my_name()
+    }
+
+    /// Add a history entry, unless incognito.
+    fn record(&self, e: Entry) -> u64 {
+        if self.is_incognito() {
+            return 0;
+        }
+        let id = self.history.lock().unwrap().add(e);
+        self.emit("history-changed", ());
+        id
+    }
+
+    /// Note something in the running session's history entry.
+    fn note(&self, a: &Active, f: impl FnOnce(&mut Entry)) {
+        let id = a.history.load(Ordering::Relaxed);
+        if id != 0 && self.history.lock().unwrap().update(id, f) {
+            self.emit("history-changed", ());
+        }
+    }
+
+    /// Files of offer `offer` going `dir` came to `state`.
+    fn note_files(&self, a: &Active, dir: Dir, offer: u64, state: FileState) {
+        self.note(a, |e| {
+            if let Some(f) = e.files_mut(dir, offer) {
+                f.set(state);
+            }
+        });
+    }
+
+    /// A connection request that never became a session.
+    fn record_request(
+        &self,
+        role: Role,
+        peer: &str,
+        name: Option<&str>,
+        requested: Permissions,
+        outcome: Outcome,
+        reason: &str,
+    ) {
+        tracing::info!("request {role:?} {}: {outcome:?} {reason}", short(peer));
+        let mut e = Entry::new(role, peer, name, outcome);
+        e.requested = requested;
+        e.reason = reason.to_string();
+        self.record(e);
     }
 
     fn emit<S: Serialize + Clone>(&self, event: &str, payload: S) {
@@ -184,8 +295,20 @@ impl Core {
                 .then(|| u64::from(s.upload_limit_mbps) * 1_000_000 / 8),
             private: s.private_mode,
         };
-        let key = identity::load_or_create(&identity::default_key_path())?;
-        let node = Arc::new(Node::bind(key, &identity::default_data_dir(), opts).await?);
+        let ghost = self
+            .incognito
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|g| g.key.clone());
+        let (key, data) = match ghost {
+            Some(key) => (key, incognito_dir()),
+            None => (
+                identity::load_or_create(&identity::default_key_path())?,
+                identity::default_data_dir(),
+            ),
+        };
+        let node = Arc::new(Node::bind(key, &data, opts).await?);
         self.apply_restricted(&node);
         *self.node.write().await = Some(node.clone());
 
@@ -199,6 +322,7 @@ impl Core {
 
         let online = node.wait_online(Duration::from_secs(8)).await;
         let info = self.node_info_of(&node, online);
+        tracing::info!("node {} up, online: {online}", short(&info.id));
         self.emit("node", info.clone());
         Ok(info)
     }
@@ -207,6 +331,12 @@ impl Core {
         NodeInfo {
             id: node.id().to_string(),
             online,
+            incognito: self
+                .incognito
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|g| g.name.clone()),
         }
     }
 
@@ -231,13 +361,13 @@ impl Core {
         }
     }
 
-    /// Throw the ID away and start with a new one. Whoever knew the old ID
-    /// can no longer reach this device at all.
-    pub async fn regenerate_id(self: &Arc<Self>) -> Result<NodeInfo> {
+    /// Stop the node so that it can come back under another ID: nobody may be
+    /// connected, connecting or waiting for an answer on the old one.
+    async fn stop_node(&self) -> Result<()> {
         if self.active.lock().unwrap().is_some() {
             bail!("already connected");
         }
-        // Nobody may be waiting on the old ID.
+        self.cancel_connect();
         for (_, mut incoming) in self.pending.lock().unwrap().drain() {
             tauri::async_runtime::spawn(async move {
                 incoming.reject(RejectReason::UserDeclined).await;
@@ -246,7 +376,55 @@ impl Core {
         if let Some(old) = self.node.write().await.take() {
             old.close().await;
         }
-        identity::regenerate(&identity::default_key_path())?;
+        Ok(())
+    }
+
+    /// Throw the ID away and start with a new one. Whoever knew the old ID
+    /// can no longer reach this device at all. While incognito only the
+    /// throwaway one (and its name) is replaced.
+    pub async fn regenerate_id(self: &Arc<Self>) -> Result<NodeInfo> {
+        self.stop_node().await?;
+        let ghost = {
+            let mut g = self.incognito.lock().unwrap();
+            if g.is_some() {
+                *g = Some(Ghost::new());
+            }
+            g.as_ref().map(|g| g.name.clone())
+        };
+        if ghost.is_some() {
+            forget_incognito_files();
+            self.emit("incognito", ghost);
+        } else {
+            identity::regenerate(&identity::default_key_path())?;
+        }
+        self.start_node().await
+    }
+
+    /// Incognito on: a throwaway ID and name, new every time, and nothing
+    /// recorded (history, device list, troubleshooting log). Off: back to
+    /// the usual ID and name, with nothing left of the incognito spell.
+    pub async fn set_incognito(self: &Arc<Self>, on: bool) -> Result<NodeInfo> {
+        if on == self.is_incognito()
+            && let Some(info) = self.node_info().await
+        {
+            return Ok(info);
+        }
+        // The log stays shut while switching either way: nothing in it may
+        // tell that incognito was ever on, not even the node restarting.
+        crate::logfile::pause(true);
+        let switched = self.switch_incognito(on).await;
+        crate::logfile::pause(self.is_incognito());
+        switched
+    }
+
+    async fn switch_incognito(self: &Arc<Self>, on: bool) -> Result<NodeInfo> {
+        self.stop_node().await?;
+        let ghost = on.then(Ghost::new);
+        let name = ghost.as_ref().map(|g| g.name.clone());
+        *self.incognito.lock().unwrap() = ghost;
+        forget_incognito_files();
+        // Before the node is back (which may fail): the UI shows the mode.
+        self.emit("incognito", name);
         self.start_node().await
     }
 
@@ -276,7 +454,12 @@ impl Core {
         // a question, with at most what was allowed for it. Its identity is
         // the key behind its ID, so nobody else can pose as it.
         let peer = incoming.peer().to_string();
-        let allowed = self.settings.lock().unwrap().unattended_for(&peer);
+        // Incognito: everyone is asked (the device list is not even shown).
+        let allowed = if self.is_incognito() {
+            None
+        } else {
+            self.settings.lock().unwrap().unattended_for(&peer)
+        };
         if let Some(allowed) = allowed {
             let me = self.clone();
             tauri::async_runtime::spawn(async move {
@@ -287,14 +470,14 @@ impl Core {
                 }
                 let requested = incoming.requested;
                 let granted = peerdesk_net::intersect(allowed, requested);
-                let name = me.settings.lock().unwrap().my_name();
+                let name = me.my_name();
                 let started = match incoming.accept(granted, name).await {
-                    Ok(session) => me.start_session(session, Role::Host, requested).await,
+                    Ok(session) => me.start_session(session, Role::Host, requested, true).await,
                     Err(e) => Err(e),
                 };
                 match started {
                     Ok(_) => {
-                        tracing::info!("unattended session from {peer}");
+                        tracing::info!("unattended session from {}", short(&peer));
                         me.emit("unattended-session", peer);
                     }
                     Err(e) => tracing::warn!("unattended session failed: {e:#}"),
@@ -315,6 +498,7 @@ impl Core {
         // Started minimized with Windows or just tucked away: bring the
         // question to the front so the request is not missed.
         self.show_main();
+        let (name, requested) = (event.name.clone(), event.requested);
         self.emit("incoming", event);
         // The requester may give up before we answer: close the question.
         let me = self.clone();
@@ -322,6 +506,14 @@ impl Core {
             gone.await;
             if me.pending.lock().unwrap().remove(&request_id).is_some() {
                 me.emit("incoming-cancelled", request_id);
+                me.record_request(
+                    Role::Host,
+                    &peer,
+                    name.as_deref(),
+                    requested,
+                    Outcome::Missed,
+                    "",
+                );
             }
         });
     }
@@ -339,6 +531,14 @@ impl Core {
             .remove(&request_id)
             .context("request expired")?;
         let Some(grant) = grant else {
+            self.record_request(
+                Role::Host,
+                &incoming.peer().to_string(),
+                incoming.name.as_deref(),
+                incoming.requested,
+                Outcome::Declined,
+                "",
+            );
             incoming.reject(RejectReason::UserDeclined).await;
             return Ok(());
         };
@@ -350,9 +550,10 @@ impl Core {
         }
         let requested = incoming.requested;
         let granted = peerdesk_net::intersect(grant, requested);
-        let name = self.settings.lock().unwrap().my_name();
+        let name = self.my_name();
         let session = incoming.accept(granted, name).await?;
-        self.start_session(session, Role::Host, requested).await?;
+        self.start_session(session, Role::Host, requested, false)
+            .await?;
         Ok(())
     }
 
@@ -364,7 +565,7 @@ impl Core {
         }
         let peer: NodeId = peerdesk_net::parse_node_id(peer)?;
         let node = self.node().await?;
-        let name = self.settings.lock().unwrap().my_name();
+        let name = self.my_name();
         let (cancel, cancelled) = tokio::sync::oneshot::channel();
         *self.cancel_connect.lock().unwrap() = Some(cancel);
         // Dropping the attempt closes the request on the other side too.
@@ -379,16 +580,32 @@ impl Core {
         let session = match attempt {
             Ok(s) => s,
             Err(e) => {
-                return Err(match e.downcast_ref::<Rejected>() {
-                    Some(Rejected(RejectReason::NotAllowed)) => anyhow!("not_allowed"),
-                    Some(Rejected(RejectReason::UserDeclined)) => anyhow!("declined"),
-                    Some(Rejected(RejectReason::RateLimited)) => anyhow!("rate_limited"),
-                    Some(Rejected(RejectReason::IncompatibleVersion)) => anyhow!("incompatible"),
-                    _ => e,
-                });
+                let code = match e.downcast_ref::<Rejected>() {
+                    Some(Rejected(RejectReason::NotAllowed)) => Some("not_allowed"),
+                    Some(Rejected(RejectReason::UserDeclined)) => Some("declined"),
+                    Some(Rejected(RejectReason::RateLimited)) => Some("rate_limited"),
+                    Some(Rejected(RejectReason::IncompatibleVersion)) => Some("incompatible"),
+                    _ => None,
+                };
+                let outcome = if code == Some("declined") {
+                    Outcome::Declined
+                } else {
+                    Outcome::Failed
+                };
+                // Network errors go unrecorded word for word: just that it failed.
+                let reason = code.unwrap_or("failed");
+                self.record_request(
+                    Role::Viewer,
+                    &peer.to_string(),
+                    None,
+                    Permissions::FULL,
+                    outcome,
+                    reason,
+                );
+                return Err(code.map_or(e, |c| anyhow!(c)));
             }
         };
-        self.start_session(session, Role::Viewer, Permissions::FULL)
+        self.start_session(session, Role::Viewer, Permissions::FULL, false)
             .await
     }
 
@@ -404,6 +621,7 @@ impl Core {
         session: Session,
         role: Role,
         requested: Permissions,
+        unattended: bool,
     ) -> Result<SessionInfo> {
         let node = self.node().await.expect("node exists while sessions run");
         let session = Arc::new(session);
@@ -434,6 +652,7 @@ impl Core {
             next_offer: AtomicU64::new(0),
             clipboard: Mutex::new(ClipboardState::default()),
             requested,
+            history: AtomicU64::new(0),
         });
         // One session at a time, claimed in one step: a second session that
         // got in alongside would run on unseen, outside the bar and the
@@ -456,20 +675,46 @@ impl Core {
             self.open_bar();
             self.spawn_local_priority(&active);
         }
+        tracing::info!(
+            "session with {} as {role:?}, granted {:?}",
+            short(&info.peer),
+            info.granted
+        );
+        let mut entry = Entry::new(
+            role,
+            &info.peer,
+            info.peer_name.as_deref(),
+            Outcome::Session,
+        );
+        entry.requested = requested;
+        entry.granted = info.granted;
+        entry.unattended = unattended;
+        active.history.store(self.record(entry), Ordering::Relaxed);
+        // Incognito leaves the device list as it was.
+        let incognito = self.is_incognito();
         let (devices, shown) = {
             let mut s = self.settings.lock().unwrap();
-            s.touch_device(&info.peer, info.peer_name.as_deref());
-            if let Err(e) = s.save() {
-                tracing::warn!("saving device history: {e:#}");
-            }
-            (s.devices.clone(), s.display_name(&info.peer))
+            let devices = (!incognito).then(|| {
+                s.touch_device(&info.peer, info.peer_name.as_deref());
+                if let Err(e) = s.save() {
+                    tracing::warn!("saving device history: {e:#}");
+                }
+                s.devices.clone()
+            });
+            let shown = match &info.peer_name {
+                Some(n) if incognito => n.clone(),
+                _ => s.display_name(&info.peer),
+            };
+            (devices, shown)
         };
         // Not under the settings lock: the tray waits for the main thread,
         // which may be waiting for that lock (a settings command, say).
         crate::tray::set_connected(&self.app, Some(&shown));
-        // Now a known device: it may ask again in restricted mode.
-        self.apply_restricted(&active.node);
-        self.emit("devices", devices);
+        if let Some(devices) = devices {
+            // Now a known device: it may ask again in restricted mode.
+            self.apply_restricted(&active.node);
+            self.emit("devices", devices);
+        }
         self.emit("session-started", info.clone());
 
         let me = self.clone();
@@ -500,6 +745,8 @@ impl Core {
             }
             *slot = None;
         }
+        tracing::info!("session ended: {reason}");
+        self.note(active, |e| e.finish(reason));
         active.shutdown();
         if active.role == Role::Host {
             for label in [BAR_WINDOW, POINTER_WINDOW] {
@@ -820,22 +1067,45 @@ impl Core {
                     s.send(&ControlMessage::FileCancel { id: offer.id }).await?;
                 } else {
                     a.incoming.lock().unwrap().insert(offer.id, offer.clone());
+                    tracing::info!(
+                        "offered {} file(s), {} bytes",
+                        offer.files.len(),
+                        offer.total_bytes
+                    );
+                    self.note(a, |e| {
+                        let mut f = Files::new(Dir::In, offer.id, &offer.files, offer.total_bytes);
+                        f.folder = a.downloads.display().to_string();
+                        e.push(What::Files(f));
+                    });
                     // The question is asked in the main window.
                     self.show_main();
                     self.emit("file-offer", offer);
                 }
             }
-            ControlMessage::FileAccept { id } => self.emit("file-accepted", id),
+            ControlMessage::FileAccept { id } => {
+                self.note_files(a, Dir::Out, id, FileState::Accepted);
+                self.emit("file-accepted", id);
+            }
             ControlMessage::FileCancel { id } => {
                 // The peer cancelled (or declined): stop our side of it.
                 if let Some(root) = a.outgoing.lock().unwrap().remove(&id) {
                     a.node.transfer().revoke(root);
+                    self.note(a, |e| {
+                        if let Some(f) = e.files_mut(Dir::Out, id) {
+                            f.set(if f.state == FileState::Offered {
+                                FileState::Declined
+                            } else {
+                                FileState::Cancelled
+                            });
+                        }
+                    });
                     self.emit_cancelled(id, "out");
                 }
                 if let Some(stop) = a.downloading.lock().unwrap().remove(&id) {
                     // The download task reports it.
                     let _ = stop.send(());
                 } else if a.incoming.lock().unwrap().remove(&id).is_some() {
+                    self.note_files(a, Dir::In, id, FileState::Cancelled);
                     self.emit_cancelled(id, "in");
                 }
             }
@@ -843,10 +1113,13 @@ impl Core {
                 if let Some(root) = a.outgoing.lock().unwrap().remove(&id) {
                     a.node.transfer().revoke(root);
                 }
+                self.note_files(a, Dir::Out, id, FileState::Done);
                 self.emit("file-delivered", id);
             }
             ControlMessage::Text(t) => self.emit("text", t),
             ControlMessage::PermissionsChanged(p) if a.role == Role::Viewer => {
+                tracing::info!("permissions now {p:?}");
+                self.note(a, |e| e.push(What::Permissions { granted: p }));
                 s.set_granted(p);
                 if !p.control {
                     #[cfg(windows)]
@@ -932,6 +1205,10 @@ impl Core {
         );
         let mut p = peerdesk_net::intersect(wanted, a.requested);
         p.view = a.session.granted().view;
+        if p != a.session.granted() {
+            tracing::info!("permissions now {p:?}");
+            self.note(&a, |e| e.push(What::Permissions { granted: p }));
+        }
         a.session.set_granted(p);
         if let Some(h) = a.screen.lock().unwrap().as_mut()
             && let Err(e) = h.set_cursor(!p.control || local_priority())
@@ -1059,6 +1336,19 @@ impl Core {
                 .collect(),
             total_bytes: prepared.total_bytes,
         };
+        tracing::info!(
+            "offering {} file(s), {} bytes",
+            offer.files.len(),
+            offer.total_bytes
+        );
+        self.note(&a, |e| {
+            e.push(What::Files(Files::new(
+                Dir::Out,
+                id,
+                &offer.files,
+                offer.total_bytes,
+            )))
+        });
         self.emit("file-sending", offer.clone());
         a.session.send(&ControlMessage::FileOffer(offer)).await?;
         Ok(id)
@@ -1075,9 +1365,11 @@ impl Core {
             .context("unknown offer")?;
         if !accept {
             a.incoming.lock().unwrap().remove(&id);
+            self.note_files(&a, Dir::In, id, FileState::Declined);
             return a.session.send(&ControlMessage::FileCancel { id }).await;
         }
         a.session.send(&ControlMessage::FileAccept { id }).await?;
+        self.note_files(&a, Dir::In, id, FileState::Accepted);
         let (stop_tx, stop) = tokio::sync::oneshot::channel();
         a.downloading.lock().unwrap().insert(id, stop_tx);
         let me = self.clone();
@@ -1088,6 +1380,12 @@ impl Core {
             match res {
                 Ok(paths) => {
                     let _ = a.session.send(&ControlMessage::FileDone { id }).await;
+                    me.note(&a, |e| {
+                        if let Some(f) = e.files_mut(Dir::In, id) {
+                            f.saved(&paths);
+                            f.set(FileState::Done);
+                        }
+                    });
                     me.emit(
                         "file-received",
                         serde_json::json!({ "id": id, "paths": paths, "dir": a.downloads }),
@@ -1096,8 +1394,11 @@ impl Core {
                 Err(e) => {
                     let _ = a.session.send(&ControlMessage::FileCancel { id }).await;
                     if e.is::<Cancelled>() {
+                        me.note_files(&a, Dir::In, id, FileState::Cancelled);
                         me.emit_cancelled(id, "in");
                     } else {
+                        tracing::warn!("receiving files failed: {e:#}");
+                        me.note_files(&a, Dir::In, id, FileState::Failed);
                         me.emit(
                             "file-failed",
                             serde_json::json!({ "id": id, "error": format!("{e:#}") }),
@@ -1117,6 +1418,7 @@ impl Core {
             let root = a.outgoing.lock().unwrap().remove(&id);
             if let Some(root) = root {
                 a.node.transfer().revoke(root);
+                self.note_files(&a, Dir::Out, id, FileState::Cancelled);
                 a.session.send(&ControlMessage::FileCancel { id }).await?;
                 self.emit_cancelled(id, "out");
             }
@@ -1135,6 +1437,7 @@ impl Core {
         let outgoing: Vec<(u64, Hash)> = a.outgoing.lock().unwrap().drain().collect();
         for (id, root) in outgoing {
             a.node.transfer().revoke(root);
+            self.note_files(a, Dir::Out, id, FileState::Cancelled);
             let _ = a.session.send(&ControlMessage::FileCancel { id }).await;
             self.emit_cancelled(id, "out");
         }
@@ -1153,6 +1456,7 @@ impl Core {
         }
         for id in waiting {
             a.incoming.lock().unwrap().remove(&id);
+            self.note_files(a, Dir::In, id, FileState::Cancelled);
             let _ = a.session.send(&ControlMessage::FileCancel { id }).await;
             self.emit_cancelled(id, "in");
         }

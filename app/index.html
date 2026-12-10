@@ -45,14 +45,22 @@
             <span class="q-badge" id="transfers-badge" hidden></span>
             <i data-icon="chevron" data-size="16"></i>
           </button>
+          <button class="quick-row link-row no-ghost" id="open-history" data-i18n-title="hist.hint">
+            <div class="q-icon purple"><i data-icon="clock" data-size="16"></i></div>
+            <div class="q-text">
+              <strong data-i18n="hist.title"></strong>
+              <span id="history-text" data-i18n="hist.none"></span>
+            </div>
+            <i data-icon="chevron" data-size="16"></i>
+          </button>
         </div>
 
-        <div class="side-section">
+        <div class="side-section no-ghost">
           <span data-i18n="side.pinned"></span>
           <button class="icon-btn" id="add-device" data-i18n-title="dev.add"><i data-icon="plus" data-size="15"></i></button>
         </div>
-        <ul class="side-list" id="side-pinned"></ul>
-        <p class="side-empty" id="side-pinned-empty" data-i18n="side.pinnedEmpty"></p>
+        <ul class="side-list no-ghost" id="side-pinned"></ul>
+        <p class="side-empty no-ghost" id="side-pinned-empty" data-i18n="side.pinnedEmpty"></p>
 
         <div class="side-foot">
           <button class="nav-item" id="open-settings"><i data-icon="settings"></i><span data-i18n="side.settings"></span></button>
@@ -86,6 +94,7 @@
                 </div>
                 <button class="danger" id="busy-disconnect"><i data-icon="power" data-size="16"></i><span data-i18n="common.disconnect"></span></button>
               </div>
+              <p class="ghost-note" id="ghost-note" hidden><i data-icon="ghost" data-size="16"></i><span id="ghost-note-text"></span></p>
               <div class="connect-box" id="connect-box">
                 <i data-icon="monitor" data-size="20"></i>
                 <input id="peer-id" data-i18n-placeholder="home.peerId" autocomplete="off" spellcheck="false" />
@@ -101,7 +110,7 @@
             </section>
 
 
-            <div>
+            <div class="no-ghost">
               <div class="section-head">
                 <h2 data-i18n="home.recent"></h2>
               </div>
@@ -187,7 +196,7 @@
               <input id="s-name" maxlength="40" spellcheck="false" data-i18n-placeholder="set.ownNamePlaceholder" />
             </div>
           </div>
-          <p class="set-note" id="s-incognito-note" hidden data-i18n="set.incognitoNote"></p>
+          <p class="set-note" id="s-incognito-note" hidden></p>
 
           <div class="set-title" data-i18n="set.language"></div>
           <div class="set-group">
@@ -312,6 +321,18 @@
               <button class="ghost small" id="s-whats-new"><i data-icon="sparkle" data-size="14"></i><span data-i18n="common.show"></span></button>
             </div>
           </div>
+
+          <div class="set-title" data-i18n="set.troubleshooting"></div>
+          <div class="set-group">
+            <div class="set-row">
+              <div class="set-text"><strong data-i18n="set.logFile"></strong><p data-i18n="set.logFileHint"></p></div>
+              <label class="switch"><input type="checkbox" id="s-log" /><span></span></label>
+            </div>
+            <div class="set-row">
+              <div class="set-text"><strong data-i18n="set.logFolder"></strong><p data-i18n="set.logFolderHint"></p></div>
+              <button class="ghost small" id="s-open-logs"><i data-icon="folder" data-size="14"></i><span data-i18n="common.open"></span></button>
+            </div>
+          </div>
         </section>
         <p class="error" id="s-error" hidden></p>
       </div>
@@ -430,6 +451,24 @@
       <div class="actions">
         <button class="ghost" id="f-reject" data-i18n="common.decline"></button>
         <button class="primary" id="f-accept" data-i18n="common.accept"></button>
+      </div>
+    </dialog>
+
+    <dialog id="history-dlg" class="list-modal">
+      <div class="lm-head">
+        <div class="dlg-icon tint-purple"><i data-icon="clock"></i></div>
+        <div class="lm-title">
+          <h2 data-i18n="hist.title"></h2>
+          <p class="muted small" data-i18n="hist.listHint"></p>
+        </div>
+        <button class="icon-btn" id="hd-close" data-i18n-title="common.close"><i data-icon="x" data-size="18"></i></button>
+      </div>
+      <ul class="history-list td-list" id="hd-list"></ul>
+      <p class="empty td-empty" id="hd-empty" data-i18n="hist.empty"></p>
+      <div class="actions">
+        <button class="ghost" id="hd-clear"><i data-icon="trash" data-size="15"></i><span data-i18n="hist.clear"></span></button>
+        <span class="tb-fill"></span>
+        <button class="ghost" id="hd-more" hidden><span data-i18n="hist.more"></span></button>
       </div>
     </dialog>
 

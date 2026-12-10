@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { initLang, locale, pickLang, setLang, t, tSaved, type Key } from "./i18n";
+import { initHistory, renderHistoryRow } from "./history";
 import { hydrateIcons, icon } from "./icons";
 import { barName } from "./names";
 import { checkForUpdate, showWhatsNew } from "./update";
@@ -37,12 +38,12 @@ interface Settings {
   use_system_name: boolean;
   device_name: string;
   name_set: boolean;
-  incognito: boolean;
   seen_version: string;
   prefer_gpu: boolean;
   audio: boolean;
   upload_limit_mbps: number;
   downloads_dir: string;
+  log_to_file: boolean;
   /** "auto" (the system's language), "tr" or "en". */
   language: string;
   devices: Device[];
@@ -50,6 +51,8 @@ interface Settings {
 interface NodeInfo {
   id: string;
   online: boolean;
+  /** Incognito: the made-up name we go by; the ID is a throwaway one too. */
+  incognito: string | null;
 }
 interface AppInfo {
   version: string;
@@ -137,9 +140,9 @@ function nameOf(id: string, announced?: string | null) {
   return d?.name || announced || d?.remote_name || shortId(id);
 }
 
-/** The name this device introduces itself with; null in incognito mode. */
+/** The name this device introduces itself with (a made-up one while incognito). */
 function myName() {
-  if (settings.incognito) return null;
+  if (incognito) return incognito;
   const n = (settings.use_system_name ? app.system_name : settings.device_name).trim();
   return n || null;
 }
@@ -177,6 +180,8 @@ function errorText(code: string): string | undefined {
 let settings: Settings;
 let app: AppInfo;
 let node: NodeInfo | null = null;
+/** Incognito mode's made-up name; null when it is off. */
+let incognito: string | null = null;
 let session: SessionInfo | null = null;
 let screen: ScreenInfo | null = null;
 let stats: HostStats | null = null;
@@ -243,12 +248,15 @@ function renderNode() {
 /** Sidebar and home chips: incognito, name, IP hiding. */
 function renderPrivacy() {
   const name = myName();
-  input("#q-incognito").checked = settings.incognito;
-  $("#incognito-text").textContent = settings.incognito
-    ? t("privacy.onNameHidden")
-    : t("privacy.offName", { name: name ?? t("privacy.noName") });
-  $("#my-name").textContent = settings.incognito ? t("privacy.hidden") : (name ?? "");
-  $("#my-name").classList.toggle("off", settings.incognito);
+  const on = incognito !== null;
+  input("#q-incognito").checked = on;
+  $("#incognito-text").textContent = t(on ? "privacy.onAs" : "privacy.offName", { name: name ?? t("privacy.noName") });
+  $("#my-name").textContent = name ?? "";
+  $("#my-name").classList.toggle("off", on);
+  // The usual identity's lists stay out of sight (style.css: .no-ghost).
+  $("#app").classList.toggle("incognito", on);
+  $("#ghost-note").hidden = !on;
+  $("#ghost-note-text").textContent = on ? t("privacy.banner", { name: incognito! }) : "";
   const ip = settings.private_mode;
   $("#chip-mode").classList.toggle("private", ip);
   $("#chip-mode").querySelector("span")!.textContent = t(ip ? "home.routeHidden" : "home.routeDirect");
@@ -267,16 +275,44 @@ async function copyId(label?: HTMLElement) {
   }, 1500);
 }
 $("#copy-id").onclick = () => copyId($("#id-label-text"));
+/** Incognito came on (with this name) or went off. */
+function setIncognito(name: string | null) {
+  if (name === incognito) return;
+  const ended = incognito !== null && name === null;
+  incognito = name;
+  // Transfers of the incognito spell are kept nowhere, not even in this list.
+  if (ended) for (const [k, x] of transfers) if (x.ghost) transfers.delete(k);
+  renderPrivacy();
+  renderTransfers();
+  if (settingsDlg.open) fillSettings();
+}
 input("#q-incognito").onchange = async () => {
-  await saveSettings({ incognito: input("#q-incognito").checked });
-  toast(
-    t(
-      settings.incognito
-        ? "privacy.incognitoOn"
-        : "privacy.incognitoOff",
-    ),
-  );
+  const sw = input("#q-incognito");
+  const on = sw.checked;
+  if (session) {
+    sw.checked = !on;
+    return toast(t("privacy.busy"));
+  }
+  sw.disabled = true;
+  try {
+    node = await invoke<NodeInfo>("set_incognito", { on });
+    setIncognito(node.incognito);
+    renderNode();
+    toast(t(on ? "privacy.incognitoOn" : "privacy.incognitoOff"), 5000);
+  } catch (e) {
+    toast(errorText(String(e)) ?? String(e));
+  } finally {
+    sw.disabled = false;
+    renderPrivacy();
+  }
 };
+// Also when the ID was renewed while incognito (a new name comes with it).
+listen<string | null>("incognito", ({ payload }) => {
+  setIncognito(payload);
+  // The node restarts under the new ID.
+  node = null;
+  renderNode();
+});
 
 // ----- home chips -----
 
@@ -628,7 +664,9 @@ function fillSettings() {
   $<HTMLSelectElement>("#s-lang").value = ["tr", "en"].includes(settings.language) ? settings.language : "auto";
   input("#s-name").value = settings.device_name;
   $("#s-name-row").hidden = settings.use_system_name;
-  $("#s-incognito-note").hidden = !settings.incognito;
+  $("#s-incognito-note").hidden = !incognito;
+  $("#s-incognito-note").textContent = incognito ? t("set.incognitoNote", { name: incognito }) : "";
+  input("#s-log").checked = settings.log_to_file;
   input("#s-restricted").checked = settings.restricted;
   input("#s-unattended").checked = settings.unattended;
   input("#s-tray").checked = settings.close_to_tray;
@@ -653,6 +691,7 @@ function applyLang() {
   renderPrivacy();
   renderDevices();
   renderTransfers();
+  void renderHistoryRow();
   void syncMaximized();
   if (settingsDlg.open) fillSettings();
 }
@@ -683,7 +722,10 @@ input("#s-unattended").onchange = async () => {
   renderDevices();
 };
 
-const bindSwitch = (sel: string, key: "restricted" | "private_mode" | "prefer_gpu" | "audio" | "close_to_tray") => {
+const bindSwitch = (
+  sel: string,
+  key: "restricted" | "private_mode" | "prefer_gpu" | "audio" | "close_to_tray" | "log_to_file",
+) => {
   input(sel).onchange = () => saveSettings({ [key]: input(sel).checked });
 };
 bindSwitch("#s-restricted", "restricted");
@@ -691,6 +733,8 @@ bindSwitch("#s-tray", "close_to_tray");
 bindSwitch("#s-private", "private_mode");
 bindSwitch("#s-gpu", "prefer_gpu");
 bindSwitch("#s-audio", "audio");
+bindSwitch("#s-log", "log_to_file");
+$("#s-open-logs").onclick = () => invoke("open_logs").catch((e) => toast(String(e)));
 input("#s-use-system").onchange = async () => {
   const on = input("#s-use-system").checked;
   // Turning it off without a name of your own keeps the Windows name as a start.
@@ -1145,6 +1189,8 @@ interface Transfer {
   run: number;
   /** Offer id within the session (for cancelling). */
   id?: number;
+  /** Made while incognito: never saved, gone when it ends. */
+  ghost?: boolean;
 }
 
 const HISTORY_KEY = "transfers";
@@ -1169,7 +1215,7 @@ function loadHistory() {
 }
 
 function saveHistory() {
-  const list = [...transfers.values()].slice(-HISTORY_MAX);
+  const list = [...transfers.values()].filter((x) => !x.ghost).slice(-HISTORY_MAX);
   localStorage.setItem(HISTORY_KEY, JSON.stringify(list));
 }
 
@@ -1189,6 +1235,7 @@ function upsert(dir: "in" | "out", id: number, t: Partial<Transfer>) {
     at: Date.now(),
     run,
     id,
+    ...(incognito ? { ghost: true } : {}),
   };
   const next = { ...cur, ...t };
   transfers.set(key, next);
@@ -1259,7 +1306,8 @@ function renderTransferList(list: HTMLElement, items: Transfer[], detail: boolea
 }
 
 function renderTransfers() {
-  const all = [...transfers.values()];
+  // Incognito shows only its own; the usual list waits until it ends.
+  const all = [...transfers.values()].filter((x) => !!x.ghost === (incognito !== null));
   const current = all.filter((t) => t.run === run);
   renderTransferList($("#float-list"), current, false);
   renderTransferList($("#td-list"), all, true);
@@ -1433,6 +1481,7 @@ listen<{ id: number; error: string }>("file-failed", ({ payload }) => {
 
 listen<NodeInfo>("node", ({ payload }) => {
   node = payload;
+  setIncognito(payload.incognito);
   renderNode();
 });
 
@@ -1441,6 +1490,16 @@ async function init() {
   app = await invoke<AppInfo>("app_info");
   settings = await invoke<Settings>("get_settings");
   loadHistory();
+  initHistory({
+    nameOf,
+    fmtBytes,
+    ago,
+    toast,
+    confirm: confirmAction,
+    errorText,
+    closeSide,
+    current: () => session,
+  });
   // Renders the home page and the lists too.
   applyLang();
   node = await invoke<NodeInfo | null>("node_info");

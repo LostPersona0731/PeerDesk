@@ -54,8 +54,6 @@ pub struct Settings {
     pub device_name: String,
     /// The user went through the name screen once.
     pub name_set: bool,
-    /// Incognito: tell nobody our device name.
-    pub incognito: bool,
     /// Last version whose "what's new" the user saw.
     pub seen_version: String,
     /// When viewing: ask the host to encode on its GPU.
@@ -66,6 +64,9 @@ pub struct Settings {
     pub upload_limit_mbps: u32,
     /// Where received files go; empty = Downloads\PeerDesk.
     pub downloads_dir: String,
+    /// Write the troubleshooting log (see `logfile`). On unless switched off,
+    /// also for settings from before the switch.
+    pub log_to_file: bool,
     /// UI language: "tr", "en", or "auto": Turkish if Windows is in Turkish,
     /// English otherwise (see `i18n`). Settings from before it are "auto".
     pub language: String,
@@ -85,12 +86,12 @@ impl Default for Settings {
             use_system_name: true,
             device_name: String::new(),
             name_set: false,
-            incognito: false,
             seen_version: String::new(),
             prefer_gpu: true,
             audio: true,
             upload_limit_mbps: 0,
             downloads_dir: String::new(),
+            log_to_file: true,
             language: "auto".into(),
             devices: Vec::new(),
             contacts: Vec::new(),
@@ -160,11 +161,9 @@ impl Settings {
         }
     }
 
-    /// The name we introduce ourselves with; `None` in incognito mode.
+    /// The name we introduce ourselves with (incognito mode makes one up
+    /// instead, see `Core`).
     pub fn my_name(&self) -> Option<String> {
-        if self.incognito {
-            return None;
-        }
         let name = if self.use_system_name {
             system_name()
         } else {
@@ -340,9 +339,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(s.my_name().as_deref(), Some("Salon PC"));
-        s.incognito = true;
-        assert_eq!(s.my_name(), None);
-        s.incognito = false;
         s.device_name = "   ".into();
         assert_eq!(s.my_name(), None);
         // Settings from 0.3 (no name fields yet) ask for a name once.
@@ -354,8 +350,18 @@ mod tests {
     fn language_follows_the_system_unless_chosen() {
         let lang = |json: &str| serde_json::from_str::<Settings>(json).unwrap().language;
         // From before the setting, or a fresh install.
+        // (Incognito is no longer saved; old files with it still load.)
         assert_eq!(lang(r#"{"incognito":true}"#), "auto");
         assert_eq!(Settings::default().language, "auto");
         assert_eq!(lang(r#"{"language":"en"}"#), "en");
+    }
+
+    #[test]
+    fn the_log_is_on_unless_switched_off() {
+        let log = |json: &str| serde_json::from_str::<Settings>(json).unwrap().log_to_file;
+        // A fresh install, and settings from before the switch.
+        assert!(Settings::default().log_to_file);
+        assert!(log(r#"{"language":"tr"}"#));
+        assert!(!log(r#"{"log_to_file":false}"#));
     }
 }

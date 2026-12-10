@@ -18,7 +18,7 @@ Farklı şehirlerdeki iki kişinin düşük gecikmeyle, yüksek görüntü kalit
 Çalışan özellikler (tek bilgisayarda iki kimlikle uçtan uca test edildi):
 
 - ID ile bağlanma, onay penceresi, kısıtlı istek modu (sadece listedeki cihazlar), deneme sınırı, ID yenileme.
-- Cihaz adları: `Hello.name` / `Accepted.name` (gizli modda `None`), alıcıda `clean_name` ile temizlenir. Geçmişte `remote_name` olarak saklanır.
+- Cihaz adları: `Hello.name` / `Accepted.name` (gizli modda uydurma bir ad, ör. `PeerDesk-7K3F`), alıcıda `clean_name` ile temizlenir. Geçmişte `remote_name` olarak saklanır.
 - Onaydan önce IP sızmaz (kapı uç noktası sadece relay). "IP adresimi hiç gösterme" (`private_mode`): her şey relay üzerinden.
 - Ekran yayını: WGC yakalama, H.264 (CPU openh264 veya Media Foundation donanım encoder: NVENC/AMF/QSV), WebCodecs decode. Yerelde doğrudan bağlantıda 46–48 fps ölçüldü.
 - Adaptif bitrate, kare onayı (FrameAck) ile gecikme kontrolü, host istatistikleri.
@@ -32,6 +32,9 @@ Farklı şehirlerdeki iki kişinin düşük gecikmeyle, yüksek görüntü kalit
 - Bağlantı isteği iptal edilebilir; isteyen vazgeçince onay penceresi kendiliğinden kapanır.
 - Aktarım geçmişi kalıcı (kenar çubuğu → Aktarılan dosyalar), açılışta güncelleme penceresi yenilikleri listeler.
 - Cihaz geçmişi (son 5 + sabitlenenler), isimlendirme, ayarlar penceresi, NSIS kurulum dosyası.
+- Bağlantı geçmişi (kenar çubuğu → Bağlantı geçmişi): her bağlantı ve istek (bağlandı, reddedildi, cevapsız kaldı, bağlanamadı); izinler, izin değişiklikleri, dosyalar (alan tarafta kaydedildiği yol) ve bitiş nedeniyle. `%LOCALAPPDATA%\PeerDesk\history.json`, süresiz, en fazla 5000 kayıt (en eskisi düşer), tek tuşla silinir.
+- Gizli mod (kenar çubuğu → Gizlilik): geçici anahtar ve uydurma ad, her açılışta yenisi. Son bağlantılar ve sabitlenenler gizlenir; bağlantı geçmişi, cihaz listesi, aktarım geçmişi ve günlük yazılmaz; gözetimsiz erişim çalışmaz (herkes sorulur). Aktarım deposu ayrı klasörde (`%LOCALAPPDATA%\PeerDesk\incognito`), gizli mod kapanınca ve her açılışta silinir. Ayarlara kaydedilmez, uygulama hep kapalı başlar; bağlıyken değiştirilemez.
+- Sorun giderme günlüğü (Ayarlar → Hakkında, varsayılan açık; eski ayar dosyalarında da açık): `%LOCALAPPDATA%\PeerDesk\logs\peerdesk.log`, 5 MB'de `peerdesk.old.log`'a döner. IP adresleri `<ip>` olarak, ID'ler ilk 8 karakteriyle yazılır. Gizli modda hiçbir şey yazılmaz; gizli moda geçiş ve çıkıştaki düğüm yeniden başlatması da yazılmaz.
 
 Doğrulanmamış / riskli: sesin kulakla kontrolü, pano ve kontrolün iki ayrı bilgisayarda denenmesi, gerçek internet (CGNAT, iki şehir) üzerinde hole punching ve relay performansı.
 
@@ -157,22 +160,25 @@ PeerDesk/
     index.html          # tüm arayüz iskeleti (kenar çubuğu, ana sayfa, paylaşım sayfası, izleyici, diyaloglar, host çubuğu)
     src/main.ts         # arayüz mantığı, olay dinleyicileri
     src/viewer.ts       # WebCodecs decode, fare/klavye yakalama, görüntü boyutu modları
+    src/history.ts      # bağlantı geçmişi penceresi
     src/icons.ts        # satır içi SVG ikonlar
     src/style.css       # koyu tema
     src-tauri/src/core.rs      # Core: düğüm, oturum, olaylar, ekran/ses/pano/dosya işleri
     src-tauri/src/lib.rs       # Tauri komutları
     src-tauri/src/settings.rs  # settings.json, cihaz geçmişi
+    src-tauri/src/history.rs   # bağlantı geçmişi (history.json)
+    src-tauri/src/logfile.rs   # sorun giderme günlüğü
   logos/                # logo kaynakları
 ```
 
 ### Uygulama iç yapısı (app/src-tauri)
 
 - `Core` tek bir aktif oturum (`Active`) tutar. Rol: `Host` (paylaşan) veya `Viewer` (izleyen).
-- Tauri komutları: `app_info`, `get_settings`, `save_settings`, `update_device`, `remove_device`, `node_info`, `start_node`, `regenerate_id`, `respond_incoming`, `connect`, `cancel_connect`, `session_info`, `show_main`, `send_pointer`, `disconnect`, `start_view`, `request_keyframe`, `set_permissions` (sadece host), `send_input`, `send_key`, `send_files`, `answer_files`, `open_downloads`.
-- Arayüze giden olaylar: `incoming`, `incoming-cancelled`, `local-priority`, `host-busy`, `pointer-visible` (sadece pointer penceresine), `session-started` (`{role, peer, granted, requested}`), `session-ended`, `permissions`, `host-watching`, `screen-info`, `screen-stopped`, `host-stats`, `file-*` (offer, sending, accepted, progress, received, delivered, cancelled, failed), `text`.
+- Tauri komutları: `app_info`, `get_settings`, `save_settings`, `update_device`, `remove_device`, `node_info`, `start_node`, `regenerate_id`, `respond_incoming`, `connect`, `cancel_connect`, `session_info`, `show_main`, `send_pointer`, `disconnect`, `start_view`, `request_keyframe`, `set_permissions` (sadece host), `send_input`, `send_key`, `send_files`, `answer_files`, `open_downloads`, `set_incognito`, `get_history` (sayfa sayfa, en yenisi önce), `clear_history`, `open_logs`.
+- Arayüze giden olaylar: `incoming`, `incoming-cancelled`, `local-priority`, `host-busy`, `pointer-visible` (sadece pointer penceresine), `session-started` (`{role, peer, granted, requested}`), `session-ended`, `permissions`, `host-watching`, `screen-info`, `screen-stopped`, `host-stats`, `file-*` (offer, sending, accepted, progress, received, delivered, cancelled, failed), `text`, `incognito` (gizli moddaki ad ya da `null`), `history-changed`.
 - Ayarlar: `%APPDATA%\PeerDesk\settings.json` (`devices: [{id, name, last_seen, pinned}]`, sabitlenmemiş 30 kayıt tutulur; eski `contacts` alanı sabitlenmiş cihaza taşınır). Veri: `%LOCALAPPDATA%\PeerDesk`.
 - Pencereler (Vite çok sayfalı: `index.html`, `bar.html`, `pointer.html`): ana pencere dekorasyonsuz, 1200x800, en az 720x520. Paylaşan taraf bağlanınca ana pencere simge durumuna küçülür (içindeki iş kalır, ana sayfada "Şu an bağlantın var" görünür) ve Rust tarafı `hostbar` penceresini (360x52, şeffaf, hep önde, görev çubuğunda yok) açar; dosya teklifinde ve bağlantı bitince ana pencere geri gelir. Pencere izinleri `capabilities/default.json` içinde (üç pencere için).
-- Aktarım geçmişi arayüzde `localStorage` (`transfers`, en fazla 200) içinde tutulur.
+- Aktarım geçmişi arayüzde `localStorage` (`transfers`, en fazla 200) içinde tutulur. Gizli moddaki aktarımlar yazılmaz, gizli mod kapanınca listeden düşer.
 
 ---
 

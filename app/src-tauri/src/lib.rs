@@ -1,7 +1,9 @@
 mod autostart;
 mod core;
+mod history;
 mod i18n;
 mod keygrab;
+mod logfile;
 mod settings;
 mod tray;
 
@@ -86,6 +88,7 @@ fn get_settings(core: State<'_, Arc<Core>>) -> Settings {
 /// Save settings; restarts the network when a network option changed.
 #[tauri::command]
 async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Settings) -> R<()> {
+    logfile::enable(settings.log_to_file);
     let (restart, language) = {
         let mut cur = core.settings.lock().unwrap();
         let restart = cur.relay_url != settings.relay_url
@@ -171,6 +174,56 @@ async fn regenerate_id(core: State<'_, Arc<Core>>) -> R<NodeInfo> {
 #[tauri::command]
 async fn node_info(core: State<'_, Arc<Core>>) -> R<Option<NodeInfo>> {
     Ok(core.node_info().await)
+}
+
+/// Incognito on (a new throwaway ID and name) or off (the usual ones back).
+#[tauri::command]
+async fn set_incognito(core: State<'_, Arc<Core>>, on: bool) -> R<NodeInfo> {
+    core.inner().set_incognito(on).await.map_err(err)
+}
+
+#[derive(serde::Serialize)]
+struct HistoryPage {
+    /// Newest first.
+    entries: Vec<history::Entry>,
+    /// Older ones follow.
+    more: bool,
+}
+
+/// Up to `limit` history entries older than `before` (an entry id), or the
+/// newest ones.
+#[tauri::command]
+fn get_history(core: State<'_, Arc<Core>>, limit: usize, before: Option<u64>) -> HistoryPage {
+    let h = core.history.lock().unwrap();
+    let mut older = h
+        .entries()
+        .iter()
+        .rev()
+        .filter(|e| before.is_none_or(|b| e.id < b));
+    let entries: Vec<_> = older.by_ref().take(limit).cloned().collect();
+    HistoryPage {
+        entries,
+        more: older.next().is_some(),
+    }
+}
+
+#[tauri::command]
+fn clear_history(app: AppHandle, core: State<'_, Arc<Core>>) {
+    core.history.lock().unwrap().clear();
+    let _ = app.emit("history-changed", ());
+}
+
+/// Show the troubleshooting log's folder.
+#[tauri::command]
+fn open_logs() -> R<()> {
+    let dir = logfile::dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    std::process::Command::new("explorer")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -310,12 +363,25 @@ pub fn run() {
             return;
         }
     }
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "warn,peerdesk=info".into()),
-        )
-        .try_init();
+    {
+        use tracing_subscriber::{
+            Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _,
+        };
+        let console = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| "warn,peerdesk=info".into());
+        // The troubleshooting log: PeerDesk's own messages only (see logfile.rs).
+        let file = tracing_subscriber::filter::Targets::new()
+            .with_target("peerdesk", tracing::Level::INFO);
+        let _ = tracing_subscriber::registry()
+            .with(tracing_subscriber::fmt::layer().with_filter(console))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(|| logfile::Line)
+                    .with_filter(file),
+            )
+            .try_init();
+    }
     #[cfg(windows)]
     peerdesk_input::enable_dpi_awareness();
 
@@ -334,6 +400,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let core = Core::new(app.handle().clone());
+            logfile::enable(core.settings.lock().unwrap().log_to_file);
             app.manage(core.clone());
             i18n::set(&core.settings.lock().unwrap().language);
             if let Err(e) = tray::create(app.handle()) {
@@ -396,6 +463,10 @@ pub fn run() {
             node_info,
             start_node,
             regenerate_id,
+            set_incognito,
+            get_history,
+            clear_history,
+            open_logs,
             respond_incoming,
             connect,
             cancel_connect,

@@ -511,6 +511,31 @@ dialog.list-modal[open] { display: flex; }
 dialog.list-modal .actions { padding: 14px 22px 18px; margin: 0; border-top: 1px solid var(--border); align-items: center; }
 dialog.list-modal .tb-fill { flex: 1; }
 
+/* ----- connection history ----- */
+.history-list { list-style: none; margin: 0; display: grid; gap: 8px; align-content: start; }
+.history-list > li { border: 1px solid var(--border); background: var(--card); border-radius: 12px; }
+.history-list summary { display: flex; align-items: center; gap: 10px; padding: 10px 14px; cursor: pointer; list-style: none; font-size: 13px; }
+.history-list summary::-webkit-details-marker { display: none; }
+.history-list .h-ic { display: flex; color: var(--accent); flex: none; }
+.history-list li.in .h-ic svg { transform: scaleX(-1); }
+.history-list li.off .h-ic { color: var(--faint); }
+.history-list .h-main { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.history-list .h-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.history-list .h-main small { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-list .h-when { color: var(--faint); font-size: 12px; white-space: nowrap; }
+.history-list .h-detail { display: grid; gap: 5px; padding: 0 14px 12px 40px; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+.history-list .h-detail b { color: var(--text); font-weight: 600; }
+.history-list .h-line.note { color: var(--amber); }
+.history-list .h-detail code { font-size: 11px; color: var(--faint); word-break: break-all; }
+.history-list .h-files { margin: 2px 0 0; padding-left: 16px; display: grid; gap: 3px; }
+.history-list .h-path { color: var(--faint); font-size: 11.5px; word-break: break-all; }
+
+/* ----- incognito: the usual identity's lists stay out of sight ----- */
+.app.incognito .no-ghost { display: none !important; }
+.ghost-note { display: flex; align-items: center; gap: 9px; margin: 0 0 12px; padding: 10px 14px; border-radius: 12px; border: 1px solid rgb(52 211 153 / .3); background: rgb(52 211 153 / .07); color: var(--text); font-size: 13px; line-height: 1.45; }
+.ghost-note .ic { color: var(--green); flex: none; }
+.ghost-note[hidden] { display: none; }
+
 /* ----- update ----- */
 dialog.update-dlg { width: min(460px, 92vw); }
 .up-notes-head { margin-top: 18px; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
