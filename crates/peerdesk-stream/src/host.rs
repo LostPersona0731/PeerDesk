@@ -144,7 +144,8 @@ impl ScreenHost {
                 move || {
                     if let Err(e) = encode_loop(&shared, &slot, req, audio_on, &tx) {
                         tracing::warn!("screen encoder stopped: {e:#}");
-                        let _ = tx.blocking_send(Outgoing::Stopped(format!("{e:#}")));
+                        let reason = peerdesk_proto::stop_reason::FAILED.into();
+                        let _ = tx.blocking_send(Outgoing::Stopped(reason));
                     }
                 }
             })?;

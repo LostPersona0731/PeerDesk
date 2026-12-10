@@ -18,6 +18,18 @@ pub const SESSION_ALPN: &[u8] = b"peerdesk-session/2";
 /// Bumped on every incompatible change to [`ControlMessage`].
 pub const PROTOCOL_VERSION: u16 = 9;
 
+/// Reasons in [`ControlMessage::ScreenStopped`]: codes, so the viewer can
+/// show them in its own language. Older hosts send an English sentence,
+/// which the viewer shows as it is.
+pub mod stop_reason {
+    /// The viewer may not see the screen.
+    pub const NOT_PERMITTED: &str = "not_permitted";
+    /// Screen capture or the encoder did not start.
+    pub const START_FAILED: &str = "start_failed";
+    /// Capture or encoding broke off.
+    pub const FAILED: &str = "failed";
+}
+
 /// What the connecting peer is allowed to do. Granted by the host on approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Permissions {
@@ -111,7 +123,8 @@ pub enum ControlMessage {
     StopScreen,
     /// Host started (or reconfigured) the stream.
     ScreenStarted(ScreenInfo),
-    /// Host stopped the stream (error, permission, monitor gone...).
+    /// Host stopped the stream (error, permission, monitor gone...); the
+    /// reason is one of [`stop_reason`].
     ScreenStopped {
         reason: String,
     },

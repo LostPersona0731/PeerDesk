@@ -17,7 +17,7 @@ use peerdesk_net::{
 };
 use peerdesk_proto::{
     ControlMessage, EncoderPreference, FileEntry, FileOffer, InputEvent, Permissions, RejectReason,
-    ScreenRequest,
+    ScreenRequest, stop_reason,
 };
 use peerdesk_stream::{audio::AudioReceiver, host::ScreenHost, viewer::VideoReceiver};
 use peerdesk_transfer::Hash;
@@ -99,6 +99,11 @@ const BAR_SIZE: (f64, f64) = (340.0, 52.0);
 /// the viewer's pointer drawn on our screen.
 pub const BAR_WINDOW: &str = "hostbar";
 const POINTER_WINDOW: &str = "pointer";
+
+/// The bar's name on its taskbar button.
+pub fn bar_title() -> &'static str {
+    crate::i18n::t(crate::i18n::Text::BarTitle)
+}
 
 /// The one connected session.
 pub struct Active {
@@ -542,7 +547,7 @@ impl Core {
         let (w, h) = BAR_SIZE;
         let mut b =
             WebviewWindowBuilder::new(&self.app, BAR_WINDOW, WebviewUrl::App("bar.html".into()))
-                .title("PeerDesk bağlantısı")
+                .title(bar_title())
                 .inner_size(w, h)
                 .resizable(false)
                 .decorations(false)
@@ -734,18 +739,21 @@ impl Core {
                 #[cfg(windows)]
                 a.input.lock().unwrap().take();
                 let res = if s.granted().view {
-                    ScreenHost::start(s.clone(), req, !s.granted().control)
+                    ScreenHost::start(s.clone(), req, !s.granted().control).map_err(|e| {
+                        tracing::warn!("screen sharing did not start: {e:#}");
+                        stop_reason::START_FAILED
+                    })
                 } else {
-                    Err(anyhow!("screen viewing not permitted"))
+                    Err(stop_reason::NOT_PERMITTED)
                 };
                 match res {
                     Ok(h) => {
                         *a.screen.lock().unwrap() = Some(h);
                         self.emit("host-watching", true);
                     }
-                    Err(e) => {
+                    Err(reason) => {
                         s.send(&ControlMessage::ScreenStopped {
-                            reason: format!("{e:#}"),
+                            reason: reason.into(),
                         })
                         .await?
                     }

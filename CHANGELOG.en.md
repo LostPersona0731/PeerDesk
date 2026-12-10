@@ -1,8 +1,9 @@
 # Changelog
 
-English release notes, shown on the GitHub release pages. The app itself shows
-the Turkish notes from CHANGELOG.md, so keep both files in step: same versions,
-same items, one sentence per item, starting with `- `.
+English release notes, shown on the GitHub release pages and in the app when
+it speaks English; CHANGELOG.md has the Turkish ones. Keep both files in step:
+same versions, same items (a test checks the count), one sentence per item,
+starting with `- `.
 
 ## 0.6.2
 

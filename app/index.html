@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
+    <!-- data-i18n, data-i18n-title and data-i18n-placeholder name texts in src/i18n/tr.ts and en.ts. -->
     <div class="app" id="app">
       <!-- Sidebar -->
       <aside class="sidebar" id="sidebar">
@@ -15,31 +16,31 @@
           <img src="/logo.svg" alt="" width="32" height="32" />
           <div data-tauri-drag-region>
             <strong>PeerDesk</strong>
-            <span class="side-status" id="net-status"><span class="dot"></span><span class="txt">Ağ başlatılıyor…</span></span>
+            <span class="side-status" id="net-status"><span class="dot"></span><span class="txt" data-i18n="net.starting"></span></span>
           </div>
         </div>
 
-        <button class="id-card" id="copy-id" title="ID'yi kopyala">
-          <span class="id-label"><span id="id-label-text">ID'n</span><span class="id-name" id="my-name"></span></span>
+        <button class="id-card" id="copy-id" data-i18n-title="id.copy">
+          <span class="id-label"><span id="id-label-text" data-i18n="id.yours"></span><span class="id-name" id="my-name"></span></span>
           <code id="my-id">…</code>
           <span class="id-copy"><i data-icon="copy" data-size="15"></i></span>
         </button>
 
-        <div class="side-section"><span>Gizlilik</span></div>
+        <div class="side-section"><span data-i18n="privacy.title"></span></div>
         <div class="quick">
           <div class="quick-row">
             <div class="q-icon green"><i data-icon="ghost" data-size="16"></i></div>
             <div class="q-text">
-              <strong>Gizli mod</strong>
-              <span id="incognito-text">Kapalı</span>
+              <strong data-i18n="privacy.incognito"></strong>
+              <span id="incognito-text" data-i18n="privacy.off"></span>
             </div>
-            <label class="switch" title="Cihaz adını kimseye gösterme"><input type="checkbox" id="q-incognito" /><span></span></label>
+            <label class="switch" data-i18n-title="privacy.incognitoHint"><input type="checkbox" id="q-incognito" /><span></span></label>
           </div>
-          <button class="quick-row link-row" id="open-transfers" title="Gönderilen ve alınan dosyalar">
+          <button class="quick-row link-row" id="open-transfers" data-i18n-title="transfers.hint">
             <div class="q-icon blue"><i data-icon="transfer" data-size="16"></i></div>
             <div class="q-text">
-              <strong>Aktarılan dosyalar</strong>
-              <span id="transfers-text">Henüz aktarım yok</span>
+              <strong data-i18n="transfers.title"></strong>
+              <span id="transfers-text" data-i18n="transfers.none"></span>
             </div>
             <span class="q-badge" id="transfers-badge" hidden></span>
             <i data-icon="chevron" data-size="16"></i>
@@ -47,14 +48,14 @@
         </div>
 
         <div class="side-section">
-          <span>Sabitlenenler</span>
-          <button class="icon-btn" id="add-device" title="Cihaz ekle"><i data-icon="plus" data-size="15"></i></button>
+          <span data-i18n="side.pinned"></span>
+          <button class="icon-btn" id="add-device" data-i18n-title="dev.add"><i data-icon="plus" data-size="15"></i></button>
         </div>
         <ul class="side-list" id="side-pinned"></ul>
-        <p class="side-empty" id="side-pinned-empty">Raptiye ile sabitlediğin cihazlar burada durur.</p>
+        <p class="side-empty" id="side-pinned-empty" data-i18n="side.pinnedEmpty"></p>
 
         <div class="side-foot">
-          <button class="nav-item" id="open-settings"><i data-icon="settings"></i>Ayarlar</button>
+          <button class="nav-item" id="open-settings"><i data-icon="settings"></i><span data-i18n="side.settings"></span></button>
         </div>
       </aside>
       <div class="scrim" id="scrim"></div>
@@ -62,12 +63,12 @@
       <!-- Main -->
       <section class="main">
         <header class="titlebar" data-tauri-drag-region>
-          <button class="win-btn side-toggle" id="toggle-side" title="Menü"><i data-icon="menu" data-size="17"></i></button>
+          <button class="win-btn side-toggle" id="toggle-side" data-i18n-title="win.menu"><i data-icon="menu" data-size="17"></i></button>
           <span class="tb-fill" data-tauri-drag-region></span>
           <div class="win-controls">
-            <button class="win-btn wc-min" title="Simge durumuna küçült"><i data-icon="win-min" data-size="15"></i></button>
-            <button class="win-btn wc-max" title="Büyüt"><i data-icon="win-max" data-size="13"></i></button>
-            <button class="win-btn wc-close" title="Kapat"><i data-icon="x" data-size="16"></i></button>
+            <button class="win-btn wc-min" data-i18n-title="win.minimize"><i data-icon="win-min" data-size="15"></i></button>
+            <button class="win-btn wc-max" data-i18n-title="win.maximize"><i data-icon="win-max" data-size="13"></i></button>
+            <button class="win-btn wc-close" data-i18n-title="common.close"><i data-icon="x" data-size="16"></i></button>
           </div>
         </header>
 
@@ -75,37 +76,37 @@
           <!-- Home -->
           <div class="page" id="page-home">
             <section class="hero">
-              <h1><span id="greeting">Merhaba</span>, <span class="accent">nereye bağlanalım?</span></h1>
-              <p class="hero-sub">Karşı tarafın ID'sini gir. Bağlantı uçtan uca şifreli ve cihazdan cihaza gider; araya sunucu girmez.</p>
+              <h1><span id="greeting" data-i18n="home.hello"></span>, <span class="accent" data-i18n="home.whereTo"></span></h1>
+              <p class="hero-sub" data-i18n="home.intro"></p>
               <div class="busy-box" id="busy-box" hidden>
                 <span class="live-dot on"></span>
                 <div class="busy-text">
-                  <strong>Şu an bağlantın var</strong>
+                  <strong data-i18n="home.busyTitle"></strong>
                   <span id="busy-peer"></span>
                 </div>
-                <button class="danger" id="busy-disconnect"><i data-icon="power" data-size="16"></i>Bağlantıyı kes</button>
+                <button class="danger" id="busy-disconnect"><i data-icon="power" data-size="16"></i><span data-i18n="common.disconnect"></span></button>
               </div>
               <div class="connect-box" id="connect-box">
                 <i data-icon="monitor" data-size="20"></i>
-                <input id="peer-id" placeholder="Uzak cihazın ID'si" autocomplete="off" spellcheck="false" />
-                <button class="primary" id="connect">Bağlan <i data-icon="arrow" data-size="16"></i></button>
+                <input id="peer-id" data-i18n-placeholder="home.peerId" autocomplete="off" spellcheck="false" />
+                <button class="primary" id="connect"><span data-i18n="home.connect"></span> <i data-icon="arrow" data-size="16"></i></button>
               </div>
-              <p class="wait" id="connect-wait" hidden>Karşı tarafın onayı bekleniyor…</p>
+              <p class="wait" id="connect-wait" hidden data-i18n="home.waiting"></p>
               <p class="error" id="connect-error" hidden></p>
               <div class="chips">
-                <button type="button" class="chip" id="chip-status"><i data-icon="globe" data-size="13"></i><span>Ağ başlatılıyor…</span></button>
-                <button type="button" class="chip" id="chip-e2e" title="Ne demek?"><i data-icon="shield" data-size="13"></i>Uçtan uca şifreli</button>
-                <button type="button" class="chip" id="chip-mode" title="Bağlantı yolunu ayarla"><i data-icon="zap" data-size="13"></i><span>Doğrudan P2P</span></button>
+                <button type="button" class="chip" id="chip-status"><i data-icon="globe" data-size="13"></i><span data-i18n="net.starting"></span></button>
+                <button type="button" class="chip" id="chip-e2e" data-i18n-title="home.whatIsIt"><i data-icon="shield" data-size="13"></i><span data-i18n="e2e.title"></span></button>
+                <button type="button" class="chip" id="chip-mode" data-i18n-title="home.routeHint"><i data-icon="zap" data-size="13"></i><span data-i18n="home.routeDirect"></span></button>
               </div>
             </section>
 
 
             <div>
               <div class="section-head">
-                <h2>Son bağlantılar</h2>
+                <h2 data-i18n="home.recent"></h2>
               </div>
               <div class="devices" id="devices"></div>
-              <p class="empty" id="devices-empty">Henüz bağlantı yok. Bağlandığın ya da sana bağlanan cihazlar burada görünür.</p>
+              <p class="empty" id="devices-empty" data-i18n="home.recentEmpty"></p>
             </div>
           </div>
 
@@ -117,12 +118,12 @@
     <div id="viewer" hidden>
       <div class="stage" id="stage" data-fit="fit">
         <canvas id="screen" tabindex="0"></canvas>
-        <div class="stage-msg" id="stage-msg">Görüntü bekleniyor…</div>
-        <div class="stage-busy" id="stage-busy" hidden><i data-icon="mouse" data-size="15"></i>Karşı taraf fareyi veya klavyeyi kullanıyor, kontrol bekliyor…</div>
+        <div class="stage-msg" id="stage-msg" data-i18n="sess.waiting"></div>
+        <div class="stage-busy" id="stage-busy" hidden><i data-icon="mouse" data-size="15"></i><span data-i18n="sess.peerBusy"></span></div>
       </div>
       <div class="pill-wrap" id="pill-wrap">
         <div class="pill" id="pill">
-          <div class="pill-peer" data-tauri-drag-region title="Sürükleyerek pencereyi taşı">
+          <div class="pill-peer" data-tauri-drag-region data-i18n-title="sess.drag">
             <span class="ring" id="v-ring"></span>
             <span class="pill-name" id="v-peer"></span>
             <span class="pill-rtt" id="v-rtt"></span>
@@ -130,161 +131,173 @@
           <span class="pill-sep"></span>
           <span class="pb status" id="v-control"><i data-icon="mouse" data-size="17"></i></span>
           <span class="pb status" id="v-audio"><i data-icon="volume" data-size="17"></i></span>
-          <select class="pill-select" id="v-monitor" title="Ekran"></select>
-          <select class="pill-select" id="v-fit" title="Görüntü boyutu">
-            <option value="fit">Sığdır</option>
-            <option value="stretch">Uzat</option>
-            <option value="original">Gerçek boyut</option>
+          <select class="pill-select" id="v-monitor" data-i18n-title="sess.screen"></select>
+          <select class="pill-select" id="v-fit" data-i18n-title="sess.fit">
+            <option value="fit" data-i18n="sess.fitFit"></option>
+            <option value="stretch" data-i18n="sess.fitStretch"></option>
+            <option value="original" data-i18n="sess.fitOriginal"></option>
           </select>
-          <button class="pb" id="v-files" title="Dosyalar: göndermek için pencereye sürükle"><i data-icon="transfer" data-size="17"></i></button>
-          <button class="pb" id="v-full" title="Tam ekran (F11)"><i data-icon="expand" data-size="17"></i></button>
-          <button class="pb" id="v-hide" title="Barı aşağı gizle"><i data-icon="hide-down" data-size="17"></i></button>
-          <button class="pb red" id="v-disconnect" title="Bağlantıyı kes"><i data-icon="power" data-size="17"></i></button>
+          <button class="pb" id="v-files" data-i18n-title="sess.files"><i data-icon="transfer" data-size="17"></i></button>
+          <button class="pb" id="v-full" data-i18n-title="sess.fullScreen"><i data-icon="expand" data-size="17"></i></button>
+          <button class="pb" id="v-hide" data-i18n-title="sess.hideBar"><i data-icon="hide-down" data-size="17"></i></button>
+          <button class="pb red" id="v-disconnect" data-i18n-title="common.disconnect"><i data-icon="power" data-size="17"></i></button>
           <span class="pill-sep"></span>
-          <button class="pb wc-min" title="Simge durumuna küçült"><i data-icon="win-min" data-size="15"></i></button>
-          <button class="pb wc-max" title="Büyüt"><i data-icon="win-max" data-size="13"></i></button>
-          <button class="pb wc-close" title="Kapat"><i data-icon="x" data-size="16"></i></button>
+          <button class="pb wc-min" data-i18n-title="win.minimize"><i data-icon="win-min" data-size="15"></i></button>
+          <button class="pb wc-max" data-i18n-title="win.maximize"><i data-icon="win-max" data-size="13"></i></button>
+          <button class="pb wc-close" data-i18n-title="common.close"><i data-icon="x" data-size="16"></i></button>
         </div>
         <div class="pill-stats" id="v-stats"></div>
       </div>
-      <button class="bar-tab in-viewer" id="v-tab" title="Barı geri aç" hidden><i data-icon="show-up" data-size="15"></i></button>
+      <button class="bar-tab in-viewer" id="v-tab" data-i18n-title="sess.showBar" hidden><i data-icon="show-up" data-size="15"></i></button>
       <aside class="float-transfers" id="float-transfers" hidden>
-        <div class="float-head"><strong>Dosyalar</strong><button class="icon-btn" id="close-float"><i data-icon="x" data-size="15"></i></button></div>
+        <div class="float-head"><strong data-i18n="set.files"></strong><button class="icon-btn" id="close-float"><i data-icon="x" data-size="15"></i></button></div>
         <ul class="transfer-list compact" id="float-list"></ul>
       </aside>
     </div>
 
-    <div id="drop-hint" class="drop-hint" hidden><i data-icon="download" data-size="34"></i>Göndermek için bırak</div>
+    <div id="drop-hint" class="drop-hint" hidden><i data-icon="download" data-size="34"></i><span data-i18n="file.drop"></span></div>
 
     <!-- Settings -->
     <dialog id="settings-dlg" class="settings-modal">
       <nav class="set-nav">
         <div class="set-nav-head">
           <img src="/logo.svg" alt="" width="26" height="26" />
-          <strong>Ayarlar</strong>
+          <strong data-i18n="side.settings"></strong>
         </div>
-        <button class="set-tab active" data-tab="device"><span class="q-icon blue"><i data-icon="monitor" data-size="15"></i></span>Cihaz</button>
-        <button class="set-tab" data-tab="security"><span class="q-icon purple"><i data-icon="shield" data-size="15"></i></span>Güvenlik</button>
-        <button class="set-tab" data-tab="media"><span class="q-icon green"><i data-icon="volume" data-size="15"></i></span>Görüntü ve ses</button>
-        <button class="set-tab" data-tab="files"><span class="q-icon amber"><i data-icon="folder" data-size="15"></i></span>Dosyalar</button>
-        <button class="set-tab" data-tab="about"><span class="q-icon gray"><i data-icon="info" data-size="15"></i></span>Hakkında</button>
+        <button class="set-tab active" data-tab="device"><span class="q-icon blue"><i data-icon="monitor" data-size="15"></i></span><span data-i18n="set.device"></span></button>
+        <button class="set-tab" data-tab="security"><span class="q-icon purple"><i data-icon="shield" data-size="15"></i></span><span data-i18n="set.security"></span></button>
+        <button class="set-tab" data-tab="media"><span class="q-icon green"><i data-icon="volume" data-size="15"></i></span><span data-i18n="set.media"></span></button>
+        <button class="set-tab" data-tab="files"><span class="q-icon amber"><i data-icon="folder" data-size="15"></i></span><span data-i18n="set.files"></span></button>
+        <button class="set-tab" data-tab="about"><span class="q-icon gray"><i data-icon="info" data-size="15"></i></span><span data-i18n="set.about"></span></button>
       </nav>
       <div class="set-body">
-        <button class="icon-btn set-close" id="s-close" title="Kapat"><i data-icon="x" data-size="18"></i></button>
+        <button class="icon-btn set-close" id="s-close" data-i18n-title="common.close"><i data-icon="x" data-size="18"></i></button>
 
         <section class="set-pane" data-pane="device">
-          <h2>Cihaz</h2>
-          <p class="pane-sub">Bağlandığın kişiler bu cihazı adıyla görür; uzun ID'yle uğraşmaz.</p>
-          <div class="set-title">Cihaz adı</div>
+          <h2 data-i18n="set.device"></h2>
+          <p class="pane-sub" data-i18n="set.deviceSub"></p>
+          <div class="set-title" data-i18n="set.deviceName"></div>
           <div class="set-group">
             <div class="set-row">
-              <div class="set-text"><strong>Windows cihaz adını kullan</strong><p>Şu an: <span id="s-system-name"></span></p></div>
+              <div class="set-text"><strong data-i18n="set.useSystemName"></strong><p><span data-i18n="set.currently"></span> <span id="s-system-name"></span></p></div>
               <label class="switch"><input type="checkbox" id="s-use-system" /><span></span></label>
             </div>
             <div class="set-row column" id="s-name-row">
-              <div class="set-text"><strong>Kendi belirlediğin ad</strong><p>Örn. Ofis bilgisayarı. En fazla 40 karakter.</p></div>
-              <input id="s-name" maxlength="40" spellcheck="false" placeholder="Cihazının adı" />
+              <div class="set-text"><strong data-i18n="set.ownName"></strong><p data-i18n="set.ownNameHint"></p></div>
+              <input id="s-name" maxlength="40" spellcheck="false" data-i18n-placeholder="set.ownNamePlaceholder" />
             </div>
           </div>
-          <p class="set-note" id="s-incognito-note" hidden>Gizli mod açık: adın şu an kimseye gösterilmiyor.</p>
+          <p class="set-note" id="s-incognito-note" hidden data-i18n="set.incognitoNote"></p>
 
-          <div class="set-title">Başlangıç</div>
+          <div class="set-title" data-i18n="set.language"></div>
           <div class="set-group">
             <div class="set-row">
-              <div class="set-text"><strong>Windows açılınca başlat</strong><p>Bilgisayar açıldığında PeerDesk arka planda başlar; sana bağlanmak isteyenler beklemez. Görev Yöneticisi'ndeki başlangıç uygulamaları listesinden de açıp kapatabilirsin.</p></div>
+              <div class="set-text"><strong data-i18n="set.uiLanguage"></strong><p data-i18n="set.uiLanguageHint"></p></div>
+              <select id="s-lang">
+                <option value="auto" data-i18n="set.langAuto"></option>
+                <option value="tr" data-i18n="set.langTr"></option>
+                <option value="en" data-i18n="set.langEn"></option>
+              </select>
+            </div>
+          </div>
+
+          <div class="set-title" data-i18n="set.startup"></div>
+          <div class="set-group">
+            <div class="set-row">
+              <div class="set-text"><strong data-i18n="set.autostart"></strong><p data-i18n="set.autostartHint"></p></div>
               <label class="switch"><input type="checkbox" id="s-autostart" /><span></span></label>
             </div>
             <div class="set-row">
-              <div class="set-text"><strong>Kapatınca arka planda çalışsın</strong><p>Pencereyi kapatınca PeerDesk saatin yanındaki simgelerde bekler, gelen istekler yine ulaşır. Tamamen kapatmak için simgeye sağ tıkla, Çık'a bas.</p></div>
+              <div class="set-text"><strong data-i18n="set.tray"></strong><p data-i18n="set.trayHint"></p></div>
               <label class="switch"><input type="checkbox" id="s-tray" /><span></span></label>
             </div>
           </div>
 
-          <div class="set-title">Kimlik</div>
+          <div class="set-title" data-i18n="set.identity"></div>
           <div class="set-group">
             <div class="set-row column">
-              <div class="set-text"><strong>ID'n</strong><p>Sana bağlanmak isteyenler bunu girer.</p></div>
+              <div class="set-text"><strong data-i18n="id.yours"></strong><p data-i18n="set.idHint"></p></div>
               <div class="id-row">
                 <code class="full-id" id="full-id">…</code>
-                <button class="ghost small" id="s-copy-id"><i data-icon="copy" data-size="14"></i>Kopyala</button>
+                <button class="ghost small" id="s-copy-id"><i data-icon="copy" data-size="14"></i><span data-i18n="common.copy"></span></button>
               </div>
             </div>
             <div class="set-row">
-              <div class="set-text"><strong>ID'yi yenile</strong><p>ID'n başkasının eline geçtiyse kullan. Eski ID tamamen geçersiz olur; ona gönderilen istekler hiçbir yere ulaşmaz.</p></div>
-              <button class="danger small" id="s-regen"><i data-icon="refresh" data-size="14"></i>Yenile</button>
+              <div class="set-text"><strong data-i18n="set.renewId"></strong><p data-i18n="set.renewIdHint"></p></div>
+              <button class="danger small" id="s-regen"><i data-icon="refresh" data-size="14"></i><span data-i18n="set.renew"></span></button>
             </div>
           </div>
         </section>
 
         <section class="set-pane" data-pane="security" hidden>
-          <h2>Güvenlik</h2>
-          <p class="pane-sub">Kimin istek atabileceği, kimin onaysız girebileceği ve bağlantının hangi yoldan gideceği.</p>
-          <div class="set-title">Gelen istekler</div>
+          <h2 data-i18n="set.security"></h2>
+          <p class="pane-sub" data-i18n="set.securitySub"></p>
+          <div class="set-title" data-i18n="set.incoming"></div>
           <div class="set-group">
             <div class="set-row">
-              <div class="set-text"><strong>Kısıtlı istek modu</strong><p>Sadece daha önce bağlandığın ya da listene eklediğin cihazlar istek atabilir. Diğerlerinin isteği sana sorulmadan reddedilir.</p></div>
+              <div class="set-text"><strong data-i18n="set.restricted"></strong><p data-i18n="set.restrictedHint"></p></div>
               <label class="switch"><input type="checkbox" id="s-restricted" /><span></span></label>
             </div>
           </div>
-          <div class="set-title">Gözetimsiz erişim</div>
+          <div class="set-title" data-i18n="set.unattended"></div>
           <div class="set-group">
             <div class="set-row">
-              <div class="set-text"><strong>Seçtiğim cihazlar onaysız bağlanabilsin</strong><p>Bilgisayarın başında kimse yokken de bağlanabilmen için. Sadece aşağıdaki cihazlar, sadece izin verdiğin şeylerle girer; diğer herkes yine onay ister. Cihaz eklemek için ana sayfada cihazın kalemine bas.</p></div>
+              <div class="set-text"><strong data-i18n="set.unattendedSwitch"></strong><p data-i18n="set.unattendedHint"></p></div>
               <label class="switch"><input type="checkbox" id="s-unattended" /><span></span></label>
             </div>
             <div class="set-row column">
               <ul class="ua-list" id="s-ua-list"></ul>
-              <p class="set-row-empty" id="s-ua-empty">Henüz onaysız bağlanabilen cihaz yok.</p>
+              <p class="set-row-empty" id="s-ua-empty" data-i18n="set.unattendedEmpty"></p>
             </div>
           </div>
-          <div class="set-title">Ağ</div>
+          <div class="set-title" data-i18n="set.network"></div>
           <div class="set-group">
             <div class="set-row">
-              <div class="set-text"><strong>IP adresimi hiç gösterme</strong><p>Kabul ettiğin kişi bile IP adresini göremez; bağlantı hep sunucu üzerinden geçer. Görüntü biraz daha yavaş olabilir. Kapalıyken de IP adresin sen kabul etmeden kimseye gitmez.</p></div>
+              <div class="set-text"><strong data-i18n="set.private"></strong><p data-i18n="set.privateHint"></p></div>
               <label class="switch"><input type="checkbox" id="s-private" /><span></span></label>
             </div>
             <div class="set-row column">
-              <div class="set-text"><strong>Kendi sunucun</strong><p>Boş bırakılırsa ücretsiz genel sunucular kullanılır.</p></div>
-              <input id="s-relay" placeholder="https://relay.ornek.com" spellcheck="false" />
+              <div class="set-text"><strong data-i18n="set.relay"></strong><p data-i18n="set.relayHint"></p></div>
+              <input id="s-relay" data-i18n-placeholder="set.relayPlaceholder" spellcheck="false" />
             </div>
           </div>
         </section>
 
         <section class="set-pane" data-pane="media" hidden>
-          <h2>Görüntü ve ses</h2>
-          <p class="pane-sub">Başka bir cihazı izlerken geçerli olur.</p>
+          <h2 data-i18n="set.media"></h2>
+          <p class="pane-sub" data-i18n="set.mediaSub"></p>
           <div class="set-group">
             <div class="set-row">
-              <div class="set-text"><strong>Ekran kartıyla kodla</strong><p>Karşı taraf görüntüyü ekran kartıyla sıkıştırır: daha az işlemci, daha akıcı.</p></div>
+              <div class="set-text"><strong data-i18n="set.gpu"></strong><p data-i18n="set.gpuHint"></p></div>
               <label class="switch"><input type="checkbox" id="s-gpu" /><span></span></label>
             </div>
             <div class="set-row">
-              <div class="set-text"><strong>Sesi aktar</strong><p>İzlediğin bilgisayarın sesi sende çalar.</p></div>
+              <div class="set-text"><strong data-i18n="set.audio"></strong><p data-i18n="set.audioHint"></p></div>
               <label class="switch"><input type="checkbox" id="s-audio" /><span></span></label>
             </div>
           </div>
         </section>
 
         <section class="set-pane" data-pane="files" hidden>
-          <h2>Dosyalar</h2>
-          <p class="pane-sub">Gelen ve giden dosya aktarımları.</p>
+          <h2 data-i18n="set.files"></h2>
+          <p class="pane-sub" data-i18n="set.filesSub"></p>
           <div class="set-group">
             <div class="set-row column">
-              <div class="set-text"><strong>İndirme klasörü</strong><p>Boş bırakılırsa İndirilenler\PeerDesk.</p></div>
+              <div class="set-text"><strong data-i18n="set.downloads"></strong><p data-i18n="set.downloadsHint"></p></div>
               <div class="row">
                 <input id="s-downloads" spellcheck="false" />
-                <button class="ghost" id="s-open-downloads">Aç</button>
+                <button class="ghost" id="s-open-downloads" data-i18n="common.open"></button>
               </div>
             </div>
             <div class="set-row">
-              <div class="set-text"><strong>Yükleme sınırı</strong><p>Mbit/s. 0 = sınırsız.</p></div>
+              <div class="set-text"><strong data-i18n="set.uploadLimit"></strong><p data-i18n="set.uploadLimitHint"></p></div>
               <input id="s-upload" type="number" min="0" step="1" class="narrow" />
             </div>
           </div>
         </section>
 
         <section class="set-pane" data-pane="about" hidden>
-          <h2>Hakkında</h2>
+          <h2 data-i18n="set.about"></h2>
           <div class="set-group about">
             <img src="/logo.svg" alt="" width="52" height="52" />
             <div>
@@ -292,11 +305,11 @@
               <p id="version"></p>
             </div>
           </div>
-          <p class="pane-sub">Açık kaynaklı uzak masaüstü ve dosya aktarımı. Bağlantılar uçtan uca şifreli. AGPL-3.0 lisanslı.</p>
+          <p class="pane-sub" data-i18n="set.aboutText"></p>
           <div class="set-group">
             <div class="set-row">
-              <div class="set-text"><strong>Yenilikler</strong><p>Bu sürümde neler değişti.</p></div>
-              <button class="ghost small" id="s-whats-new"><i data-icon="sparkle" data-size="14"></i>Göster</button>
+              <div class="set-text"><strong data-i18n="common.whatsNew"></strong><p data-i18n="set.whatsNewHint"></p></div>
+              <button class="ghost small" id="s-whats-new"><i data-icon="sparkle" data-size="14"></i><span data-i18n="common.show"></span></button>
             </div>
           </div>
         </section>
@@ -307,32 +320,32 @@
     <!-- First start (and the update that brought names): how others see this device. -->
     <dialog id="name-dlg" class="name-dlg">
       <div class="dlg-icon tint-blue"><i data-icon="monitor"></i></div>
-      <h2>Bu cihaza bir ad ver</h2>
-      <p class="muted">Bağlandığın kişiler, bağlantı isteklerinde ve geçmişte uzun ID yerine bu adı görür. Sonra Ayarlar'dan değiştirebilirsin.</p>
+      <h2 data-i18n="name.title"></h2>
+      <p class="muted" data-i18n="name.text"></p>
       <div class="set-group">
         <div class="set-row">
-          <div class="set-text"><strong>Windows cihaz adını kullan</strong><p id="n-system"></p></div>
+          <div class="set-text"><strong data-i18n="set.useSystemName"></strong><p id="n-system"></p></div>
           <label class="switch"><input type="checkbox" id="n-use-system" checked /><span></span></label>
         </div>
         <div class="set-row column" id="n-name-row" hidden>
-          <div class="set-text"><strong>Kendi belirlediğin ad</strong></div>
-          <input id="n-name" maxlength="40" spellcheck="false" placeholder="Örn. Ofis bilgisayarı" />
+          <div class="set-text"><strong data-i18n="set.ownName"></strong></div>
+          <input id="n-name" maxlength="40" spellcheck="false" data-i18n-placeholder="name.placeholder" />
         </div>
       </div>
       <p class="error" id="n-error" hidden></p>
       <div class="actions">
-        <button class="primary" id="n-save">Devam</button>
+        <button class="primary" id="n-save" data-i18n="common.continue"></button>
       </div>
     </dialog>
 
     <!-- "End-to-end encrypted" chip on the home page -->
     <dialog id="e2e-dlg">
       <div class="dlg-icon tint-purple"><i data-icon="shield"></i></div>
-      <h2>Uçtan uca şifreli</h2>
-      <p class="muted">Görüntü, ses, fare ve klavye, dosyalar ve pano iki cihaz arasında şifreli gider. Bağlantı aradaki sunucudan geçse bile sunucu içeriği göremez.</p>
-      <p class="muted">ID'n cihazının şifreleme anahtarına bağlıdır. Bir ID'ye bağlandığında gerçekten o cihaza bağlanırsın; araya kimse giremez.</p>
+      <h2 data-i18n="e2e.title"></h2>
+      <p class="muted" data-i18n="e2e.text"></p>
+      <p class="muted" data-i18n="e2e.idText"></p>
       <div class="actions">
-        <button class="primary" id="e2e-ok">Tamam</button>
+        <button class="primary" id="e2e-ok" data-i18n="common.ok"></button>
       </div>
     </dialog>
 
@@ -341,7 +354,7 @@
       <h2 id="c-title"></h2>
       <p class="muted" id="c-text"></p>
       <div class="actions">
-        <button class="ghost" id="c-cancel">Vazgeç</button>
+        <button class="ghost" id="c-cancel" data-i18n="common.cancel"></button>
         <button class="danger" id="c-ok"></button>
       </div>
     </dialog>
@@ -355,67 +368,67 @@
           <span class="req-meta"><span class="req-known" id="in-known"></span><code id="in-id"></code></span>
         </div>
       </div>
-      <p class="req-text">bu cihaza bağlanmak ve ekranını görmek istiyor. Başka neye izin vereceğini seç:</p>
+      <p class="req-text" data-i18n="req.text"></p>
       <div class="tiles">
         <button class="tile" data-perm="control">
           <span class="tile-icons"><i data-icon="mouse" data-size="20"></i><i data-icon="keyboard" data-size="20"></i></span>
-          <strong>Fare ve klavye</strong><small>Bilgisayarını kontrol edebilir</small>
+          <strong data-i18n="perm.control"></strong><small data-i18n="req.controlHint"></small>
           <span class="tick"><i data-icon="check" data-size="13"></i></span>
         </button>
         <button class="tile" data-perm="file_transfer">
           <span class="tile-icons"><i data-icon="folder" data-size="20"></i></span>
-          <strong>Dosya aktarımı</strong><small>Dosya gönderip alabilir</small>
+          <strong data-i18n="perm.files"></strong><small data-i18n="req.filesHint"></small>
           <span class="tick"><i data-icon="check" data-size="13"></i></span>
         </button>
         <button class="tile" data-perm="clipboard">
           <span class="tile-icons"><i data-icon="clipboard" data-size="20"></i></span>
-          <strong>Kopyala / yapıştır</strong><small>Kopyalanan yazı paylaşılır</small>
+          <strong data-i18n="perm.clipboard"></strong><small data-i18n="req.clipboardHint"></small>
           <span class="tick"><i data-icon="check" data-size="13"></i></span>
         </button>
         <button class="tile" data-perm="audio">
           <span class="tile-icons"><i data-icon="volume" data-size="20"></i></span>
-          <strong>Ses</strong><small>Bilgisayarının sesini duyar</small>
+          <strong data-i18n="perm.audio"></strong><small data-i18n="req.audioHint"></small>
           <span class="tick"><i data-icon="check" data-size="13"></i></span>
         </button>
       </div>
       <div class="actions">
-        <button class="ghost" id="in-reject">Reddet</button>
-        <button class="primary" id="in-accept">Kabul et</button>
+        <button class="ghost" id="in-reject" data-i18n="common.decline"></button>
+        <button class="primary" id="in-accept" data-i18n="common.accept"></button>
       </div>
     </dialog>
 
     <dialog id="device-dlg">
-      <h2 id="d-title">Cihaz ekle</h2>
+      <h2 id="d-title" data-i18n="dev.add"></h2>
       <p class="muted small" id="d-remote" hidden></p>
-      <label for="d-name">İsim</label>
-      <input id="d-name" placeholder="Örn. Annemin bilgisayarı" />
+      <label for="d-name" data-i18n="dev.name"></label>
+      <input id="d-name" data-i18n-placeholder="dev.namePlaceholder" />
       <label for="d-id">ID</label>
       <input id="d-id" spellcheck="false" />
       <div class="ua-box">
-        <label class="ua-head"><input type="checkbox" id="d-ua" /> Onaysız bağlanabilsin <span class="muted">(gözetimsiz erişim)</span></label>
+        <label class="ua-head"><input type="checkbox" id="d-ua" /> <span data-i18n="dev.mayConnectUnattended"></span> <span class="muted" data-i18n="dev.unattendedAccess"></span></label>
         <div class="ua-perms" id="d-ua-perms">
-          <label><input type="checkbox" data-ua="control" /> Fare ve klavye</label>
-          <label><input type="checkbox" data-ua="file_transfer" /> Dosya aktarımı</label>
-          <label><input type="checkbox" data-ua="clipboard" /> Kopyala / yapıştır</label>
-          <label><input type="checkbox" data-ua="audio" /> Ses</label>
+          <label><input type="checkbox" data-ua="control" /> <span data-i18n="perm.control"></span></label>
+          <label><input type="checkbox" data-ua="file_transfer" /> <span data-i18n="perm.files"></span></label>
+          <label><input type="checkbox" data-ua="clipboard" /> <span data-i18n="perm.clipboard"></span></label>
+          <label><input type="checkbox" data-ua="audio" /> <span data-i18n="perm.audio"></span></label>
         </div>
         <p class="muted small" id="d-ua-note"></p>
       </div>
       <p class="error" id="d-error" hidden></p>
       <div class="actions">
-        <button class="ghost" id="d-cancel">Vazgeç</button>
-        <button class="primary" id="d-save">Kaydet</button>
+        <button class="ghost" id="d-cancel" data-i18n="common.cancel"></button>
+        <button class="primary" id="d-save" data-i18n="common.save"></button>
       </div>
     </dialog>
 
     <dialog id="file-dlg">
       <div class="dlg-icon tint-blue"><i data-icon="download"></i></div>
-      <h2>Dosya geliyor</h2>
+      <h2 data-i18n="file.incoming"></h2>
       <p class="muted" id="f-summary"></p>
       <ul class="file-names" id="f-names"></ul>
       <div class="actions">
-        <button class="ghost" id="f-reject">Reddet</button>
-        <button class="primary" id="f-accept">Kabul et</button>
+        <button class="ghost" id="f-reject" data-i18n="common.decline"></button>
+        <button class="primary" id="f-accept" data-i18n="common.accept"></button>
       </div>
     </dialog>
 
@@ -423,31 +436,31 @@
       <div class="lm-head">
         <div class="dlg-icon tint-blue"><i data-icon="transfer"></i></div>
         <div class="lm-title">
-          <h2>Aktarılan dosyalar</h2>
-          <p class="muted small">Gönderdiğin ve aldığın dosyalar. Alınanlar indirme klasörüne kaydedilir.</p>
+          <h2 data-i18n="transfers.title"></h2>
+          <p class="muted small" data-i18n="file.listHint"></p>
         </div>
-        <button class="icon-btn" id="td-close" title="Kapat"><i data-icon="x" data-size="18"></i></button>
+        <button class="icon-btn" id="td-close" data-i18n-title="common.close"><i data-icon="x" data-size="18"></i></button>
       </div>
       <ul class="transfer-list td-list" id="td-list"></ul>
-      <p class="empty td-empty" id="td-empty">Henüz dosya aktarımı yok. Bağlantı sırasında dosyaları pencereye sürükleyerek gönderebilirsin.</p>
+      <p class="empty td-empty" id="td-empty" data-i18n="file.listEmpty"></p>
       <div class="actions">
-        <button class="ghost" id="td-clear"><i data-icon="trash" data-size="15"></i>Geçmişi temizle</button>
+        <button class="ghost" id="td-clear"><i data-icon="trash" data-size="15"></i><span data-i18n="file.clearHistory"></span></button>
         <span class="tb-fill"></span>
-        <button class="ghost" id="td-open"><i data-icon="folder" data-size="15"></i>İndirme klasörü</button>
+        <button class="ghost" id="td-open"><i data-icon="folder" data-size="15"></i><span data-i18n="set.downloads"></span></button>
       </div>
     </dialog>
 
     <dialog id="update-dlg" class="update-dlg">
       <div class="dlg-icon tint-purple"><i data-icon="sparkle"></i></div>
-      <h2 id="up-title">Güncelleme geldi</h2>
+      <h2 id="up-title" data-i18n="up.available"></h2>
       <p class="muted" id="up-sub"></p>
-      <div class="up-notes-head" id="up-notes-head">Yenilikler</div>
+      <div class="up-notes-head" id="up-notes-head" data-i18n="common.whatsNew"></div>
       <ul class="up-notes" id="up-notes"></ul>
       <div class="up-progress" id="up-progress" hidden><div class="bar"><div id="up-bar"></div></div><span id="up-status"></span></div>
       <p class="error" id="up-error" hidden></p>
       <div class="actions">
-        <button class="ghost" id="up-later">Sonra</button>
-        <button class="primary" id="up-install"><i data-icon="download" data-size="16"></i>Şimdi güncelle</button>
+        <button class="ghost" id="up-later" data-i18n="up.later"></button>
+        <button class="primary" id="up-install"><i data-icon="download" data-size="16"></i><span data-i18n="up.now"></span></button>
       </div>
     </dialog>
     <div id="toasts" class="toasts"></div>

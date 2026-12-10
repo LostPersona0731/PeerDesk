@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { initLang, locale, pickLang, setLang, t, tSaved, type Key } from "./i18n";
 import { hydrateIcons, icon } from "./icons";
 import { barName } from "./names";
 import { checkForUpdate, showWhatsNew } from "./update";
@@ -42,6 +43,8 @@ interface Settings {
   audio: boolean;
   upload_limit_mbps: number;
   downloads_dir: string;
+  /** "auto" (the system's language), "tr" or "en". */
+  language: string;
   devices: Device[];
 }
 interface NodeInfo {
@@ -53,6 +56,9 @@ interface AppInfo {
   protocol_version: number;
   first_run: boolean;
   system_name: string;
+  /** "tr" when Windows is in Turkish, otherwise "en". */
+  system_lang: string;
+  /** This version's notes, in the language in use. */
   notes: string[];
 }
 interface SessionInfo {
@@ -96,6 +102,7 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySe
 const input = (sel: string) => $<HTMLInputElement>(sel);
 const win = getCurrentWindow();
 hydrateIcons();
+initLang();
 
 function toast(text: string, ms = 3500) {
   const el = document.createElement("div");
@@ -138,27 +145,32 @@ function myName() {
 }
 
 function ago(secs: number) {
-  if (!secs) return "Hiç bağlanılmadı";
+  if (!secs) return t("dev.never");
   const d = Date.now() / 1000 - secs;
-  if (d < 60) return "Az önce";
-  if (d < 3600) return `${Math.floor(d / 60)} dakika önce`;
-  if (d < 86400) return `${Math.floor(d / 3600)} saat önce`;
-  if (d < 86400 * 30) return `${Math.floor(d / 86400)} gün önce`;
-  return new Date(secs * 1000).toLocaleDateString("tr-TR");
+  if (d < 60) return t("dev.justNow");
+  if (d < 3600) return t("dev.minutesAgo", { n: Math.floor(d / 60) });
+  if (d < 86400) return t("dev.hoursAgo", { n: Math.floor(d / 3600) });
+  if (d < 86400 * 30) return t("dev.daysAgo", { n: Math.floor(d / 86400) });
+  return new Date(secs * 1000).toLocaleDateString(locale());
 }
 
 function greeting() {
   const h = new Date().getHours();
-  return h < 5 ? "İyi geceler" : h < 12 ? "Günaydın" : h < 18 ? "İyi günler" : h < 23 ? "İyi akşamlar" : "İyi geceler";
+  return t(h < 5 ? "home.lateNight" : h < 12 ? "home.goodMorning" : h < 18 ? "home.goodAfternoon" : h < 23 ? "home.goodEvening" : "home.lateNight");
 }
 
-const ERRORS: Record<string, string> = {
-  declined: "Karşı taraf isteği reddetti.",
-  rate_limited: "Çok fazla deneme. Biraz sonra tekrar dene.",
-  incompatible: "Karşı tarafın PeerDesk sürümü uyumsuz. İkiniz de güncelleyin.",
-  not_allowed: "Karşı taraf sadece tanıdığı cihazlardan istek kabul ediyor.",
-  "already connected": "Zaten bir bağlantı açık.",
+const ERRORS: Record<string, Key> = {
+  declined: "conn.declined",
+  rate_limited: "conn.rateLimited",
+  incompatible: "conn.incompatible",
+  not_allowed: "conn.notAllowed",
+  "already connected": "conn.alreadyOpen",
 };
+
+/** A known error code from the Rust side, worded for people. */
+function errorText(code: string): string | undefined {
+  return Object.hasOwn(ERRORS, code) ? t(ERRORS[code]) : undefined;
+}
 
 // ----- state -----
 
@@ -180,7 +192,9 @@ function renderHome() {
   $("#connect-box").hidden = host;
   $("#busy-box").hidden = !host;
   if (host) {
-    $("#busy-peer").textContent = `${nameOf(session!.peer, session!.peer_name)} bu cihaza bağlı. İzinleri ekranın üstündeki çubuktan yönetebilirsin.`;
+    $("#busy-peer").textContent = t("home.busyText", {
+      name: nameOf(session!.peer, session!.peer_name),
+    });
     $("#connect-error").hidden = true;
   }
   $("#greeting").textContent = greeting();
@@ -194,7 +208,7 @@ async function syncMaximized() {
   const max = await win.isMaximized().catch(() => false);
   for (const b of document.querySelectorAll<HTMLElement>(".wc-max")) {
     b.innerHTML = icon(max ? "win-restore" : "win-max", 13);
-    b.title = max ? "Önceki boyut" : "Büyüt";
+    b.title = t(max ? "win.restore" : "win.maximize");
   }
 }
 win.onResized(syncMaximized);
@@ -209,7 +223,7 @@ $("#scrim").onclick = closeSide;
 
 function renderNode() {
   const online = !!node?.online;
-  const text = !node ? "Ağ başlatılıyor…" : online ? "Bağlantıya hazır" : "Çevrimdışı";
+  const text = t(!node ? "net.starting" : online ? "net.ready" : "net.offline");
   const side = $("#net-status");
   side.classList.toggle("online", online);
   side.classList.toggle("offline", !!node && !online);
@@ -218,11 +232,11 @@ function renderNode() {
   chip.classList.toggle("ok", online);
   chip.classList.toggle("warn", !!node && !online);
   chip.querySelector("span")!.textContent = text;
-  chip.title = !node ? "" : online ? "Ağ durumu" : "Yeniden bağlanmak için tıkla";
+  chip.title = !node ? "" : t(online ? "net.status" : "net.clickToReconnect");
 
   const id = node?.id ?? "…";
   $("#my-id").textContent = node ? shortId(id) : "…";
-  $("#copy-id").title = node ? `${id}\nKopyalamak için tıkla` : "";
+  $("#copy-id").title = node ? `${id}\n${t("id.clickToCopy")}` : "";
   $("#full-id").textContent = id;
 }
 
@@ -230,30 +244,38 @@ function renderNode() {
 function renderPrivacy() {
   const name = myName();
   input("#q-incognito").checked = settings.incognito;
-  $("#incognito-text").textContent = settings.incognito ? "Açık, adın gizli" : `Kapalı, adın: ${name ?? "yok"}`;
-  $("#my-name").textContent = settings.incognito ? "gizli" : (name ?? "");
+  $("#incognito-text").textContent = settings.incognito
+    ? t("privacy.onNameHidden")
+    : t("privacy.offName", { name: name ?? t("privacy.noName") });
+  $("#my-name").textContent = settings.incognito ? t("privacy.hidden") : (name ?? "");
   $("#my-name").classList.toggle("off", settings.incognito);
   const ip = settings.private_mode;
   $("#chip-mode").classList.toggle("private", ip);
-  $("#chip-mode").querySelector("span")!.textContent = ip ? "IP adresi hep gizli" : "Doğrudan P2P";
+  $("#chip-mode").querySelector("span")!.textContent = t(ip ? "home.routeHidden" : "home.routeDirect");
 }
 
 async function copyId(label?: HTMLElement) {
   if (!node) return;
   await navigator.clipboard.writeText(node.id);
-  if (!label) return toast("ID kopyalandı.", 1800);
+  if (!label) return toast(t("id.copiedToast"), 1800);
   const card = $("#copy-id");
   card.classList.add("copied");
-  label.textContent = "Kopyalandı";
+  label.textContent = t("id.copied");
   setTimeout(() => {
     card.classList.remove("copied");
-    label.textContent = "ID'n";
+    label.textContent = t("id.yours");
   }, 1500);
 }
 $("#copy-id").onclick = () => copyId($("#id-label-text"));
 input("#q-incognito").onchange = async () => {
   await saveSettings({ incognito: input("#q-incognito").checked });
-  toast(settings.incognito ? "Gizli mod açık: cihaz adın kimseye gösterilmeyecek." : "Gizli mod kapandı: cihaz adın görünür.");
+  toast(
+    t(
+      settings.incognito
+        ? "privacy.incognitoOn"
+        : "privacy.incognitoOff",
+    ),
+  );
 };
 
 // ----- home chips -----
@@ -261,28 +283,30 @@ input("#q-incognito").onchange = async () => {
 let reconnecting = false;
 /** Network chip: offline, try again; online, say what "ready" means. */
 $("#chip-status").onclick = async () => {
-  if (!node) return toast("Ağ başlatılıyor, birazdan hazır olur.");
+  if (!node) return toast(t("net.startingToast"));
   if (node.online) {
     // Devices with unattended access get in without a question.
     const unasked = settings.unattended && settings.devices.some((d) => d.unattended);
     const who = settings.restricted
-      ? "Kısıtlı mod açık: sadece listendeki cihazlar istek gönderebilir." +
-        (unasked ? " Onaysız erişim verdiğin cihazlar sormadan bağlanabilir." : "")
-      : "ID'ni bilenler sana istek gönderebilir; " +
-        (unasked ? "onaysız erişim verdiğin cihazlar dışında " : "") +
-        "her isteği sen onaylarsın.";
-    return toast(`Ağa bağlısın. ${who}`, 6000);
+      ? t("net.restrictedOn") +
+        (unasked ? " " + t("net.unattendedNote") : "")
+      : t(
+          unasked
+            ? "net.anyoneMayAskExceptUnattended"
+            : "net.anyoneMayAsk",
+        );
+    return toast(`${t("net.online")} ${who}`, 6000);
   }
   // Restarting the network would drop the open connection.
-  if (session) return toast("Bağlantı sürerken ağ yeniden başlatılamaz.");
+  if (session) return toast(t("net.cantRestartInSession"));
   if (reconnecting) return;
   reconnecting = true;
-  $("#chip-status").querySelector("span")!.textContent = "Yeniden bağlanılıyor…";
+  $("#chip-status").querySelector("span")!.textContent = t("net.reconnecting");
   try {
     node = await invoke<NodeInfo>("start_node");
-    toast(node.online ? "Ağa yeniden bağlandın." : "Hâlâ çevrimdışı. İnternet bağlantını kontrol et.");
+    toast(t(node.online ? "net.backOnline" : "net.stillOffline"));
   } catch (e) {
-    toast(`Ağ başlatılamadı: ${e}`);
+    toast(t("net.startFailed", { e: String(e) }));
   } finally {
     reconnecting = false;
     renderNode();
@@ -325,11 +349,11 @@ function renderDevices() {
     el.innerHTML = `
       <div class="dev-icon">${icon("monitor", 18)}</div>
       <div class="dev-text"><strong></strong><small></small></div>
-      ${d.unattended ? `<span class="ua-badge ${settings.unattended ? "" : "off"}" title="${settings.unattended ? "Onaysız bağlanabilir" : "Onaysız erişim izni var; gözetimsiz erişim Ayarlar'da kapalı"}">${icon("shield", 15)}</span>` : ""}
+      ${d.unattended ? `<span class="ua-badge ${settings.unattended ? "" : "off"}" title="${t(settings.unattended ? "dev.unattended" : "dev.unattendedButOff")}">${icon("shield", 15)}</span>` : ""}
       <div class="dev-actions">
-        <button class="icon-btn" data-act="edit" title="Ad ve onaysız erişim">${icon("pencil", 15)}</button>
-        <button class="icon-btn" data-act="remove" title="Listeden kaldır">${icon("x", 15)}</button>
-        <button class="icon-btn pin ${d.pinned ? "on" : ""}" data-act="pin" title="${d.pinned ? "Sabitlemeyi kaldır" : "Sabitle"}">${icon("pin", 16)}</button>
+        <button class="icon-btn" data-act="edit" title="${t("dev.edit")}">${icon("pencil", 15)}</button>
+        <button class="icon-btn" data-act="remove" title="${t("dev.remove")}">${icon("x", 15)}</button>
+        <button class="icon-btn pin ${d.pinned ? "on" : ""}" data-act="pin" title="${t(d.pinned ? "dev.unpin" : "dev.pin")}">${icon("pin", 16)}</button>
       </div>`;
     const named = d.name || d.remote_name;
     el.querySelector("strong")!.textContent = named || shortId(d.id);
@@ -353,7 +377,7 @@ function renderDevices() {
     const b = document.createElement("button");
     b.innerHTML = `${icon("monitor", 15)}<span></span>`;
     b.querySelector("span")!.textContent = nameOf(d.id);
-    b.title = `${d.id}\nBağlanmak için tıkla`;
+    b.title = `${d.id}\n${t("dev.clickToConnect")}`;
     b.onclick = () => {
       closeSide();
       connectTo(d.id);
@@ -383,13 +407,13 @@ async function removeDevice(id: string) {
 
 function editDevice(d?: Device) {
   const dlg = $<HTMLDialogElement>("#device-dlg");
-  $("#d-title").textContent = d ? "Cihaz ayarları" : "Cihaz ekle";
+  $("#d-title").textContent = t(d ? "dev.settings" : "dev.add");
   input("#d-name").value = d?.name ?? "";
   // Our name for it wins; empty falls back to the name the device gave.
-  input("#d-name").placeholder = d?.remote_name || "Örn. Annemin bilgisayarı";
+  input("#d-name").placeholder = d?.remote_name || t("dev.namePlaceholder");
   $("#d-remote").hidden = !d?.remote_name;
   $("#d-remote").textContent = d?.remote_name
-    ? `Cihazın kendi adı: ${d.remote_name}. Boş bırakırsan bu ad görünür.`
+    ? t("dev.ownName", { name: d.remote_name })
     : "";
   input("#d-id").value = d?.id ?? input("#peer-id").value.trim();
   input("#d-id").disabled = !!d;
@@ -403,10 +427,10 @@ function editDevice(d?: Device) {
     if (ua && !d?.unattended) {
       dlg.close();
       const ok = await confirmAction(
-        "Onaysız erişim verilsin mi?",
-        "Bu cihaz, sen bilgisayarın başında değilken de sorulmadan bağlanabilecek. Sadece güvendiğin kendi cihazların için aç." +
-          (settings.unattended ? "" : " Çalışması için Ayarlar > Güvenlik'te gözetimsiz erişimi de açmalısın."),
-        "Onaysız erişim ver",
+        t("dev.confirmTitle"),
+        t("dev.confirmText") +
+          (settings.unattended ? "" : " " + t("dev.confirmAlsoSwitch")),
+        t("dev.confirmOk"),
       );
       dlg.showModal();
       if (!ok) return;
@@ -424,7 +448,7 @@ function editDevice(d?: Device) {
       renderDevices();
       dlg.close();
     } catch {
-      $("#d-error").textContent = "Bu geçerli bir PeerDesk ID'si değil.";
+      $("#d-error").textContent = t("dev.invalidId");
       $("#d-error").hidden = false;
     }
   };
@@ -445,11 +469,13 @@ function syncUnattendedBox() {
   const on = input("#d-ua").checked;
   $("#d-ua-perms").classList.toggle("disabled", !on);
   for (const b of uaBoxes()) b.disabled = !on;
-  $("#d-ua-note").textContent = !on
-    ? "Kapalı: bu cihaz her seferinde onay ister."
-    : settings.unattended
-      ? "Ekranını her zaman görebilir; işaretlediklerini de onaysız kullanır."
-      : "Gözetimsiz erişim Ayarlar > Güvenlik'te kapalı; açana kadar bu cihaz da onay ister.";
+  $("#d-ua-note").textContent = t(
+    !on
+      ? "dev.uaOff"
+      : settings.unattended
+        ? "dev.uaOn"
+        : "dev.uaMasterOff",
+  );
 }
 input("#d-ua").onchange = syncUnattendedBox;
 function readUnattended(): Permissions | null {
@@ -459,11 +485,11 @@ function readUnattended(): Permissions | null {
   return p;
 }
 
-const PERM_SHORT: [keyof Permissions, string][] = [
-  ["control", "kontrol"],
-  ["file_transfer", "dosya"],
-  ["clipboard", "pano"],
-  ["audio", "ses"],
+const PERM_SHORT: [keyof Permissions, Key][] = [
+  ["control", "ua.control"],
+  ["file_transfer", "ua.files"],
+  ["clipboard", "ua.clipboard"],
+  ["audio", "ua.audio"],
 ];
 function renderUnattendedList() {
   const list = $("#s-ua-list");
@@ -472,10 +498,10 @@ function renderUnattendedList() {
   $("#s-ua-empty").hidden = devices.length > 0;
   for (const d of devices) {
     const li = document.createElement("li");
-    li.innerHTML = `${icon("monitor", 15)}<div class="ua-text"><strong></strong><small></small></div><button class="ghost small">Kaldır</button>`;
+    li.innerHTML = `${icon("monitor", 15)}<div class="ua-text"><strong></strong><small></small></div><button class="ghost small">${t("common.remove")}</button>`;
     li.querySelector("strong")!.textContent = nameOf(d.id);
-    const perms = PERM_SHORT.filter(([k]) => d.unattended![k]).map(([, v]) => v);
-    li.querySelector("small")!.textContent = `ekran${perms.length ? ", " + perms.join(", ") : ""}`;
+    const perms = PERM_SHORT.filter(([k]) => d.unattended![k]).map(([, v]) => t(v));
+    li.querySelector("small")!.textContent = [t("ua.screen"), ...perms].join(", ");
     li.title = d.id;
     li.querySelector("button")!.onclick = async () => {
       settings.devices = await invoke<Device[]>("set_unattended", { id: d.id, permissions: null });
@@ -487,7 +513,7 @@ function renderUnattendedList() {
 }
 
 listen<string>("unattended-session", ({ payload }) => {
-  toast(`${nameOf(payload)} onaysız bağlandı (gözetimsiz erişim).`, 6000);
+  toast(t("dev.connectedUnattended", { name: nameOf(payload) }), 6000);
 });
 $("#d-cancel").onclick = () => $<HTMLDialogElement>("#device-dlg").close();
 
@@ -501,7 +527,7 @@ listen<Device[]>("devices", ({ payload }) => {
 let connecting = false;
 
 function connectTo(id: string) {
-  if (session) return toast("Zaten bir bağlantı açık.");
+  if (session) return toast(t("conn.alreadyOpen"));
   input("#peer-id").value = id;
   connect(id);
 }
@@ -511,19 +537,19 @@ async function connect(peer: string) {
   const errEl = $("#connect-error");
   errEl.hidden = true;
   if (connecting) {
-    // The button reads "Vazgeç" while waiting.
+    // The button reads "Cancel" while waiting.
     invoke("cancel_connect").catch(() => {});
     return;
   }
   if (!peer) return;
   if (peer === node?.id) {
-    errEl.textContent = "Bu senin kendi ID'n.";
+    errEl.textContent = t("conn.ownId");
     errEl.hidden = false;
     return;
   }
   connecting = true;
   const btn = $<HTMLButtonElement>("#connect");
-  btn.textContent = "Vazgeç";
+  btn.textContent = t("common.cancel");
   btn.classList.replace("primary", "ghost");
   $("#connect-wait").hidden = false;
   try {
@@ -531,22 +557,22 @@ async function connect(peer: string) {
   } catch (e) {
     const code = String(e);
     if (code === "cancelled") {
-      toast("Bağlantı isteği iptal edildi.");
+      toast(t("conn.cancelled"));
     } else {
       errEl.textContent =
-        ERRORS[code] ??
+        errorText(code) ??
         (code.startsWith("could not connect")
-          ? "Cihaza ulaşılamadı. ID'yi kontrol et; karşı tarafta PeerDesk açık olmalı."
+          ? t("conn.unreachable")
           : code.startsWith("invalid PeerDesk ID")
-            ? "Bu geçerli bir PeerDesk ID'si değil."
-            : `Bağlanılamadı: ${code}`);
+            ? t("dev.invalidId")
+            : t("conn.failed", { e: code }));
       errEl.hidden = false;
     }
   } finally {
     connecting = false;
     $("#connect-wait").hidden = true;
     btn.classList.replace("ghost", "primary");
-    btn.innerHTML = `Bağlan ${icon("arrow", 16)}`;
+    btn.innerHTML = `<span data-i18n="home.connect">${t("home.connect")}</span> ${icon("arrow", 16)}`;
   }
 }
 
@@ -598,7 +624,8 @@ $("#s-open-downloads").onclick = () => invoke("open_downloads").catch((e) => toa
 
 function fillSettings() {
   input("#s-use-system").checked = settings.use_system_name;
-  $("#s-system-name").textContent = app.system_name || "bilinmiyor";
+  $("#s-system-name").textContent = app.system_name || t("set.unknown");
+  $<HTMLSelectElement>("#s-lang").value = ["tr", "en"].includes(settings.language) ? settings.language : "auto";
   input("#s-name").value = settings.device_name;
   $("#s-name-row").hidden = settings.use_system_name;
   $("#s-incognito-note").hidden = !settings.incognito;
@@ -613,9 +640,29 @@ function fillSettings() {
   input("#s-downloads").value = settings.downloads_dir;
   input("#s-upload").value = String(settings.upload_limit_mbps);
   $<HTMLButtonElement>("#s-regen").disabled = !!session;
-  $("#s-regen").title = session ? "Önce bağlantıyı kapat." : "";
+  $("#s-regen").title = session ? t("set.closeConnectionFirst") : "";
   invoke<boolean>("get_autostart").then((on) => (input("#s-autostart").checked = on));
 }
+
+/** The language of the settings (or the system's) on every text shown. */
+function applyLang() {
+  setLang(pickLang(settings.language, app.system_lang));
+  $("#version").textContent = t("set.version", { v: app.version, p: app.protocol_version });
+  renderHome();
+  renderNode();
+  renderPrivacy();
+  renderDevices();
+  renderTransfers();
+  void syncMaximized();
+  if (settingsDlg.open) fillSettings();
+}
+
+$<HTMLSelectElement>("#s-lang").onchange = async () => {
+  await saveSettings({ language: $<HTMLSelectElement>("#s-lang").value });
+  // For the notes of "what's new" in the new language.
+  app = await invoke<AppInfo>("app_info");
+  applyLang();
+};
 
 input("#s-autostart").onchange = async () => {
   const want = input("#s-autostart").checked;
@@ -630,7 +677,7 @@ input("#s-autostart").onchange = async () => {
 input("#s-unattended").onchange = async () => {
   const on = input("#s-unattended").checked;
   if (on && !settings.devices.some((d) => d.unattended)) {
-    toast("Açıldı. Onaysız bağlanabilecek cihazı ana sayfada cihazın kalemine basarak seç.", 5000);
+    toast(t("set.unattendedTurnedOn"), 5000);
   }
   await saveSettings({ unattended: on });
   renderDevices();
@@ -688,9 +735,11 @@ function confirmAction(title: string, text: string, ok: string) {
 
 $("#s-regen").onclick = async () => {
   const yes = await confirmAction(
-    "ID'n yenilensin mi?",
-    "Yeni bir ID alırsın; eski ID kalıcı olarak geçersiz olur. Sana bağlanacak kişilere yeni ID'ni vermen gerekir. Kısıtlı istek modunda senin listendeki cihazlar sana yine istek atabilir; onların listesinde ise yeni ID'n yok.",
-    "ID'yi yenile",
+    t("set.renewTitle"),
+    t(
+      "set.renewText",
+    ),
+    t("set.renewId"),
   );
   if (!yes) return;
   const btn = $<HTMLButtonElement>("#s-regen");
@@ -698,10 +747,10 @@ $("#s-regen").onclick = async () => {
   try {
     node = await invoke<NodeInfo>("regenerate_id");
     renderNode();
-    toast("Yeni ID'n hazır. Eski ID artık çalışmıyor.");
+    toast(t("set.renewed"));
   } catch (e) {
     const code = String(e);
-    toast(ERRORS[code] ?? `ID yenilenemedi: ${code}`);
+    toast(errorText(code) ?? t("set.renewFailed", { e: code }));
   } finally {
     btn.disabled = !!session;
   }
@@ -712,7 +761,9 @@ $("#s-regen").onclick = async () => {
 function askName() {
   const dlg = $<HTMLDialogElement>("#name-dlg");
   const sys = input("#n-use-system");
-  $("#n-system").textContent = app.system_name ? `Bu cihazın adı: ${app.system_name}` : "Windows adı bulunamadı.";
+  $("#n-system").textContent = app.system_name
+    ? t("name.system", { name: app.system_name })
+    : t("name.noSystem");
   sys.checked = settings.use_system_name && !!app.system_name;
   input("#n-name").value = settings.device_name;
   const sync = () => {
@@ -725,7 +776,7 @@ function askName() {
     $("#n-save").onclick = async () => {
       const custom = input("#n-name").value.trim();
       if (!sys.checked && !custom) {
-        $("#n-error").textContent = "Bir ad yaz ya da Windows adını kullan.";
+        $("#n-error").textContent = t("name.required");
         $("#n-error").hidden = false;
         return;
       }
@@ -752,7 +803,7 @@ listen<number>("incoming-cancelled", ({ payload }) => {
   const dlg = $<HTMLDialogElement>("#incoming-dlg");
   if (dlg.open && dlg.dataset.id === String(payload)) {
     dlg.close();
-    toast("Karşı taraf bağlantı isteğinden vazgeçti.");
+    toast(t("req.withdrawn"));
   }
 });
 
@@ -761,10 +812,12 @@ listen<{ request_id: number; peer: string; name: string | null; requested: Permi
   dlg.dataset.id = String(payload.request_id);
   const known = deviceOf(payload.peer);
   const named = known?.name || payload.name || known?.remote_name;
-  $("#in-peer").textContent = named || "İsimsiz cihaz";
+  $("#in-peer").textContent = named || t("req.unnamed");
   $("#in-id").textContent = shortId(payload.peer);
   $("#in-id").title = payload.peer;
-  $("#in-known").textContent = known?.last_seen ? "Daha önce bağlandınız" : known ? "Listende kayıtlı" : "İlk kez bağlanıyor";
+  $("#in-known").textContent = t(
+    known?.last_seen ? "req.known" : known ? "req.onList" : "req.firstTime",
+  );
   $("#in-known").classList.toggle("new", !known);
   const tiles = [...dlg.querySelectorAll<HTMLButtonElement>(".tile")];
   for (const t of tiles) {
@@ -786,7 +839,7 @@ listen<{ request_id: number; peer: string; name: string | null; requested: Permi
     try {
       await invoke("respond_incoming", { requestId: payload.request_id, grant });
     } catch (e) {
-      toast(ERRORS[String(e)] ?? `Bağlantı kurulamadı: ${e}`);
+      toast(errorText(String(e)) ?? t("req.failed", { e: String(e) }));
     }
   };
   $("#in-accept").onclick = () => answer(true);
@@ -818,7 +871,7 @@ listen<SessionInfo>("session-started", async ({ payload }) => {
     $("#v-peer").textContent = barName(peerName);
     $("#v-peer").title = peerName;
     $("#v-files").hidden = !payload.granted.file_transfer;
-    $("#stage-msg").textContent = payload.granted.view ? "Görüntü bekleniyor…" : "Ekran izni verilmedi.";
+    $("#stage-msg").textContent = t(payload.granted.view ? "sess.waiting" : "sess.noScreen");
     $("#stage-msg").hidden = false;
     $("#viewer").hidden = false;
     renderSwitches();
@@ -830,7 +883,7 @@ listen<SessionInfo>("session-started", async ({ payload }) => {
       try {
         await viewer.start(0);
       } catch (e) {
-        toast(`Görüntü başlatılamadı: ${e}`);
+        toast(t("sess.startFailed", { e: String(e) }));
       }
     }
     $<HTMLCanvasElement>("#screen").focus();
@@ -849,17 +902,17 @@ listen<string>("session-ended", async ({ payload }) => {
   $("#float-transfers").hidden = true;
   $("#stage-busy").hidden = true;
   renderHome();
-  toast(payload === "disconnected" ? "Bağlantı kapatıldı." : `Bağlantı bitti: ${payload}`);
+  toast(payload === "disconnected" ? t("sess.closed") : t("sess.ended", { reason: payload }));
 });
 
 
 // ----- permissions (changed live by the shared side) -----
 
-const PERM_NAMES: Record<string, string> = {
-  control: "Fare ve klavye",
-  file_transfer: "Dosya aktarımı",
-  clipboard: "Kopyala / yapıştır",
-  audio: "Ses",
+const PERM_NAMES: Record<string, Key> = {
+  control: "perm.control",
+  file_transfer: "perm.files",
+  clipboard: "perm.clipboard",
+  audio: "perm.audio",
 };
 const LIVE_PERMS = ["control", "file_transfer", "clipboard", "audio"] as const;
 
@@ -872,7 +925,7 @@ listen<Permissions>("permissions", ({ payload }) => {
   // Viewer: tell what the other side changed.
   for (const k of LIVE_PERMS) {
     if (before[k] !== payload[k]) {
-      toast(`Karşı taraf şunu ${payload[k] ? "açtı" : "kapattı"}: ${PERM_NAMES[k]}`);
+      toast(t(payload[k] ? "sess.peerTurnedOn" : "sess.peerTurnedOff", { perm: t(PERM_NAMES[k]) }));
     }
   }
   if (!payload.file_transfer) $("#float-transfers").hidden = true;
@@ -885,17 +938,26 @@ listen<ScreenInfo>("screen-info", ({ payload }) => {
   screen = payload;
   const sel = $<HTMLSelectElement>("#v-monitor");
   sel.replaceChildren();
-  if (payload.monitor === 0) sel.append(new Option("Ana ekran", "0", true, true));
+  if (payload.monitor === 0) sel.append(new Option(t("sess.mainScreen"), "0", true, true));
   for (const m of payload.monitors) {
-    sel.append(new Option(`Ekran ${m.index} · ${m.width}×${m.height}`, String(m.index), false, m.index === payload.monitor));
+    const label = `${t("sess.screenN", { i: m.index })} · ${m.width}×${m.height}`;
+    sel.append(new Option(label, String(m.index), false, m.index === payload.monitor));
   }
   sel.hidden = payload.monitors.length < 2;
   renderSwitches();
   renderStats();
 });
 
+/** The host's `stop_reason` codes; older hosts send an English sentence. */
+const STOP_REASONS: Record<string, Key> = {
+  not_permitted: "sess.stopNotPermitted",
+  start_failed: "sess.stopStartFailed",
+  failed: "sess.stopFailed",
+};
+
 listen<string>("screen-stopped", ({ payload }) => {
-  $("#stage-msg").textContent = `Görüntü durdu: ${payload}`;
+  const reason = Object.hasOwn(STOP_REASONS, payload) ? t(STOP_REASONS[payload]) : payload;
+  $("#stage-msg").textContent = t("sess.stopped", { reason });
   $("#stage-msg").hidden = false;
 });
 
@@ -913,9 +975,9 @@ function renderStats() {
   const { fps, kbps } = viewer.rate;
   if (screen) parts.push(`${screen.width}×${screen.height}`);
   parts.push(`${fps} fps`, `${(kbps / 1000).toFixed(1)} Mbit/s`);
-  if (stats) parts.push(stats.path === "direct" ? "doğrudan" : stats.path === "relay" ? "röle" : "…");
-  if (screen) parts.push(screen.encoder.includes("CPU") ? "CPU kodlama" : "GPU kodlama");
-  if (stats) parts.push(`karşı taraf işlemci %${stats.cpu.toFixed(0)}`);
+  if (stats) parts.push(stats.path === "direct" ? t("sess.direct") : stats.path === "relay" ? t("sess.relay") : "…");
+  if (screen) parts.push(t(screen.encoder.includes("CPU") ? "sess.cpuEncoding" : "sess.gpuEncoding"));
+  if (stats) parts.push(t("sess.remoteCpu", { n: stats.cpu.toFixed(0) }));
   $("#v-stats").textContent = parts.join(" · ");
 
   // Quality light: latency and frame rate together.
@@ -938,9 +1000,11 @@ function renderSwitches() {
   const ctl = $("#v-control");
   ctl.classList.toggle("active", !!g?.control);
   ctl.classList.toggle("off", !g?.control);
-  ctl.title = g?.control
-    ? "Fare ve klavye: karşı taraf izin verdi"
-    : "Fare ve klavye kapalı: karşı taraf izin vermedi, sadece izliyorsun";
+  ctl.title = t(
+    g?.control
+      ? "sess.controlOn"
+      : "sess.controlOff",
+  );
   if (viewer.control && !g?.control) viewer.releaseAll();
   viewer.control = !!g?.control;
 
@@ -948,11 +1012,13 @@ function renderSwitches() {
   const on = !!g?.audio && settings.audio && (screen?.audio ?? true);
   au.classList.toggle("active", on);
   au.classList.toggle("off", !on);
-  au.title = !settings.audio
-    ? "Ses aktarımı senin ayarlarında kapalı"
-    : g?.audio
-      ? "Ses: karşı taraf izin verdi"
-      : "Ses kapalı: karşı taraf izin vermedi";
+  au.title = t(
+    !settings.audio
+      ? "sess.audioOffHere"
+      : g?.audio
+        ? "sess.audioOn"
+        : "sess.audioOff",
+  );
 }
 
 function currentFit(): Fit {
@@ -972,7 +1038,7 @@ fitSel.onchange = () => {
 
 $<HTMLSelectElement>("#v-monitor").onchange = async (e) => {
   const m = Number((e.target as HTMLSelectElement).value);
-  $("#stage-msg").textContent = "Ekran değiştiriliyor…";
+  $("#stage-msg").textContent = t("sess.switching");
   $("#stage-msg").hidden = false;
   try {
     await viewer.start(m);
@@ -1041,7 +1107,7 @@ async function setFullscreen(on: boolean) {
   fullscreen = on;
   document.body.classList.toggle("fullscreen", on);
   $("#v-full").innerHTML = icon("expand", 17);
-  $("#v-full").title = on ? "Pencereye dön (F11)" : "Tam ekran (F11)";
+  $("#v-full").title = t(on ? "sess.window" : "sess.fullScreen");
   try {
     await win.setFullscreen(on);
   } catch (e) {
@@ -1061,12 +1127,16 @@ window.addEventListener("keydown", (e) => {
 interface Transfer {
   key: string;
   dir: "in" | "out";
+  /** The file's name; empty when there are more (see `files`). */
   name: string;
+  /** How many files, when more than one. */
+  files?: number;
   /** Who the file went to or came from. */
   peer: string;
   total: number;
   done: number;
   state: "waiting" | "active" | "done" | "failed";
+  /** Saved as the Turkish text (a key of i18n.ts), shown translated. */
   note: string;
   /** Unix ms when it started. */
   at: number;
@@ -1088,7 +1158,7 @@ function loadHistory() {
     for (const t of list) {
       if (t.state === "active" || t.state === "waiting") {
         t.state = "failed";
-        t.note = "Yarıda kaldı";
+        t.note = "file.interrupted";
       }
       transfers.set(t.key, t);
     }
@@ -1126,49 +1196,61 @@ function upsert(dir: "in" | "out", id: number, t: Partial<Transfer>) {
   renderTransfers();
 }
 
-function offerName(o: FileOffer) {
-  return o.files.length === 1 ? o.files[0].name : `${o.files.length} dosya`;
+/** One file: its name; more: their count (worded when shown). */
+function offerName(o: FileOffer): Partial<Transfer> {
+  return o.files.length === 1 ? { name: o.files[0].name } : { name: "", files: o.files.length };
+}
+
+function transferName(x: Transfer) {
+  return x.files ? t("file.count", { n: x.files }) : x.name;
 }
 
 function when(ms: number) {
   const d = new Date(ms);
   const today = new Date().toDateString() === d.toDateString();
-  const time = d.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" });
-  return today ? time : `${d.toLocaleDateString("tr-TR", { day: "numeric", month: "short" })} ${time}`;
+  const time = d.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+  return today ? time : `${d.toLocaleDateString(locale(), { day: "numeric", month: "short" })} ${time}`;
 }
 
 function renderTransferList(list: HTMLElement, items: Transfer[], detail: boolean) {
   list.replaceChildren();
-  for (const t of [...items].reverse()) {
+  for (const x of [...items].reverse()) {
     const li = document.createElement("li");
-    li.className = t.state;
-    const pct = t.state === "done" ? 100 : t.total ? Math.floor((t.done / t.total) * 100) : 0;
+    li.className = x.state;
+    const pct = x.state === "done" ? 100 : x.total ? Math.floor((x.done / x.total) * 100) : 0;
     // Running ones of this connection can be stopped from either side.
-    const stoppable = (t.state === "active" || t.state === "waiting") && t.run === run && t.id !== undefined && !!session;
-    li.innerHTML = `<div class="t-top">${icon(t.dir === "in" ? "download" : "transfer", 16)}<span class="t-name"></span><span class="t-note"></span>${
-      stoppable ? `<button class="icon-btn t-cancel" title="İptal et">${icon("x", 14)}</button>` : ""
+    const stoppable = (x.state === "active" || x.state === "waiting") && x.run === run && x.id !== undefined && !!session;
+    li.innerHTML = `<div class="t-top">${icon(x.dir === "in" ? "download" : "transfer", 16)}<span class="t-name"></span><span class="t-note"></span>${
+      stoppable ? `<button class="icon-btn t-cancel" title="${t("file.cancel")}">${icon("x", 14)}</button>` : ""
     }</div>${
       detail ? '<div class="t-meta"></div>' : ""
     }<div class="bar"><div style="width:${pct}%"></div></div>`;
-    li.querySelector(".t-name")!.textContent = t.name;
+    li.querySelector(".t-name")!.textContent = transferName(x);
     const cancel = li.querySelector<HTMLButtonElement>(".t-cancel");
     if (cancel)
       cancel.onclick = async () => {
         cancel.disabled = true;
         try {
-          await invoke("cancel_file", { id: t.id, dir: t.dir });
+          await invoke("cancel_file", { id: x.id, dir: x.dir });
         } catch (e) {
           toast(String(e));
         }
       };
+    const note = x.note && tSaved(x.note);
     li.querySelector(".t-note")!.textContent =
-      t.state === "active" && t.total && t.dir === "in" ? `${pct}% · ${fmtBytes(t.total)}` : t.note || fmtBytes(t.total);
+      x.state === "active" && x.total && x.dir === "in" ? `${pct}% · ${fmtBytes(x.total)}` : note || fmtBytes(x.total);
     if (detail) {
-      const who = t.peer ? nameOf(t.peer) : "";
+      const who = x.peer ? nameOf(x.peer) : "";
       li.querySelector(".t-meta")!.textContent = [
-        t.dir === "in" ? (who ? `${who} gönderdi` : "Alındı") : who ? `${who} cihazına` : "Gönderildi",
-        fmtBytes(t.total),
-        when(t.at),
+        x.dir === "in"
+          ? who
+            ? t("file.from", { name: who })
+            : t("file.received")
+          : who
+            ? t("file.to", { name: who })
+            : t("file.sent"),
+        fmtBytes(x.total),
+        when(x.at),
       ].join(" · ");
     }
     list.append(li);
@@ -1185,10 +1267,10 @@ function renderTransfers() {
 
   const active = all.filter((t) => t.state === "active" || t.state === "waiting").length;
   $("#transfers-text").textContent = active
-    ? `${active} aktarım sürüyor`
+    ? t("file.inProgress", { n: active })
     : all.length
-      ? `Son: ${all[all.length - 1].name}`
-      : "Henüz aktarım yok";
+      ? t("file.last", { name: transferName(all[all.length - 1]) })
+      : t("transfers.none");
   $("#transfers-badge").hidden = !active;
   $("#transfers-badge").textContent = String(active);
   if (current.length && session?.role === "viewer") $("#float-transfers").hidden = false;
@@ -1209,14 +1291,14 @@ $("#td-clear").onclick = () => {
   for (const [k, t] of transfers) if (t.state === "done" || t.state === "failed") transfers.delete(k);
   saveHistory();
   renderTransfers();
-  toast("Aktarım geçmişi temizlendi.");
+  toast(t("file.historyCleared"));
 };
 $("#td-open").onclick = () => invoke("open_downloads").catch((e) => toast(String(e)));
 
 $("#close-float").onclick = () => ($("#float-transfers").hidden = true);
 $("#v-files").onclick = () => {
   $("#float-transfers").hidden = !$("#float-transfers").hidden;
-  if (![...transfers.values()].some((t) => t.run === run)) toast("Göndermek istediğin dosyaları pencereye sürükle.");
+  if (![...transfers.values()].some((x) => x.run === run)) toast(t("file.dragHint"));
 };
 
 getCurrentWebview().onDragDropEvent(async (e) => {
@@ -1231,23 +1313,23 @@ getCurrentWebview().onDragDropEvent(async (e) => {
     try {
       await invoke<number>("send_files", { paths: e.payload.paths });
     } catch (err) {
-      toast(`Gönderilemedi: ${err}`);
+      toast(t("file.sendFailed", { e: String(err) }));
     }
   }
 });
 
 listen<FileOffer>("file-sending", ({ payload }) => {
-  upsert("out", payload.id, { name: offerName(payload), total: payload.total_bytes, note: "Onay bekleniyor" });
+  upsert("out", payload.id, { ...offerName(payload), total: payload.total_bytes, note: "file.waiting" });
 });
 listen<number>("file-accepted", ({ payload }) => {
-  upsert("out", payload, { state: "active", note: "Gönderiliyor…" });
+  upsert("out", payload, { state: "active", note: "file.sending" });
 });
 listen<number>("file-delivered", ({ payload }) => {
-  upsert("out", payload, { state: "done", note: "Teslim edildi" });
+  upsert("out", payload, { state: "done", note: "file.delivered" });
 });
 listen<{ id: number; dir: "in" | "out" }>("file-cancelled", ({ payload: { id, dir } }) => {
   const t = transfers.get(keyOf(dir, id));
-  if (t && t.state !== "done") upsert(dir, id, { state: "failed", note: "İptal edildi" });
+  if (t && t.state !== "done") upsert(dir, id, { state: "failed", note: "file.cancelled" });
   const dlg = $<HTMLDialogElement>("#file-dlg");
   if (dir === "in" && dlg.open && dlg.dataset.id === String(id)) dlg.close();
 });
@@ -1255,7 +1337,11 @@ listen<{ id: number; dir: "in" | "out" }>("file-cancelled", ({ payload: { id, di
 listen<FileOffer>("file-offer", async ({ payload }) => {
   const dlg = $<HTMLDialogElement>("#file-dlg");
   dlg.dataset.id = String(payload.id);
-  $("#f-summary").textContent = `${nameOf(session?.peer ?? "", session?.peer_name)} ${payload.files.length} dosya göndermek istiyor (${fmtBytes(payload.total_bytes)}).`;
+  $("#f-summary").textContent = t("file.incomingText", {
+    name: nameOf(session?.peer ?? "", session?.peer_name),
+    n: payload.files.length,
+    size: fmtBytes(payload.total_bytes),
+  });
   const names = $("#f-names");
   names.replaceChildren();
   for (const f of payload.files.slice(0, 50)) {
@@ -1265,7 +1351,7 @@ listen<FileOffer>("file-offer", async ({ payload }) => {
   }
   const answer = async (accept: boolean) => {
     dlg.close();
-    if (accept) upsert("in", payload.id, { name: offerName(payload), total: payload.total_bytes, state: "active" });
+    if (accept) upsert("in", payload.id, { ...offerName(payload), total: payload.total_bytes, state: "active" });
     try {
       await invoke("answer_files", { id: payload.id, accept });
     } catch (e) {
@@ -1285,12 +1371,12 @@ listen<{ id: number; done: number; total: number }>("file-progress", ({ payload 
   if (t && t.state === "active") upsert("in", payload.id, { done: payload.done });
 });
 listen<{ id: number; paths: string[] }>("file-received", ({ payload }) => {
-  upsert("in", payload.id, { state: "done", note: "İndirildi" });
-  toast(`${payload.paths.length} dosya İndirilenler klasörüne kaydedildi.`);
+  upsert("in", payload.id, { state: "done", note: "file.downloaded" });
+  toast(t("file.saved", { n: payload.paths.length }));
 });
 listen<{ id: number; error: string }>("file-failed", ({ payload }) => {
-  upsert("in", payload.id, { state: "failed", note: "Başarısız" });
-  toast(`Dosya alınamadı: ${payload.error}`);
+  upsert("in", payload.id, { state: "failed", note: "file.failed" });
+  toast(t("file.receiveFailed", { e: payload.error }));
 });
 
 // ----- start -----
@@ -1303,13 +1389,10 @@ listen<NodeInfo>("node", ({ payload }) => {
 async function init() {
   $("#greeting").textContent = greeting();
   app = await invoke<AppInfo>("app_info");
-  $("#version").textContent = `Sürüm ${app.version} · protokol v${app.protocol_version}`;
   settings = await invoke<Settings>("get_settings");
-  renderDevices();
-  renderPrivacy();
   loadHistory();
-  renderTransfers();
-  renderHome();
+  // Renders the home page and the lists too.
+  applyLang();
   node = await invoke<NodeInfo | null>("node_info");
   renderNode();
   // Re-check reachability now and then (Wi-Fi changes, sleep), refresh "x minutes ago".

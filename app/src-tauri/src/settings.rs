@@ -66,6 +66,9 @@ pub struct Settings {
     pub upload_limit_mbps: u32,
     /// Where received files go; empty = Downloads\PeerDesk.
     pub downloads_dir: String,
+    /// UI language: "tr", "en", or "auto": Turkish if Windows is in Turkish,
+    /// English otherwise (see `i18n`). Settings from before it are "auto".
+    pub language: String,
     pub devices: Vec<Device>,
     #[serde(skip_serializing)]
     contacts: Vec<Contact>,
@@ -88,6 +91,7 @@ impl Default for Settings {
             audio: true,
             upload_limit_mbps: 0,
             downloads_dir: String::new(),
+            language: "auto".into(),
             devices: Vec::new(),
             contacts: Vec::new(),
         }
@@ -344,5 +348,14 @@ mod tests {
         // Settings from 0.3 (no name fields yet) ask for a name once.
         let old: Settings = serde_json::from_str(r#"{"require_password":true}"#).unwrap();
         assert!(old.use_system_name && !old.name_set);
+    }
+
+    #[test]
+    fn language_follows_the_system_unless_chosen() {
+        let lang = |json: &str| serde_json::from_str::<Settings>(json).unwrap().language;
+        // From before the setting, or a fresh install.
+        assert_eq!(lang(r#"{"incognito":true}"#), "auto");
+        assert_eq!(Settings::default().language, "auto");
+        assert_eq!(lang(r#"{"language":"en"}"#), "en");
     }
 }

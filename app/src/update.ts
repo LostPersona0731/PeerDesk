@@ -1,19 +1,24 @@
 // Checks for a new version at start-up and asks to install it, listing
-// what is new (the release notes, one item per "- " line).
+// what is new (the release notes, one item per line; see `noteItems`).
 
 import { getVersion } from "@tauri-apps/api/app";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
+import { lang, t } from "./i18n";
 
 const $ = (sel: string) => document.querySelector<HTMLElement>(sel)!;
 
-/** Release notes as short bullet points; headings and blank lines dropped. */
+/**
+ * Release notes as short bullet points. latest.json carries both languages:
+ * the Turkish items as "- " lines, the English ones below them as "> " lines,
+ * which versions before the languages skip. Turkish if there is no English.
+ */
 export function noteItems(body: string | undefined): string[] {
-  return (body ?? "")
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => /^[-*•]\s+/.test(l))
-    .map((l) => l.replace(/^[-*•]\s+/, "").replace(/\*\*(.+?)\*\*/g, "$1").replace(/`(.+?)`/g, "$1"))
+  const lines = (body ?? "").split(/\r?\n/).map((l) => l.trim());
+  const items = (mark: RegExp) => lines.filter((l) => mark.test(l)).map((l) => l.replace(mark, ""));
+  const en = lang() === "en" ? items(/^>\s+/) : [];
+  return (en.length ? en : items(/^[-*•]\s+/))
+    .map((l) => l.replace(/\*\*(.+?)\*\*/g, "$1").replace(/`(.+?)`/g, "$1"))
     .slice(0, 12);
 }
 
@@ -32,14 +37,14 @@ function fillNotes(items: string[]) {
 /** After an update: what this version brought. Resolves when closed. */
 export function showWhatsNew(version: string, notes: string[]) {
   const dlg = $("#update-dlg") as HTMLDialogElement;
-  $("#up-title").textContent = `PeerDesk ${version} kuruldu`;
-  $("#up-sub").textContent = "Bu güncellemeyle gelenler:";
+  $("#up-title").textContent = t("up.installed", { v: version });
+  $("#up-sub").textContent = t("up.brings");
   fillNotes(notes);
   $("#up-progress").hidden = true;
   $("#up-error").hidden = true;
   $("#up-install").hidden = true;
   const ok = $("#up-later") as HTMLButtonElement;
-  ok.textContent = "Tamam";
+  ok.textContent = t("common.ok");
   ok.className = "primary";
   return new Promise<void>((resolve) => {
     const done = () => {
@@ -71,14 +76,14 @@ export async function checkForUpdate(busy: () => boolean) {
   const install = $("#up-install") as HTMLButtonElement;
   const later = $("#up-later") as HTMLButtonElement;
   const current = await getVersion().catch(() => "");
-  $("#up-title").textContent = "Güncelleme geldi";
+  $("#up-title").textContent = t("up.available");
   install.hidden = false;
-  later.textContent = "Sonra";
+  later.textContent = t("up.later");
   later.className = "ghost";
   dlg.oncancel = null;
   $("#up-sub").textContent = current
-    ? `PeerDesk ${update.version} hazır. Şu an ${current} kullanıyorsun.`
-    : `PeerDesk ${update.version} hazır.`;
+    ? t("up.ready", { v: update.version, c: current })
+    : t("up.readyShort", { v: update.version });
 
   fillNotes(noteItems(update.body));
 
@@ -87,7 +92,7 @@ export async function checkForUpdate(busy: () => boolean) {
   install.onclick = async () => {
     err.hidden = true;
     if (busy()) {
-      err.textContent = "Önce bağlantıyı kapat, sonra güncelle.";
+      err.textContent = t("up.closeConnectionFirst");
       err.hidden = false;
       return;
     }
@@ -105,16 +110,16 @@ export async function checkForUpdate(busy: () => boolean) {
           done += ev.data.chunkLength;
           const pct = total ? Math.floor((done / total) * 100) : 0;
           bar.style.width = `${pct}%`;
-          status.textContent = total ? `İndiriliyor… %${pct}` : "İndiriliyor…";
+          status.textContent = total ? t("up.downloadingPct", { pct }) : t("up.downloading");
         }
         if (ev.event === "Finished") {
           bar.style.width = "100%";
-          status.textContent = "Kuruluyor, uygulama yeniden açılacak…";
+          status.textContent = t("up.installing");
         }
       });
       await relaunch();
     } catch (e) {
-      err.textContent = `Güncellenemedi: ${e}`;
+      err.textContent = t("up.failed", { e: String(e) });
       err.hidden = false;
       $("#up-progress").hidden = true;
       install.disabled = false;
