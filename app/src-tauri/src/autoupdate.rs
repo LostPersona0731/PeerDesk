@@ -128,9 +128,22 @@ struct Ready {
     bytes: Vec<u8>,
 }
 
+/// What "Check for updates" on the About page found.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Found {
+    /// This is the latest version.
+    Latest,
+    /// A newer one is out; the background loop downloads it now.
+    New { version: String },
+    /// A newer one is downloaded already and waits for a quiet moment.
+    Waiting { version: String },
+}
+
 pub struct AutoUpdate {
     ready: Mutex<Option<Ready>>,
-    /// The switch was turned on or off.
+    /// The switch was turned on or off, or "Check for updates" found a newer
+    /// version.
     wake: Notify,
     /// This start is the one right after an update from here: the window
     /// as it was then.
@@ -153,7 +166,8 @@ impl AutoUpdate {
         me
     }
 
-    /// The switch was turned on or off.
+    /// The switch was turned on or off, or "Check for updates" found a newer
+    /// version: look again now.
     pub fn wake(&self) {
         self.wake.notify_one();
     }
@@ -167,6 +181,24 @@ impl AutoUpdate {
     pub fn ready(&self) -> Option<String> {
         let ready = self.ready.lock().unwrap();
         ready.as_ref().map(|r| r.update.version.clone())
+    }
+
+    /// "Check for updates" on the About page, while this copy updates
+    /// itself: ask the release server now instead of at the next look. A
+    /// newer version is then fetched by the background loop, woken for it,
+    /// so it downloads and installs the usual way.
+    pub async fn check_now(&self, app: &AppHandle) -> Result<Found> {
+        if let Some(version) = self.ready() {
+            return Ok(Found::Waiting { version });
+        }
+        let updater = app.updater_builder().timeout(CHECK_TIMEOUT).build()?;
+        let Some(update) = updater.check().await? else {
+            return Ok(Found::Latest);
+        };
+        self.wake();
+        Ok(Found::New {
+            version: update.version,
+        })
     }
 
     async fn run(&self, app: &AppHandle) {

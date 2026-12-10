@@ -222,6 +222,16 @@ export const tr = {
   "set.updateReady": "PeerDesk {v} indirildi",
   "set.updateReadyHint": "PeerDesk'i kullanmadığın bir anda kendiliğinden kurulacak.",
   "set.updateNow": "Şimdi kur",
+  "set.checkUpdates": "Güncellemeleri kontrol et",
+  "set.checkUpdatesHint": "Yeni bir sürüm çıkıp çıkmadığına hemen bak.",
+  "set.checkNow": "Kontrol et",
+  "set.checking": "Bakılıyor…",
+  "set.upToDate": "PeerDesk güncel: {v} en son sürüm.",
+  "set.updateFound": "PeerDesk {v} çıkmış.",
+  "set.updateFoundAuto": "PeerDesk {v} çıkmış. Arka planda inecek ve PeerDesk'i kullanmadığın bir anda kurulacak.",
+  "set.updateWaiting": "PeerDesk {v} zaten indirildi. Hemen kurmak için Şimdi kur'a bas.",
+  "set.checkFailed": "Kontrol edilemedi: {e}",
+  "set.noAnswer": "sunucu yanıt vermedi",
 
   // ----- Device name dialog -----
   "name.title": "Bu cihaza bir ad ver",

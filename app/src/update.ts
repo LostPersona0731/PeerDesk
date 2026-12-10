@@ -1,7 +1,8 @@
-// Checks for a new version at start-up and asks to install it, listing
-// what is new (the release notes, one item per line; see `noteItems`).
-// Only with "Update automatically" off, or in a copy that does not update
-// itself; otherwise autoupdate.rs does it in the background.
+// Checks for a new version at start-up, or when "Check for updates" on the
+// About page is pressed, and asks to install it, listing what is new (the
+// release notes, one item per line; see `noteItems`). Only with "Update
+// automatically" off, or in a copy that does not update itself; otherwise
+// autoupdate.rs does it in the background.
 
 import { getVersion } from "@tauri-apps/api/app";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -68,6 +69,9 @@ export function showWhatsNew(version: string, notes: string[], auto = false) {
   });
 }
 
+/** "Check for updates" asked already; the start-up question would repeat it. */
+let asked = false;
+
 /** `busy`: true while a connection is open; installing waits until it ends. */
 export async function checkForUpdate(busy: () => boolean) {
   let update: Update | null;
@@ -79,11 +83,40 @@ export async function checkForUpdate(busy: () => boolean) {
     return;
   }
   if (!update) return;
+  const found = update;
+  const current = await getVersion().catch(() => "");
+  // Never on top of a question or an open connection.
+  const show = () => {
+    if (asked) return;
+    if (busy() || document.querySelector("dialog[open]")) return setTimeout(show, 2000);
+    ask(found, current, busy);
+  };
+  show();
+}
 
+/**
+ * "Check for updates" on the About page, while this copy does not update
+ * itself: asks about a newer version at once, over Settings. Resolves with
+ * that version, or null when this is the latest; rejects when the release
+ * server cannot be reached.
+ */
+export async function checkNow(busy: () => boolean): Promise<string | null> {
+  // Not `check({ timeout })`: the update would keep that limit for its download.
+  const update = await Promise.race([
+    check(),
+    new Promise<never>((_, fail) => setTimeout(() => fail(t("set.noAnswer")), 30_000)),
+  ]);
+  if (!update) return null;
+  asked = true;
+  ask(update, await getVersion().catch(() => ""), busy);
+  return update.version;
+}
+
+/** Ask whether to install `update` now; `current`: this version. */
+function ask(update: Update, current: string, busy: () => boolean) {
   const dlg = $("#update-dlg") as HTMLDialogElement;
   const install = $("#up-install") as HTMLButtonElement;
   const later = $("#up-later") as HTMLButtonElement;
-  const current = await getVersion().catch(() => "");
   $("#up-title").textContent = t("up.available");
   $("#up-hint").hidden = true;
   install.hidden = false;
@@ -135,10 +168,5 @@ export async function checkForUpdate(busy: () => boolean) {
       later.disabled = false;
     }
   };
-  // Never on top of a question or an open connection.
-  const show = () => {
-    if (busy() || document.querySelector("dialog[open]")) return setTimeout(show, 2000);
-    dlg.showModal();
-  };
-  show();
+  if (!dlg.open) dlg.showModal();
 }

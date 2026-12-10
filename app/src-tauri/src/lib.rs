@@ -103,6 +103,13 @@ fn install_update(
     auto.install_now(&app, &core).map_err(err)
 }
 
+/// "Check for updates" on the About page, while this copy updates itself
+/// (otherwise the page asks the updater itself, as at start-up).
+#[tauri::command]
+async fn check_update(app: AppHandle, auto: State<'_, Arc<AutoUpdate>>) -> R<autoupdate::Found> {
+    auto.check_now(&app).await.map_err(err)
+}
+
 #[tauri::command]
 fn get_settings(core: State<'_, Arc<Core>>) -> Settings {
     core.settings.lock().unwrap().clone()
@@ -453,6 +460,7 @@ pub fn run() {
             set_autostart,
             update_ready,
             install_update,
+            check_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PeerDesk");

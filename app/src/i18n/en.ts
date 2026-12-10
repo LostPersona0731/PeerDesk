@@ -242,6 +242,17 @@ export const en = {
   "set.updateReady": "PeerDesk {v} downloaded",
   "set.updateReadyHint": "It installs by itself at a moment you're not using PeerDesk.",
   "set.updateNow": "Install now",
+  "set.checkUpdates": "Check for updates",
+  "set.checkUpdatesHint": "See right away whether a new version is out.",
+  "set.checkNow": "Check",
+  "set.checking": "Checking…",
+  "set.upToDate": "PeerDesk is up to date: {v} is the latest version.",
+  "set.updateFound": "PeerDesk {v} is out.",
+  "set.updateFoundAuto":
+    "PeerDesk {v} is out. It downloads in the background and installs at a moment you're not using PeerDesk.",
+  "set.updateWaiting": "PeerDesk {v} is already downloaded. Press Install now to install it right away.",
+  "set.checkFailed": "Couldn't check: {e}",
+  "set.noAnswer": "the server didn't answer",
 
   // ----- Device name dialog -----
   "name.title": "Give this device a name",

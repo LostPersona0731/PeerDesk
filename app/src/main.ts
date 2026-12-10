@@ -5,7 +5,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { initLang, locale, pickLang, setLang, t, tSaved, type Key } from "./i18n";
 import { hydrateIcons, icon } from "./icons";
 import { barName } from "./names";
-import { checkForUpdate, showWhatsNew } from "./update";
+import { checkForUpdate, checkNow, showWhatsNew } from "./update";
 import { type Fit, Viewer } from "./viewer";
 
 // ----- types (mirror the Rust side) -----
@@ -618,6 +618,11 @@ function openSettings(tab = "device") {
   fillSettings();
   showTab(tab);
   $("#s-error").hidden = true;
+  // An earlier "Check for updates" answer is stale by now.
+  if (lastCheck?.kind !== "checking") {
+    lastCheck = null;
+    renderCheck();
+  }
   settingsDlg.showModal();
 }
 $("#open-settings").onclick = () => openSettings();
@@ -661,6 +666,7 @@ function applyLang() {
   renderDevices();
   renderTransfers();
   renderUpdateReady();
+  renderCheck();
   void syncMaximized();
   if (settingsDlg.open) fillSettings();
 }
@@ -732,10 +738,70 @@ function renderUpdateReady() {
   if (updateReady) $("#s-update-title").textContent = t("set.updateReady", { v: updateReady });
 }
 
+/**
+ * What "Check for updates" found: from autoupdate.rs while this copy updates
+ * itself (latest, new, waiting), otherwise from update.ts (latest, found).
+ */
+type Check =
+  | { kind: "checking" }
+  | { kind: "latest" }
+  | { kind: "new" | "waiting" | "found"; version: string }
+  | { kind: "failed"; error: string };
+let lastCheck: Check | null = null;
+
+function checkText(c: Check): string {
+  switch (c.kind) {
+    case "checking":
+      return t("set.checking");
+    case "latest":
+      return t("set.upToDate", { v: app.version });
+    case "new":
+      return t("set.updateFoundAuto", { v: c.version });
+    case "waiting":
+      return t("set.updateWaiting", { v: c.version });
+    case "found":
+      return t("set.updateFound", { v: c.version });
+    case "failed":
+      return t("set.checkFailed", { e: c.error });
+  }
+}
+
+function renderCheck() {
+  const status = $("#s-check-status");
+  status.hidden = !lastCheck;
+  status.textContent = lastCheck ? checkText(lastCheck) : "";
+}
+
+$("#s-check-update").onclick = async () => {
+  const button = $<HTMLButtonElement>("#s-check-update");
+  button.disabled = true;
+  lastCheck = { kind: "checking" };
+  renderCheck();
+  try {
+    if (settings.auto_update && app.self_update) {
+      // autoupdate.rs asks, and downloads a newer version in the background.
+      lastCheck = await invoke<Check>("check_update");
+    } else {
+      // As at start-up: the question about a newer version opens at once.
+      const version = await checkNow(() => session !== null);
+      lastCheck = version ? { kind: "found", version } : { kind: "latest" };
+    }
+  } catch (e) {
+    lastCheck = { kind: "failed", error: String(e) };
+  }
+  renderCheck();
+  button.disabled = false;
+};
+
 listen<string | null>("update-ready", ({ payload }) => {
   updateReady = payload;
   renderUpdateReady();
   if (payload) toast(t("up.readyToast", { v: payload }), 8000);
+  // The download the check announced is here: the row below says so now.
+  if (payload && lastCheck?.kind === "new") {
+    lastCheck = null;
+    renderCheck();
+  }
 });
 
 $("#s-update-now").onclick = async () => {
