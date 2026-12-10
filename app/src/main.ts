@@ -93,7 +93,8 @@ interface HostStats {
   cpu: number;
   memory_mb: number;
   target_kbps: number;
-  path: "direct" | "relay" | "unknown";
+  /** "local": direct, inside the local network; "direct": over the internet. */
+  path: "local" | "direct" | "relay" | "unknown";
   rtt_ms: number | null;
 }
 interface FileOffer {
@@ -1077,12 +1078,14 @@ listen<HostStats>("host-stats", ({ payload }) => {
   renderStats();
 });
 
+const PATH_TEXT = { local: "sess.local", direct: "sess.direct", relay: "sess.relay" } as const;
+
 function renderStats() {
   const parts: string[] = [];
   const { fps, kbps } = viewer.rate;
   if (screen) parts.push(`${screen.width}×${screen.height}`);
   parts.push(`${fps} fps`, `${(kbps / 1000).toFixed(1)} Mbit/s`);
-  if (stats) parts.push(stats.path === "direct" ? t("sess.direct") : stats.path === "relay" ? t("sess.relay") : "…");
+  if (stats) parts.push(stats.path === "unknown" ? "…" : t(PATH_TEXT[stats.path]));
   if (screen) parts.push(t(screen.encoder.includes("CPU") ? "sess.cpuEncoding" : "sess.gpuEncoding"));
   if (stats) parts.push(t("sess.remoteCpu", { n: stats.cpu.toFixed(0) }));
   $("#v-stats").textContent = parts.join(" · ");

@@ -284,6 +284,7 @@ export const tr = {
   "sess.stopNotPermitted": "ekranı görme izni yok",
   "sess.stopStartFailed": "karşı tarafta ekran paylaşımı başlamadı",
   "sess.stopFailed": "karşı tarafta ekran paylaşımı kesildi",
+  "sess.local": "yerel ağ",
   "sess.direct": "doğrudan",
   "sess.relay": "röle",
   "sess.cpuEncoding": "CPU kodlama",

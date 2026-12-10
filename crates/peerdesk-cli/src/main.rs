@@ -849,6 +849,7 @@ impl Chat {
                     s.memory_mb,
                     f64::from(s.target_kbps) / 1000.0,
                     match path.kind {
+                        PathKind::Local => "direct P2P, local network",
                         PathKind::Direct => "direct P2P",
                         PathKind::Relay => "relay",
                         PathKind::Unknown => "unknown",
@@ -1038,6 +1039,7 @@ fn parse_id(s: &str) -> Result<u64> {
 fn describe(session: &Session) -> String {
     let path = session.path();
     let kind = match path.kind {
+        PathKind::Local => "direct P2P, local network",
         PathKind::Direct => "direct P2P",
         PathKind::Relay => "relay",
         PathKind::Unknown => "unknown path",

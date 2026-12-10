@@ -804,6 +804,7 @@ impl Core {
                         "memory_mb": stats.memory_mb,
                         "target_kbps": stats.target_kbps,
                         "path": match path.kind {
+                            PathKind::Local => "local",
                             PathKind::Direct => "direct",
                             PathKind::Relay => "relay",
                             PathKind::Unknown => "unknown",

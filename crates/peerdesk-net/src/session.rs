@@ -1,12 +1,13 @@
 use std::{
+    net::IpAddr,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
 use iroh::{
-    EndpointAddr,
-    endpoint::{Connection, RecvStream, SendStream},
+    EndpointAddr, TransportAddr,
+    endpoint::{Connection, LocalTransportAddr, RecvStream, SendStream},
 };
 use peerdesk_proto::{
     ControlMessage, PROTOCOL_VERSION, Permissions, RejectReason, SESSION_ALPN, SessionTicket,
@@ -30,7 +31,9 @@ pub struct Rejected(pub RejectReason);
 /// How traffic currently flows to the peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathKind {
-    /// Direct UDP (LAN, IPv6, port mapping or hole punching).
+    /// Direct UDP within the local network (see [`is_local_path`]).
+    Local,
+    /// Direct UDP over the internet (IPv6, port mapping or hole punching).
     Direct,
     /// Through a relay server (still end-to-end encrypted).
     Relay,
@@ -194,10 +197,20 @@ impl Session {
         let paths = self.conn.paths();
         match paths.iter().find(|p| p.is_selected()) {
             Some(p) => PathInfo {
-                kind: if p.is_relay() {
-                    PathKind::Relay
-                } else {
-                    PathKind::Direct
+                kind: match p.remote_addr() {
+                    TransportAddr::Relay(_) => PathKind::Relay,
+                    TransportAddr::Ip(remote) => {
+                        let local = match p.local_addr() {
+                            LocalTransportAddr::Ip(ip) => *ip,
+                            _ => None,
+                        };
+                        if is_local_path(local, remote.ip()) {
+                            PathKind::Local
+                        } else {
+                            PathKind::Direct
+                        }
+                    }
+                    _ => PathKind::Direct,
                 },
                 rtt: Some(p.rtt()),
             },
@@ -441,4 +454,65 @@ fn is_closed(err: &anyhow::Error) -> bool {
             .downcast_ref::<iroh::endpoint::ConnectionError>()
             .is_some()
     })
+}
+
+/// Whether a direct path to `remote` stays inside the local network: the
+/// peer has a private, link-local or loopback address, or a global IPv6
+/// address on our own link (the same /64 as `local`, the address of ours the
+/// path uses). The provider's carrier-grade NAT (100.64.0.0/10) is not local.
+fn is_local_path(local: Option<IpAddr>, remote: IpAddr) -> bool {
+    match remote.to_canonical() {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
+        IpAddr::V6(ip) => {
+            ip.is_unique_local()
+                || ip.is_unicast_link_local()
+                || ip.is_loopback()
+                || matches!(
+                    local.map(|l| l.to_canonical()),
+                    Some(IpAddr::V6(l)) if l.segments()[..4] == ip.segments()[..4]
+                )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_paths() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        // Home network, link-local, this computer.
+        for remote in [
+            "192.168.1.20",
+            "10.0.0.5",
+            "172.16.3.4",
+            "169.254.10.1",
+            "127.0.0.1",
+            "fd12:3456::1",
+            "fe80::1",
+            "::1",
+            "::ffff:192.168.1.20",
+        ] {
+            assert!(is_local_path(None, ip(remote)), "{remote}");
+        }
+        // The internet, and the provider's carrier-grade NAT.
+        for remote in [
+            "203.0.113.7",
+            "100.64.0.1",
+            "172.32.0.1",
+            "2001:db8:1:2::5",
+            "::ffff:203.0.113.7",
+        ] {
+            assert!(!is_local_path(None, ip(remote)), "{remote}");
+        }
+        // A global IPv6 address is local when it is on our own link.
+        let me = Some(ip("2001:db8:1:2::9"));
+        assert!(is_local_path(me, ip("2001:db8:1:2::5")));
+        assert!(!is_local_path(me, ip("2001:db8:1:3::5")));
+        assert!(!is_local_path(
+            Some(ip("192.168.1.9")),
+            ip("2001:db8:1:2::5")
+        ));
+    }
 }

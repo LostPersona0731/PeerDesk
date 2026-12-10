@@ -83,6 +83,8 @@ Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışı
 
 İki taraf da CGNAT / symmetric NAT arkasındaysa ve IPv6 yoksa relay zorunludur.
 
+İzleme ekranındaki bağlantı bilgisi o an seçili yolu yazar: **yerel ağ** (doğrudan; karşının adresi özel, link-local ya da loopback, veya genel IPv6 ama bizimle aynı /64'te), **doğrudan** (internet üzerinden) ya da **röle**. Karar `Session::path()` içinde (`is_local_path`); CGNAT adresleri (100.64.0.0/10) yerel sayılmaz.
+
 ---
 
 ## 3. Protokol (`crates/peerdesk-proto`)

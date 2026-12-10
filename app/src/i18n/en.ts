@@ -306,6 +306,7 @@ export const en = {
   "sess.stopNotPermitted": "no permission to see the screen",
   "sess.stopStartFailed": "screen sharing didn't start on the other side",
   "sess.stopFailed": "screen sharing broke off on the other side",
+  "sess.local": "local network",
   "sess.direct": "direct",
   "sess.relay": "relay",
   "sess.cpuEncoding": "CPU encoding",
