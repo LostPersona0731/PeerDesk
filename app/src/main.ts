@@ -684,11 +684,12 @@ input("#peer-id").onkeydown = (e) => {
 async function saveSettings(change: Partial<Settings>) {
   const next = { ...settings, ...change };
   try {
-    await invoke("save_settings", { settings: next });
+    const deferred = await invoke<boolean>("save_settings", { settings: next });
     settings = next;
     $("#s-error").hidden = true;
     renderPrivacy();
     renderPort();
+    if (deferred) toast(t("set.deferred"));
   } catch (e) {
     $("#s-error").textContent = String(e);
     $("#s-error").hidden = false;

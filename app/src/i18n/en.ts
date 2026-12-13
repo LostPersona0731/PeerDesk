@@ -233,6 +233,7 @@ export const en = {
   "set.ownName": "A name of your own",
   "set.ownNameHint": "E.g. Office computer. At most 40 characters.",
   "set.ownNamePlaceholder": "Your device's name",
+  "set.deferred": "This change applies when the session ends.",
   "set.incognitoNote":
     "Incognito is on: right now you appear as {name}, under a throwaway ID. Your usual name and ID come back when it's off.",
   // Both languages, so it can be found in either.
