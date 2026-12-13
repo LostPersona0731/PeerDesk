@@ -263,6 +263,9 @@ pub struct Core {
     starting: tokio::sync::Mutex<()>,
     /// The last start failed: no node, offline.
     net_error: Mutex<Option<NetError>>,
+    /// A network setting changed during a session: the node restarts with the
+    /// saved settings once the session is over. Cleared by every start.
+    restart_due: AtomicBool,
     pending: Mutex<HashMap<u64, IncomingSession>>,
     active: Mutex<Option<Arc<Active>>>,
     next_id: AtomicU64,
@@ -445,6 +448,7 @@ impl Core {
             node: RwLock::new(None),
             starting: tokio::sync::Mutex::new(()),
             net_error: Mutex::new(None),
+            restart_due: AtomicBool::new(false),
             pending: Mutex::new(HashMap::new()),
             active: Mutex::new(None),
             next_id: AtomicU64::new(1),
@@ -522,6 +526,8 @@ impl Core {
     /// the UI hears why (`node-error`, [`Self::net_error`]).
     pub async fn start_node(self: &Arc<Self>) -> Result<NodeInfo> {
         let _one = self.starting.lock().await;
+        // Whatever was saved so far is what this start uses.
+        self.restart_due.store(false, Ordering::Relaxed);
         let result = self.start().await;
         let error = result.as_ref().err().map(NetError::of);
         *self.net_error.lock().unwrap() = error.clone();
@@ -1305,6 +1311,10 @@ impl Core {
         if let Some(back) = wallpaper {
             let _ = tokio::time::timeout(Duration::from_millis(1500), back).await;
         }
+        // Network settings changed meanwhile: restart from a task of its own,
+        // not from the one that ran this session.
+        let core = self.app.state::<Arc<Core>>().inner().clone();
+        tauri::async_runtime::spawn(core.restart_if_due());
     }
 
     /// Undo [`Self::open_session`] for a session no longer in the slot.
@@ -1455,6 +1465,32 @@ impl Core {
         self.active()
             .map(|a| a.view.lock().unwrap().clone())
             .unwrap_or_default()
+    }
+
+    /// A network setting was saved while a session runs: restart when it ends.
+    pub fn defer_restart(&self) {
+        self.restart_due.store(true, Ordering::Relaxed);
+    }
+
+    /// The session is over: apply network settings saved during it. A restart
+    /// would break a connection request that waits for an answer, or an
+    /// attempt of our own, so those are waited out first.
+    async fn restart_if_due(self: Arc<Self>) {
+        while self.restart_due.load(Ordering::Relaxed) {
+            if self.active.lock().unwrap().is_some() {
+                // Another session began; its end brings us back here.
+                return;
+            }
+            if !self.busy() {
+                tracing::info!("restarting the network with the settings saved during the session");
+                if let Err(e) = self.start_node().await {
+                    // Reported to the UI by start_node (`node-error`).
+                    tracing::warn!("restart after session failed: {e:#}");
+                }
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
     }
 
     /// The wallpaper switch changed: apply it to a session sharing this screen.

@@ -208,6 +208,7 @@ export const ar: Texts = {
   "set.ownName": "اسم من اختيارك",
   "set.ownNameHint": "مثال: كمبيوتر المكتب. 40 حرفًا كحد أقصى.",
   "set.ownNamePlaceholder": "اسم جهازك",
+  "set.deferred": "يُطبَّق هذا التغيير عند انتهاء الاتصال.",
   "set.incognitoNote": "وضع التخفي مفعّل: تظهر الآن باسم {name} وبمعرّف مؤقت. يعود اسمك ومعرّفك المعتادان عند إيقافه.",
   "set.language": "اللغة / Language",
   "set.uiLanguage": "لغة الواجهة",

@@ -690,11 +690,12 @@ async function saveSettings(change: Partial<Settings>) {
   // bring the old value back.
   const next = (settings = { ...settings, ...change });
   try {
-    await invoke("save_settings", { settings: next });
+    const deferred = await invoke<boolean>("save_settings", { settings: next });
     void emitTo("screen", "settings-changed");
     $("#s-error").hidden = true;
     renderPrivacy();
     renderPort();
+    if (deferred) toast(t("set.deferred"));
   } catch (e) {
     $("#s-error").textContent = String(e);
     $("#s-error").hidden = false;

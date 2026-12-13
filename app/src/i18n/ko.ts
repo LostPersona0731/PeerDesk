@@ -208,6 +208,7 @@ export const ko: Texts = {
   "set.ownName": "직접 정한 이름",
   "set.ownNameHint": "예: 사무실 컴퓨터. 최대 40자.",
   "set.ownNamePlaceholder": "기기 이름",
+  "set.deferred": "이 변경 사항은 연결이 종료되면 적용됩니다.",
   "set.incognitoNote": "시크릿 모드 켜짐: 지금 {name}(이)라는 이름과 임시 ID로 표시됩니다. 끄면 평소 이름과 ID로 돌아옵니다.",
   "set.language": "언어 / Language",
   "set.uiLanguage": "인터페이스 언어",

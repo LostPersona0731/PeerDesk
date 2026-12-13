@@ -208,6 +208,7 @@ export const de: Texts = {
   "set.ownName": "Ein eigener Name",
   "set.ownNameHint": "Z. B. Bürocomputer. Höchstens 40 Zeichen.",
   "set.ownNamePlaceholder": "Name deines Geräts",
+  "set.deferred": "Diese Änderung gilt, sobald die Verbindung beendet ist.",
   "set.incognitoNote": "Inkognito ist an: Du erscheinst gerade als {name} mit einer Wegwerf-ID. Nach dem Ausschalten kommen dein üblicher Name und deine ID zurück.",
   "set.language": "Sprache / Language",
   "set.uiLanguage": "Sprache der Oberfläche",

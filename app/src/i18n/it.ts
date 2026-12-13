@@ -208,6 +208,7 @@ export const it: Texts = {
   "set.ownName": "Un nome tuo",
   "set.ownNameHint": "Es. Computer dell'ufficio. Massimo 40 caratteri.",
   "set.ownNamePlaceholder": "Nome del tuo dispositivo",
+  "set.deferred": "Questa modifica verrà applicata al termine della connessione.",
   "set.incognitoNote": "Incognito attivo: ora appari come {name}, con un ID temporaneo. Il nome e l'ID abituali torneranno quando lo disattivi.",
   "set.language": "Lingua / Language",
   "set.uiLanguage": "Lingua dell'interfaccia",

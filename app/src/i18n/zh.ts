@@ -208,6 +208,7 @@ export const zh: Texts = {
   "set.ownName": "自定义名称",
   "set.ownNameHint": "例如：办公室电脑。最多 40 个字符。",
   "set.ownNamePlaceholder": "你的设备名称",
+  "set.deferred": "此更改将在连接结束后生效。",
   "set.incognitoNote": "隐身模式已开启：你当前以 {name} 的名称和临时 ID 出现。关闭后会恢复你平时的名称和 ID。",
   "set.language": "语言 / Language",
   "set.uiLanguage": "界面语言",

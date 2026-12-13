@@ -208,6 +208,7 @@ export const ja: Texts = {
   "set.ownName": "自分で付ける名前",
   "set.ownNameHint": "例: オフィスのパソコン。最大 40 文字。",
   "set.ownNamePlaceholder": "デバイスの名前",
+  "set.deferred": "この変更は接続の終了後に適用されます。",
   "set.incognitoNote": "シークレットモードがオンです。現在 {name} という名前と一時的な ID で表示されています。オフにするといつもの名前と ID に戻ります。",
   "set.language": "言語 / Language",
   "set.uiLanguage": "表示言語",

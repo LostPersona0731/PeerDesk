@@ -208,6 +208,7 @@ export const ru: Texts = {
   "set.ownName": "Своё имя",
   "set.ownNameHint": "Например: Рабочий компьютер. Не более 40 символов.",
   "set.ownNamePlaceholder": "Имя вашего устройства",
+  "set.deferred": "Это изменение вступит в силу после завершения подключения.",
   "set.incognitoNote": "Инкогнито включено: сейчас вас видят как {name} с временным ID. Обычные имя и ID вернутся после выключения.",
   "set.language": "Язык / Language",
   "set.uiLanguage": "Язык интерфейса",

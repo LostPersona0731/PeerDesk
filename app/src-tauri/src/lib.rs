@@ -121,9 +121,10 @@ fn get_settings(core: State<'_, Arc<Core>>) -> Settings {
     core.settings.lock().unwrap().clone()
 }
 
-/// Save settings; restarts the network when a network option changed.
+/// Save settings; restarts the network when a network option changed. The
+/// answer is true when that restart had to wait for the running session to end.
 #[tauri::command]
-async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Settings) -> R<()> {
+async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Settings) -> R<bool> {
     settings.validate().map_err(err)?;
     logfile::enable(settings.log_to_file);
     let (restart, language, auto_update, wallpaper, share_monitor) = {
@@ -170,6 +171,12 @@ async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Set
         }
         let _ = app.emit("language", i18n::current().code());
     }
+    // Flagged before looking at the session, so that one ending right now
+    // still sees it (start_node clears it again).
+    if restart {
+        core.defer_restart();
+    }
+    let mut deferred = false;
     if restart && core.active().is_err() {
         if let Err(e) = core.start_node().await {
             // Saved all the same: a taken port keeps the network offline, and
@@ -179,9 +186,10 @@ async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Set
             }
         }
     } else {
+        deferred = restart;
         core.sync_restricted().await;
     }
-    Ok(())
+    Ok(deferred)
 }
 
 /// Full access for the devices that have it (`Device::full_access`), from now on: "on", "limited" (on, but

@@ -208,6 +208,7 @@ export const hi: Texts = {
   "set.ownName": "अपना चुना हुआ नाम",
   "set.ownNameHint": "जैसे: ऑफ़िस कंप्यूटर। अधिकतम 40 अक्षर।",
   "set.ownNamePlaceholder": "आपके डिवाइस का नाम",
+  "set.deferred": "यह बदलाव कनेक्शन समाप्त होने पर लागू होगा।",
   "set.incognitoNote": "गुप्त मोड चालू है: अभी आप {name} नाम और अस्थायी ID से दिखते हैं। बंद करने पर आपका सामान्य नाम और ID वापस आ जाएँगे।",
   "set.language": "भाषा / Language",
   "set.uiLanguage": "इंटरफ़ेस की भाषा",

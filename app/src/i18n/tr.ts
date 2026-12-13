@@ -225,6 +225,7 @@ export const tr = {
   "set.ownName": "Kendi belirlediğin ad",
   "set.ownNameHint": "Örn. Ofis bilgisayarı. En fazla 40 karakter.",
   "set.ownNamePlaceholder": "Cihazının adı",
+  "set.deferred": "Bu değişiklik oturum bitince uygulanacak.",
   "set.incognitoNote":
     "Gizli mod açık: şu an {name} adıyla ve geçici bir ID ile görünüyorsun. Gizli mod kapanınca her zamanki adın ve ID'n geri gelir.",
   // In English too, so it can be found in any language.

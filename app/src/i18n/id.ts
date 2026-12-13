@@ -208,6 +208,7 @@ export const id: Texts = {
   "set.ownName": "Nama pilihan sendiri",
   "set.ownNameHint": "Mis. Komputer kantor. Maksimal 40 karakter.",
   "set.ownNamePlaceholder": "Nama perangkat Anda",
+  "set.deferred": "Perubahan ini berlaku setelah koneksi berakhir.",
   "set.incognitoNote": "Mode samaran aktif: saat ini Anda tampil sebagai {name}, dengan ID sementara. Nama dan ID biasa kembali saat dimatikan.",
   "set.language": "Bahasa / Language",
   "set.uiLanguage": "Bahasa antarmuka",
