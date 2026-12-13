@@ -33,6 +33,9 @@ pub struct Security {
 struct State {
     /// `Some` = restricted mode: only these peers may ask.
     allowed: Option<HashSet<NodeId>>,
+    /// Devices on the user's list: limited per device only, never by the
+    /// shared budget that strangers use up.
+    known: HashSet<NodeId>,
     requests: HashMap<NodeId, VecDeque<Instant>>,
     all_requests: VecDeque<Instant>,
 }
@@ -47,31 +50,51 @@ impl Security {
         self.state.lock().unwrap().allowed = allowed;
     }
 
+    /// Devices on the user's list. They are limited per device only, so a
+    /// flood of requests from unknown IDs cannot lock them out.
+    pub fn set_known(&self, known: HashSet<NodeId>) {
+        self.state.lock().unwrap().known = known;
+    }
+
     pub fn restricted(&self) -> bool {
         self.state.lock().unwrap().allowed.is_some()
     }
 
     /// Decide whether a connection request may reach the approval dialog.
     pub fn check(&self, peer: NodeId) -> Result<(), RejectReason> {
-        let now = Instant::now();
+        self.check_at(peer, Instant::now())
+    }
+
+    fn check_at(&self, peer: NodeId, now: Instant) -> Result<(), RejectReason> {
         let mut st = self.state.lock().unwrap();
         if st.allowed.as_ref().is_some_and(|a| !a.contains(&peer)) {
             // Turned away without asking anyone; costs us nothing to repeat.
             return Err(RejectReason::NotAllowed);
         }
 
-        let per_peer = st.requests.entry(peer).or_default();
-        prune(per_peer, now);
-        if per_peer.len() >= PER_PEER_REQUESTS {
-            return Err(RejectReason::RateLimited);
-        }
-        per_peer.push_back(now);
+        // Forget old entries everywhere so the table cannot grow forever.
+        st.requests.retain(|_, q| {
+            prune(q, now);
+            !q.is_empty()
+        });
         prune(&mut st.all_requests, now);
-        if st.all_requests.len() >= GLOBAL_REQUESTS {
+
+        // A refused request is not recorded, so it does not use up the
+        // sender's own allowance.
+        if st
+            .requests
+            .get(&peer)
+            .is_some_and(|q| q.len() >= PER_PEER_REQUESTS)
+        {
             return Err(RejectReason::RateLimited);
         }
-        st.all_requests.push_back(now);
-        st.requests.retain(|_, q| !q.is_empty());
+        if !st.known.contains(&peer) {
+            if st.all_requests.len() >= GLOBAL_REQUESTS {
+                return Err(RejectReason::RateLimited);
+            }
+            st.all_requests.push_back(now);
+        }
+        st.requests.entry(peer).or_default().push_back(now);
         Ok(())
     }
 }
@@ -109,5 +132,42 @@ mod tests {
         assert_eq!(s.check(peer(2)), Err(RejectReason::NotAllowed));
         s.set_allowed(None);
         assert_eq!(s.check(peer(2)), Ok(()));
+    }
+
+    #[test]
+    fn strangers_cannot_lock_out_known_devices() {
+        let s = Security::new();
+        s.set_known([peer(200)].into());
+        for n in 0..GLOBAL_REQUESTS as u8 {
+            assert_eq!(s.check(peer(n)), Ok(()));
+        }
+        assert_eq!(s.check(peer(100)), Err(RejectReason::RateLimited));
+        assert_eq!(s.check(peer(200)), Ok(()));
+    }
+
+    #[test]
+    fn known_devices_are_limited_per_device() {
+        let s = Security::new();
+        s.set_known([peer(1)].into());
+        for _ in 0..PER_PEER_REQUESTS {
+            assert_eq!(s.check(peer(1)), Ok(()));
+        }
+        assert_eq!(s.check(peer(1)), Err(RejectReason::RateLimited));
+        assert_eq!(s.check(peer(2)), Ok(()));
+    }
+
+    #[test]
+    fn old_entries_are_forgotten() {
+        let s = Security::new();
+        let now = Instant::now();
+        for n in 0..10 {
+            assert_eq!(s.check_at(peer(n), now), Ok(()));
+        }
+        assert_eq!(s.state.lock().unwrap().requests.len(), 10);
+        let later = now + WINDOW + Duration::from_secs(1);
+        assert_eq!(s.check_at(peer(50), later), Ok(()));
+        let st = s.state.lock().unwrap();
+        assert_eq!(st.requests.len(), 1);
+        assert_eq!(st.all_requests.len(), 1);
     }
 }
