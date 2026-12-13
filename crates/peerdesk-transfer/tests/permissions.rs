@@ -55,18 +55,22 @@ async fn only_offered_peer_can_fetch() {
     // A peer that was not offered anything is refused.
     let res = stranger
         .transfer
-        .download(sender_id, offer.root, |_| {})
+        .download(sender_id, offer.root, u64::MAX, |_| {})
         .await;
     assert!(res.is_err(), "stranger must not be able to fetch");
 
     // The intended peer gets the file.
     friend
         .transfer
-        .download(sender_id, offer.root, |_| {})
+        .download(sender_id, offer.root, u64::MAX, |_| {})
         .await
         .expect("friend download");
     let out = friend._dir.join("out");
-    let written = friend.transfer.export(offer.root, &out).await.unwrap();
+    let written = friend
+        .transfer
+        .export(offer.root, &offer.entries, &out)
+        .await
+        .unwrap();
     assert_eq!(written.len(), 1);
     assert_eq!(std::fs::read(&written[0]).unwrap(), b"gizli veri");
 
@@ -81,7 +85,7 @@ async fn only_offered_peer_can_fetch() {
     sender.transfer.revoke(offer2.root);
     let res = friend
         .transfer
-        .download(sender_id, offer2.root, |_| {})
+        .download(sender_id, offer2.root, u64::MAX, |_| {})
         .await;
     assert!(res.is_err(), "revoked offer must be refused");
 

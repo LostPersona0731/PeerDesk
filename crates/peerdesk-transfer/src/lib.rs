@@ -22,6 +22,7 @@ use iroh_blobs::{
     api::{
         TempTag,
         blobs::{AddPathOptions, ExportMode, ExportOptions, ImportMode},
+        proto::BlobStatus,
         remote::GetProgressItem,
     },
     format::collection::Collection,
@@ -181,12 +182,36 @@ impl Transfer {
         Ok(info.local_bytes())
     }
 
+    /// Most payload bytes a download of `entries` may legitimately bring.
+    ///
+    /// `GetProgressItem::Progress(n)` is the running total of payload bytes
+    /// (verified leaf data, not the size headers or hashes) over the whole
+    /// request, which includes the two blobs that describe the collection:
+    /// the hash sequence (32 bytes per file plus one for the names blob) and
+    /// the names blob (13 header bytes, a count and, per name, a length and
+    /// the name). This adds that overhead, with the widest possible length
+    /// prefixes, to the offered sizes.
+    pub fn download_limit(entries: &[Entry]) -> u64 {
+        // postcard writes lengths as varints: at most 10 bytes for a count and
+        // 5 for a name shorter than 4 GiB.
+        let overhead = entries.iter().fold(32 + 13 + 10, |sum: u64, e| {
+            sum.saturating_add(32 + 5 + e.name.len() as u64)
+        });
+        entries
+            .iter()
+            .fold(overhead, |sum, e| sum.saturating_add(e.size))
+    }
+
     /// Fetch an offer from `peer`, resuming from whatever is already stored.
     /// `on_progress` receives bytes downloaded in this run (excluding resumed bytes).
+    /// The transfer is stopped once more than `limit` bytes arrive (see
+    /// [`download_limit`](Self::download_limit)): the peer only gets to send
+    /// what it offered.
     pub async fn download(
         &self,
         peer: EndpointId,
         root: Hash,
+        limit: u64,
         mut on_progress: impl FnMut(u64),
     ) -> Result<()> {
         let conn = self
@@ -201,7 +226,13 @@ impl Transfer {
             .stream();
         while let Some(item) = stream.next().await {
             match item {
-                GetProgressItem::Progress(n) => on_progress(n),
+                GetProgressItem::Progress(n) => {
+                    if n > limit {
+                        conn.close(1u32.into(), b"too much data");
+                        bail!("the peer sent more data than offered");
+                    }
+                    on_progress(n);
+                }
                 GetProgressItem::Done(_) => {
                     conn.close(0u32.into(), b"done");
                     return Ok(());
@@ -213,12 +244,23 @@ impl Transfer {
     }
 
     /// Write a completed download into `dest_dir`. Returns the written paths.
-    /// Names are sanitized; existing files are never overwritten.
-    pub async fn export(&self, root: Hash, dest_dir: &Path) -> Result<Vec<PathBuf>> {
+    /// Nothing is written unless the collection holds exactly the `offered`
+    /// files (same names, same order, same sizes). Names are sanitized;
+    /// existing files are never overwritten.
+    ///
+    /// Data that fails the check stays in the blob store: the store has no
+    /// garbage collection and blobs cannot be deleted from outside iroh-blobs.
+    pub async fn export(
+        &self,
+        root: Hash,
+        offered: &[Entry],
+        dest_dir: &Path,
+    ) -> Result<Vec<PathBuf>> {
         let dest_dir = std::path::absolute(dest_dir)?;
         let collection = Collection::load(root, self.store.as_ref())
             .await
             .map_err(|e| anyhow::anyhow!("reading file list: {e}"))?;
+        self.check_offered(&collection, offered).await?;
         let mut written = Vec::new();
         for (name, hash) in collection.iter() {
             let Some(rel) = sanitize_relative(name) else {
@@ -242,6 +284,25 @@ impl Transfer {
             written.push(target);
         }
         Ok(written)
+    }
+
+    /// The collection must list the offered files and nothing else, and every
+    /// blob must be complete in the store with the offered size.
+    async fn check_offered(&self, collection: &Collection, offered: &[Entry]) -> Result<()> {
+        const MISMATCH: &str = "the files received are not the ones offered";
+        if collection.len() != offered.len() {
+            bail!(MISMATCH);
+        }
+        for ((name, hash), want) in collection.iter().zip(offered) {
+            if *name != want.name {
+                bail!(MISMATCH);
+            }
+            match self.store.blobs().status(*hash).await {
+                Ok(BlobStatus::Complete { size }) if size == want.size => {}
+                _ => bail!(MISMATCH),
+            }
+        }
+        Ok(())
     }
 
     pub async fn shutdown(&self) {

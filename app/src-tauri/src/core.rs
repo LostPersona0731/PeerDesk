@@ -1798,6 +1798,16 @@ impl Core {
         let root = Hash::from_bytes(offer.root);
         let id = offer.id;
         let total = offer.total_bytes;
+        // What the person agreed to; the transfer is held to it.
+        let offered: Vec<peerdesk_transfer::Entry> = offer
+            .files
+            .iter()
+            .map(|f| peerdesk_transfer::Entry {
+                name: f.name.clone(),
+                size: f.size,
+            })
+            .collect();
+        let limit = peerdesk_transfer::Transfer::download_limit(&offered);
         let done = Arc::new(AtomicU64::new(0));
         let progress = tauri::async_runtime::spawn({
             let (done, app) = (done.clone(), self.app.clone());
@@ -1812,13 +1822,17 @@ impl Core {
             }
         });
         let res = tokio::select! {
-            r = transfer.download(a.session.remote(), root, |n| done.store(n, Ordering::Relaxed)) => r,
+            r = transfer.download(a.session.remote(), root, limit, |n| done.store(n, Ordering::Relaxed)) => r,
             _ = a.session.closed() => Err(anyhow!("peer disconnected")),
             _ = stop => Err(Cancelled.into()),
         };
         progress.abort();
         res?;
-        transfer.export(root, &a.downloads).await
+        // The host may have switched the permission off while this ran.
+        if !a.session.granted().file_transfer {
+            return Err(Cancelled.into());
+        }
+        transfer.export(root, &offered, &a.downloads).await
     }
 
     // ----- clipboard -----

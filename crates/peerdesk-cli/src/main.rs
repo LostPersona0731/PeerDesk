@@ -990,6 +990,16 @@ impl Chat {
         let transfer = self.ctx.node.transfer();
         let root = Hash::from_bytes(offer.root);
         let total = offer.total_bytes;
+        // What was offered; the transfer is held to it.
+        let offered: Vec<peerdesk_transfer::Entry> = offer
+            .files
+            .iter()
+            .map(|f| peerdesk_transfer::Entry {
+                name: f.name.clone(),
+                size: f.size,
+            })
+            .collect();
+        let limit = peerdesk_transfer::Transfer::download_limit(&offered);
 
         let resumed = transfer.local_bytes(root).await.unwrap_or(0).min(total);
         if resumed > 0 {
@@ -1027,7 +1037,7 @@ impl Chat {
         let started = Instant::now();
         // Stop as soon as the session drops instead of waiting for a QUIC idle timeout.
         let res = tokio::select! {
-            r = transfer.download(self.session.remote(), root, |n| done.store(n, Ordering::Relaxed)) => r,
+            r = transfer.download(self.session.remote(), root, limit, |n| done.store(n, Ordering::Relaxed)) => r,
             _ = self.session.closed() => Err(anyhow::anyhow!("peer disconnected")),
         };
         finished.store(true, Ordering::Relaxed);
@@ -1041,7 +1051,7 @@ impl Chat {
             human(fetched),
             human((fetched as f64 / secs.max(0.001)) as u64)
         );
-        let written = transfer.export(root, &self.ctx.downloads).await?;
+        let written = transfer.export(root, &offered, &self.ctx.downloads).await?;
         for path in &written {
             println!("#{id}: saved {}", path.display());
         }
