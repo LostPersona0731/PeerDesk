@@ -35,6 +35,26 @@ struct Flow {
     rate: Option<RateController>,
 }
 
+/// Spaces out key frames made for a viewer's request.
+#[derive(Default)]
+struct KeyframeGap {
+    last: Option<Instant>,
+}
+
+impl KeyframeGap {
+    /// `true` (and the time is noted) when a key frame may be made now.
+    fn due(&mut self, now: Instant) -> bool {
+        if self
+            .last
+            .is_some_and(|t| now.duration_since(t) < KEYFRAME_MIN_GAP)
+        {
+            return false;
+        }
+        self.last = Some(now);
+        true
+    }
+}
+
 impl Flow {
     /// Record an acknowledgement. Frame numbers start at 1 and `sent` is the
     /// number of the last frame handed out, so anything above it was never
@@ -54,9 +74,9 @@ struct Shared {
     flow_cond: Condvar,
     stop: AtomicBool,
     keyframe: AtomicBool,
-    /// When a viewer last asked for a key frame; asking again within
-    /// [`KEYFRAME_MIN_GAP`] is ignored, since key frames are the costly ones.
-    last_keyframe_request: Mutex<Option<Instant>>,
+    /// A viewer asked for a key frame. Served by the encoder once
+    /// [`KEYFRAME_MIN_GAP`] has passed since the last such one.
+    keyframe_asked: AtomicBool,
     /// Bitrate the adaptive controller wants; the encoder thread applies it.
     target_kbps: AtomicU32,
     /// The running capture; the encoder thread moves it to another monitor
@@ -105,7 +125,7 @@ impl ScreenHost {
             flow_cond: Condvar::new(),
             stop: AtomicBool::new(false),
             keyframe: AtomicBool::new(false),
-            last_keyframe_request: Mutex::new(None),
+            keyframe_asked: AtomicBool::new(false),
             target_kbps: AtomicU32::new(0),
             capture: Mutex::new(Capture {
                 capturer: Some(capturer),
@@ -239,13 +259,7 @@ impl ScreenHost {
     }
 
     pub fn request_keyframe(&self) {
-        let now = Instant::now();
-        let mut last = self.shared.last_keyframe_request.lock().unwrap();
-        if last.is_some_and(|t| now.duration_since(t) < KEYFRAME_MIN_GAP) {
-            return;
-        }
-        *last = Some(now);
-        self.shared.keyframe.store(true, Ordering::Relaxed);
+        self.shared.keyframe_asked.store(true, Ordering::Relaxed);
     }
 
     pub fn stop(mut self) {
@@ -389,6 +403,7 @@ fn encode_loop(
     let mut encoder: Option<Box<dyn Encoder>> = None;
     let mut info: Option<ScreenInfo> = None;
     let mut watch = Watch::new();
+    let mut kf_gap = KeyframeGap::default();
     let mut tell = false;
     let mut scaler = Scaler::new();
     let started = Instant::now();
@@ -471,7 +486,13 @@ fn encode_loop(
                 ..info.clone()
             }));
         }
-        if shared.keyframe.swap(false, Ordering::Relaxed) {
+        // The host's own request is served at once; a viewer's waits out the gap.
+        let viewer_due =
+            shared.keyframe_asked.load(Ordering::Relaxed) && kf_gap.due(Instant::now());
+        if viewer_due {
+            shared.keyframe_asked.store(false, Ordering::Relaxed);
+        }
+        if shared.keyframe.swap(false, Ordering::Relaxed) || viewer_due {
             enc.request_keyframe();
         }
         let target = shared.target_kbps.load(Ordering::Relaxed);
@@ -555,5 +576,14 @@ mod tests {
         // An older acknowledgement never moves the counter back.
         assert!(flow.acknowledge(1));
         assert_eq!(flow.acked, 3);
+    }
+
+    #[test]
+    fn keyframe_requests_wait_for_the_gap() {
+        let mut gap = KeyframeGap::default();
+        let t = Instant::now();
+        assert!(gap.due(t));
+        assert!(!gap.due(t + KEYFRAME_MIN_GAP / 2));
+        assert!(gap.due(t + KEYFRAME_MIN_GAP));
     }
 }
