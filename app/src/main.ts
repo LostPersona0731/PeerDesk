@@ -118,6 +118,8 @@ interface FileOffer {
   id: number;
   files: { name: string; size: number }[];
   total_bytes: number;
+  /** Taken without a question (an unattended session): shown as accepted. */
+  auto?: boolean;
 }
 
 // ----- helpers -----
@@ -1518,6 +1520,10 @@ function dropAllOffers() {
 }
 
 listen<FileOffer>("file-offer", ({ payload }) => {
+  if (payload.auto) {
+    upsert("in", payload.id, { ...offerName(payload), total: payload.total_bytes, state: "active" });
+    return;
+  }
   offers.push(payload);
   if (offers.length > 1) renderQueued();
   else showOffer();

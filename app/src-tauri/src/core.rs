@@ -443,6 +443,9 @@ pub struct Active {
     /// This side of the session is over: it ended, or the sides were swapped
     /// and another `Active` carries the session on. See [`Active::granted`].
     over: AtomicBool,
+    /// The session began through unattended access: nobody is at this
+    /// computer to answer questions, so file offers are taken as they come.
+    unattended: bool,
 }
 
 #[derive(Default)]
@@ -1144,6 +1147,7 @@ impl Core {
             limited,
         );
         active.knows_cursor = AtomicBool::new(knows_cursor);
+        active.unattended = unattended;
         let active = Arc::new(active);
         // One session at a time, claimed in one step: a second session that
         // got in alongside would run on unseen, outside the bar and the
@@ -2185,8 +2189,20 @@ impl Core {
                         f.folder = a.downloads.display().to_string();
                         e.push(What::Files(f));
                     });
-                    self.show_question(a);
-                    self.emit("file-offer", offer);
+                    if a.unattended && a.role == Role::Host {
+                        // Nobody is here to press Accept, and the window is
+                        // out of reach of remote input. The offer passed the
+                        // same checks; it goes the way an accepted one does,
+                        // and the window only shows it as accepted.
+                        let mut event = serde_json::to_value(&offer)?;
+                        event["auto"] = true.into();
+                        self.emit("file-offer", event);
+                        self.accept_files(a.clone(), offer).await?;
+                    } else {
+                        // The question is asked in the main window.
+                        self.show_question(a);
+                        self.emit("file-offer", offer);
+                    }
                 }
             }
             ControlMessage::FileAccept { id } => {
@@ -2641,6 +2657,13 @@ impl Core {
             self.note_files(&a, Dir::In, id, FileState::Declined);
             return a.session.send(&ControlMessage::FileCancel { id }).await;
         }
+        self.accept_files(a, offer).await
+    }
+
+    /// Say yes to a stored offer and download it (a person pressed Accept, or
+    /// the session takes offers by itself).
+    async fn accept_files(self: &Arc<Self>, a: Arc<Active>, offer: FileOffer) -> Result<()> {
+        let id = offer.id;
         a.session.send(&ControlMessage::FileAccept { id }).await?;
         self.note_files(&a, Dir::In, id, FileState::Accepted);
         let (stop_tx, stop) = tokio::sync::oneshot::channel();
@@ -2889,6 +2912,7 @@ impl Active {
             reverse_seq: AtomicU64::new(0),
             reverse_refused: Mutex::new((0, None)),
             over: AtomicBool::new(false),
+            unattended: false,
         }
     }
 
