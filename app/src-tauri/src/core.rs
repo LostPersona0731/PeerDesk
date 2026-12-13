@@ -666,28 +666,101 @@ impl Core {
             requested: incoming.requested,
         };
         let gone = incoming.closed();
-        self.pending.lock().unwrap().insert(request_id, incoming);
+        // Who is on the device list, taken before the pending lock so that
+        // the two locks are never held together.
+        let on_list: std::collections::HashSet<String> = self
+            .settings
+            .lock()
+            .unwrap()
+            .devices
+            .iter()
+            .map(|d| d.id.clone())
+            .collect();
+        let verdict = {
+            let mut pending = self.pending.lock().unwrap();
+            let waiting: Vec<Waiting> = pending
+                .iter()
+                .map(|(id, w)| {
+                    let peer = w.peer().to_string();
+                    Waiting {
+                        id: *id,
+                        known: on_list.contains(&peer),
+                        peer,
+                    }
+                })
+                .collect();
+            match admit(&waiting, &peer, on_list.contains(&peer)) {
+                Admission::Refuse => Err(incoming),
+                Admission::Admit { replaces } => {
+                    let older = replaces.and_then(|id| pending.remove(&id).map(|o| (id, o)));
+                    pending.insert(request_id, incoming);
+                    Ok(older)
+                }
+            }
+        };
+        let older = match verdict {
+            Ok(older) => older,
+            Err(mut incoming) => {
+                // Too many strangers waiting: nothing to show, nothing to record.
+                tauri::async_runtime::spawn(async move {
+                    incoming.reject(RejectReason::RateLimited).await;
+                });
+                return;
+            }
+        };
+        if let Some((old_id, mut old)) = older {
+            // The same device asked again (cancel and retry, say): its older
+            // question is closed, and the new one takes its place.
+            self.emit("incoming-cancelled", old_id);
+            tauri::async_runtime::spawn(async move {
+                old.reject(RejectReason::UserDeclined).await;
+            });
+        }
         // Started minimized with Windows or just tucked away: bring the
         // question to the front so the request is not missed.
         self.show_main();
         let (name, requested) = (event.name.clone(), event.requested);
         self.emit("incoming", event);
-        // The requester may give up before we answer: close the question.
+        // The requester may give up before we answer, or never answer
+        // at all: close the question in both cases.
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
-            gone.await;
-            if me.pending.lock().unwrap().remove(&request_id).is_some() {
-                me.emit("incoming-cancelled", request_id);
-                me.record_request(
-                    Role::Host,
-                    &peer,
-                    name.as_deref(),
-                    requested,
-                    Outcome::Missed,
-                    "",
-                );
+            tokio::select! {
+                _ = gone => {}
+                // A little after the requester's own wait ran out.
+                _ = tokio::time::sleep(peerdesk_net::APPROVAL_TIMEOUT + Duration::from_secs(5)) => {}
             }
+            me.request_missed(request_id, &peer, name.as_deref(), requested);
         });
+    }
+
+    /// A waiting request went away unanswered (its sender left or stopped
+    /// waiting): close its question and note it as missed. A request that was
+    /// answered meanwhile is no longer in the list and is left alone.
+    fn request_missed(
+        &self,
+        request_id: u64,
+        peer: &str,
+        name: Option<&str>,
+        requested: Permissions,
+    ) {
+        if self.pending.lock().unwrap().remove(&request_id).is_some() {
+            self.emit("incoming-cancelled", request_id);
+            self.record_request(Role::Host, peer, name, requested, Outcome::Missed, "");
+        }
+    }
+
+    /// A session began: requests still waiting can no longer be answered
+    /// "yes". They are turned down like one that arrives during a session,
+    /// and their questions close.
+    fn turn_down_waiting(&self) {
+        let waiting: Vec<_> = self.pending.lock().unwrap().drain().collect();
+        for (id, mut incoming) in waiting {
+            self.emit("incoming-cancelled", id);
+            tauri::async_runtime::spawn(async move {
+                incoming.reject(RejectReason::UserDeclined).await;
+            });
+        }
     }
 
     /// The user answered the approval dialog.
@@ -843,6 +916,8 @@ impl Core {
             session.close();
             bail!("already connected");
         }
+        // Those still waiting for an answer cannot get one now.
+        self.turn_down_waiting();
         if role == Role::Host {
             // The other side must not see (or be able to aim at) our windows.
             self.hide_from_capture(true);
@@ -2038,9 +2113,92 @@ pub fn key_event(code: &str, down: bool) -> Option<InputEvent> {
     })
 }
 
+/// How many requests from devices that are not on the device list may wait
+/// at once. Known devices do not count, so strangers cannot lock them out.
+const MAX_WAITING_STRANGERS: usize = 8;
+
+/// A request waiting for an answer.
+struct Waiting {
+    id: u64,
+    peer: String,
+    known: bool,
+}
+
+enum Admission {
+    /// May wait; `replaces` is that device's older request, which goes.
+    Admit { replaces: Option<u64> },
+    /// Too many strangers are waiting.
+    Refuse,
+}
+
+/// May a request from `peer` join those already waiting?
+fn admit(waiting: &[Waiting], peer: &str, known: bool) -> Admission {
+    // One request per device: a new one replaces the old one, so an honest
+    // cancel-and-retry is never answered with an error (and the count of
+    // waiting requests does not grow).
+    if let Some(old) = waiting.iter().find(|w| w.peer == peer) {
+        return Admission::Admit {
+            replaces: Some(old.id),
+        };
+    }
+    if !known && waiting.iter().filter(|w| !w.known).count() >= MAX_WAITING_STRANGERS {
+        return Admission::Refuse;
+    }
+    Admission::Admit { replaces: None }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn waiting(n: u64, known: bool) -> Vec<Waiting> {
+        (0..n)
+            .map(|i| Waiting {
+                id: i,
+                peer: format!("peer{i}"),
+                known,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn strangers_share_eight_places() {
+        let full = waiting(MAX_WAITING_STRANGERS as u64, false);
+        assert!(matches!(
+            admit(&full[..7], "new", false),
+            Admission::Admit { replaces: None }
+        ));
+        assert!(matches!(admit(&full, "new", false), Admission::Refuse));
+    }
+
+    #[test]
+    fn known_devices_are_never_refused_for_the_cap() {
+        let full = waiting(20, false);
+        assert!(matches!(
+            admit(&full, "friend", true),
+            Admission::Admit { replaces: None }
+        ));
+        // And known devices waiting do not use up the strangers' places.
+        let mut mixed = waiting(7, false);
+        mixed.extend((100..120).map(|i| Waiting {
+            id: i,
+            peer: format!("k{i}"),
+            known: true,
+        }));
+        assert!(matches!(
+            admit(&mixed, "new", false),
+            Admission::Admit { replaces: None }
+        ));
+    }
+
+    #[test]
+    fn same_device_replaces_its_request_even_when_full() {
+        let full = waiting(MAX_WAITING_STRANGERS as u64, false);
+        assert!(matches!(
+            admit(&full, "peer3", false),
+            Admission::Admit { replaces: Some(3) }
+        ));
+    }
 
     fn offer(files: &[(&str, u64)], total: u64) -> FileOffer {
         FileOffer {
