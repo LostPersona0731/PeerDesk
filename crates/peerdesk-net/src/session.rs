@@ -236,10 +236,18 @@ impl Session {
     /// Next control message, or `None` when the peer closed the session.
     pub async fn recv(&self) -> Result<Option<ControlMessage>> {
         let mut recv = self.recv.lock().await;
-        match read_msg(&mut recv).await {
-            Ok(m) => Ok(Some(m)),
-            Err(e) if is_closed(&e) => Ok(None),
-            Err(e) => Err(e),
+        loop {
+            match read_frame(&mut recv).await {
+                // A kind of message this version does not know is skipped, so
+                // newer peers can send new messages without breaking the session.
+                Ok(body) => {
+                    if let Some(m) = decode_known(&body) {
+                        return Ok(Some(m));
+                    }
+                }
+                Err(e) if is_closed(&e) => return Ok(None),
+                Err(e) => return Err(e),
+            }
         }
     }
 
@@ -441,7 +449,24 @@ async fn write_msg(send: &mut SendStream, msg: &ControlMessage) -> Result<()> {
     Ok(())
 }
 
+/// Handshake messages: anything that does not decode is an error.
 async fn read_msg(recv: &mut RecvStream) -> Result<ControlMessage> {
+    Ok(ControlMessage::decode(&read_frame(recv).await?)?)
+}
+
+/// Decode a complete frame; one that does not decode is logged and dropped.
+fn decode_known(body: &[u8]) -> Option<ControlMessage> {
+    match ControlMessage::decode(body) {
+        Ok(m) => Some(m),
+        Err(e) => {
+            tracing::debug!("skipping control message of {} bytes: {e}", body.len());
+            None
+        }
+    }
+}
+
+/// One length-prefixed frame, undecoded.
+async fn read_frame(recv: &mut RecvStream) -> Result<Vec<u8>> {
     let mut len = [0u8; 4];
     recv.read_exact(&mut len).await?;
     let len = u32::from_le_bytes(len) as usize;
@@ -450,7 +475,7 @@ async fn read_msg(recv: &mut RecvStream) -> Result<ControlMessage> {
     }
     let mut body = vec![0u8; len];
     recv.read_exact(&mut body).await?;
-    Ok(ControlMessage::decode(&body)?)
+    Ok(body)
 }
 
 fn is_closed(err: &anyhow::Error) -> bool {
@@ -487,6 +512,18 @@ fn is_local_path(local: Option<IpAddr>, remote: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_messages_are_skipped() {
+        let known = ControlMessage::Clipboard("hi".into()).encode().unwrap();
+        assert!(matches!(
+            decode_known(&known),
+            Some(ControlMessage::Clipboard(t)) if t == "hi"
+        ));
+        // A variant number no version has defined yet, and an empty frame.
+        assert!(decode_known(&[0x7f, 1, 2, 3]).is_none());
+        assert!(decode_known(&[]).is_none());
+    }
 
     #[test]
     fn local_paths() {
