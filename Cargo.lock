@@ -4239,6 +4239,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "peerdesk-clipboard"
+version = "0.8.1"
+dependencies = [
+ "anyhow",
+ "tracing",
+ "tracing-subscriber",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "peerdesk-codec"
 version = "0.8.1"
 dependencies = [
