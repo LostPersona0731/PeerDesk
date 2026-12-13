@@ -47,7 +47,7 @@ pub use iroh::SecretKey;
 pub use peerdesk_proto::ALPN;
 pub use peerdesk_transfer::Transfer;
 pub use security::Security;
-pub use session::{IncomingSession, PathInfo, PathKind, Rejected, Session};
+pub use session::{APPROVAL_TIMEOUT, IncomingSession, PathInfo, PathKind, Rejected, Session};
 
 /// How long an approved peer has to show up on the session endpoint.
 const TICKET_TTL: Duration = Duration::from_secs(30);
