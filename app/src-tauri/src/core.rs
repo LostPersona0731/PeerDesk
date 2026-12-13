@@ -32,6 +32,43 @@ use tokio::sync::RwLock;
 use crate::history::{Dir, Entry, FileState, Files, History, Outcome, What};
 use crate::settings::Settings;
 
+/// Offers that may wait for an answer at once (downloads still running
+/// count, they stay in `incoming` until done).
+const MAX_WAITING_OFFERS: usize = 16;
+
+/// Whether an offer from the peer is worth asking the person about. The names
+/// are shown in the question, and the totals are what the download is held to.
+fn check_offer(
+    offer: &FileOffer,
+    waiting: usize,
+    id_waiting: bool,
+) -> std::result::Result<(), &'static str> {
+    if waiting >= MAX_WAITING_OFFERS {
+        return Err("too many offers waiting");
+    }
+    if id_waiting {
+        return Err("an offer with this id is already waiting");
+    }
+    if offer.files.is_empty() {
+        return Err("no files");
+    }
+    let sum = offer
+        .files
+        .iter()
+        .try_fold(0u64, |sum, f| sum.checked_add(f.size));
+    if sum != Some(offer.total_bytes) {
+        return Err("sizes do not add up");
+    }
+    if offer
+        .files
+        .iter()
+        .any(|f| peerdesk_transfer::sanitize_relative(&f.name).is_none())
+    {
+        return Err("a file name we would not save");
+    }
+    Ok(())
+}
+
 /// A download stopped on purpose (by either side), not a failure.
 #[derive(Debug)]
 struct Cancelled;
@@ -1257,10 +1294,23 @@ impl Core {
                 }
             }
             ControlMessage::FileOffer(offer) => {
-                if !s.granted().file_transfer {
+                // Checked and stored under one lock so two offers cannot both
+                // take the last place.
+                let refused = if s.granted().file_transfer {
+                    let mut waiting = a.incoming.lock().unwrap();
+                    let verdict =
+                        check_offer(&offer, waiting.len(), waiting.contains_key(&offer.id));
+                    if verdict.is_ok() {
+                        waiting.insert(offer.id, offer.clone());
+                    }
+                    verdict.err()
+                } else {
+                    Some("file transfer is not allowed")
+                };
+                if let Some(why) = refused {
+                    tracing::warn!("turned down file offer {}: {why}", offer.id);
                     s.send(&ControlMessage::FileCancel { id: offer.id }).await?;
                 } else {
-                    a.incoming.lock().unwrap().insert(offer.id, offer.clone());
                     tracing::info!(
                         "offered {} file(s), {} bytes",
                         offer.files.len(),
@@ -1977,6 +2027,39 @@ pub fn key_event(code: &str, down: bool) -> Option<InputEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn offer(files: &[(&str, u64)], total: u64) -> FileOffer {
+        FileOffer {
+            id: 7,
+            root: [0; 32],
+            files: files
+                .iter()
+                .map(|(name, size)| FileEntry {
+                    name: (*name).into(),
+                    size: *size,
+                })
+                .collect(),
+            total_bytes: total,
+        }
+    }
+
+    #[test]
+    fn offers_are_checked_before_they_wait() {
+        assert!(check_offer(&offer(&[("a.txt", 3), ("d/b.txt", 4)], 7), 0, false).is_ok());
+        assert!(check_offer(&offer(&[("a.txt", 3)], 3), MAX_WAITING_OFFERS - 1, false).is_ok());
+        // Full, or the id is already waiting.
+        assert!(check_offer(&offer(&[("a.txt", 3)], 3), MAX_WAITING_OFFERS, false).is_err());
+        assert!(check_offer(&offer(&[("a.txt", 3)], 3), 0, true).is_err());
+        // Nothing offered, or the total is not the sum.
+        assert!(check_offer(&offer(&[], 0), 0, false).is_err());
+        assert!(check_offer(&offer(&[("a.txt", 3)], 4), 0, false).is_err());
+        // Sizes that overflow must not wrap around to the stated total.
+        let big = offer(&[("a", u64::MAX), ("b", 2)], 1);
+        assert!(check_offer(&big, 0, false).is_err());
+        // Names we would not save.
+        assert!(check_offer(&offer(&[("../x", 1)], 1), 0, false).is_err());
+        assert!(check_offer(&offer(&[("a\u{202E}b.exe", 1)], 1), 0, false).is_err());
+    }
 
     #[test]
     fn chat_drops_a_flood_and_keeps_the_latest() {
