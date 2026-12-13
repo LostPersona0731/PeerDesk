@@ -76,6 +76,7 @@ Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışı
 - n0'ın ücretsiz public relay ve discovery sunucuları. İçeriği göremezler, sadece meta veri (IP, Node ID, zaman).
 - Kendi relay: Ayarlar → Ağ → özel relay adresi (`iroh-relay`). Kod değişmez.
 - Bağlantı portu: Ayarlar → Güvenlik → Ağ → Bağlantı portu (CLI: `--port`). Boşken oturum uç noktası her açılışta rastgele boş bir UDP portu alır. Sabit port (1024–65535) IPv4'te ve olabiliyorsa IPv6'da açılır; modemde yönlendirmek ya da güvenlik duvarına kural yazmak için. Port doluysa PeerDesk çevrimdışı kalır ve nedenini ana ekrandaki durum düğmesinde ve port satırının altında yazar (`PortInUse` → `node-error` olayı / `node_error` komutu). Az önce kapanan kendi düğümümüz portu bir an daha tutar, bu yüzden bağlamadan önce 2 sn beklenir. Ağ aynı anda tek kez başlatılır (`Core::starting`); yoksa art arda kaydedilen iki ayar aynı port için yarışır. Kapının portu yoktur (sadece relay); gizli modda port kullanılmaz.
+- Ağ ayarları (IP gizleme, aktarıcı adresi, bağlantı portu, yükleme sınırı) düğümü yeniden başlatır. Oturum sürerken değişen ayar kaydedilir, düğüm oturum bitince yeniden başlar (`restart_due`); ayarlar sayfası bunu bir bildirimle söyler.
 - n0 relay'leri yavaş (testte ~1 Mbit/s): relay üzerinden görüntü düşük kalitede akar.
 
 ### Bağlantı sırası
@@ -128,7 +129,10 @@ Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışı
 - **Gözetimsiz erişim** (0.6.0): `Settings.unattended` ana anahtarı açıksa ve `Device.unattended = Some(izinler)` ise istek onay penceresine gitmeden kabul edilir; verilen izin `intersect(izinler, istenen)`. Kimlik doğrulama iroh anahtarıyla (ID = açık anahtar), parola yok, protokol değişmedi. İzin verilen cihaz sabitlenir (geçmişten düşmez); listeden silinince izin de gider. Bağlantı açılınca `unattended-session` olayı ile bildirim çıkar, host çubuğu her zamanki gibi açılır.
 - **Kısıtlı istek modu** (onaydan önce, isteğe bağlı): sadece `devices` listesindeki ID'ler onay penceresine ulaşır, diğerleri `NotAllowed` ile otomatik reddedilir. Liste değişince (bağlantı, silme, ekleme) izin listesi güncellenir. Parola 0.4.0'da kaldırıldı.
 - **ID yenileme**: `identity::regenerate`, düğüm yeniden başlar; eski anahtar silindiği için eski ID'ye hiçbir yoldan ulaşılamaz.
-- **Deneme sınırı**: aynı ID dakikada 5 istek, herkes birlikte dakikada 30.
+- **Deneme sınırı**: aynı ID dakikada 5 istek; listede olmayan cihazlar hep birlikte dakikada 30. `devices` listesindeki cihazlar ortak sınıra sayılmaz, yabancılar onları kilitleyemez (`Security::set_known`).
+- **Bekleyen istekler**: onay penceresi istekleri birer birer sorar; ikinci istek açık pencerenin üstüne yazmaz, sırada bekler. Listede olmayan cihazlardan en çok 8 istek bekler (`MAX_WAITING_STRANGERS`), bir cihazın yeni isteği eskisinin yerini alır, cevaplanmayan istek isteyenin bekleme süresinden 5 sn sonra düşer (`APPROVAL_TIMEOUT` + 5 sn, geçmişe cevapsız olarak yazılır). Oturum başlayınca bekleyen diğer istekler reddedilir.
+- **Dosya teklifleri**: en çok 16 teklif bekler (`MAX_WAITING_OFFERS`). Boş, toplamı tutmayan, bekleyen bir id'yi yineleyen ya da kaydedilmeyecek bir ad taşıyan teklif sorulmadan reddedilir (`check_offer`). Adlarda gizli yön ve sıfır genişlik işaretleri, 255 UTF-16 biriminden uzun parça, 32'den derin yol ve 1024 karakterden uzun ad kabul edilmez (`sanitize_relative`). İndirme teklif edilen boyutu aşınca kesilir (`Transfer::download_limit`); gelen dosyaların adları ve boyutları teklifle birebir aynı değilse hiçbir şey yazılmaz (`check_offered`); dosya izni indirme sırasında kapatıldıysa da yazılmaz.
+- **Akış**: gönderilmemiş karelerin onayı yok sayılır, istenen bit hızı en çok 100 Mbit/sn'dir, izleyenin anahtar kare isteği en sık 500 ms'de bir karşılanır (istek düşmez, bekler).
 - **IP hiçbir zaman arayüzde gösterilmez**, her yerde sadece ID görünür (kesin kural).
 - Güvenilir ID listesi yok (karar: herkes her seferinde onaylanır).
 
@@ -334,6 +338,7 @@ cargo build --release -p peerdesk-cli                   # target/release/peerdes
 - Host çubuğu sabit genişlikte; çok uzun cihaz adları kısaltılır.
 - İzleyen taraf sesi kendi ayarından (Ayarlar → Medya) tamamen kapatabilir, oturum içinde ayrı sessize alma düğmesi yok.
 - Uygulama tek oturum destekler (aynı anda bir bağlantı).
+- İptal edilen ya da teklifle uyuşmadığı için yazılmayan aktarımın verisi `blobs` deposunda kalır; depo şimdilik temizlik yapmıyor.
 
 ---
 
