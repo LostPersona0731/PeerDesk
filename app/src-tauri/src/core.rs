@@ -660,16 +660,19 @@ impl Core {
 
     /// Restricted mode: only devices in our list may send requests.
     fn apply_restricted(&self, node: &Node) {
-        let allowed = {
+        // Both sets come from the same device list under one lock, so the
+        // allow-list and the "known" set always change together.
+        let (allowed, known) = {
             let s = self.settings.lock().unwrap();
-            s.restricted.then(|| {
-                s.devices
-                    .iter()
-                    .filter_map(|d| peerdesk_net::parse_node_id(&d.id).ok())
-                    .collect()
-            })
+            let known: std::collections::HashSet<_> = s
+                .devices
+                .iter()
+                .filter_map(|d| peerdesk_net::parse_node_id(&d.id).ok())
+                .collect();
+            (s.restricted.then(|| known.clone()), known)
         };
         node.security().set_allowed(allowed);
+        node.security().set_known(known);
     }
 
     /// Settings or the device list changed: update the doorbell's allow-list.
