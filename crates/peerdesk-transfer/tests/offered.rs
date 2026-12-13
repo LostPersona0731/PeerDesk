@@ -75,12 +75,6 @@ async fn only_the_offered_files_are_written() {
 
     // The limit worked out from the offer is enough for the whole transfer.
     let limit = Transfer::download_limit(&offer.entries);
-    receiver
-        .transfer
-        .download(sender_id, offer.root, limit, |_| {})
-        .await
-        .expect("download within the limit");
-
     let out = receiver.dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
 
@@ -97,6 +91,7 @@ async fn only_the_offered_files_are_written() {
     });
     let mut swapped = offer.entries.clone();
     swapped.reverse();
+    // A refused export ends the receive, so each case downloads again.
     for (what, expected) in [
         ("wrong name", wrong_name),
         ("wrong size", wrong_size),
@@ -104,12 +99,22 @@ async fn only_the_offered_files_are_written() {
         ("extra entry", extra),
         ("other order", swapped),
     ] {
+        receiver
+            .transfer
+            .download(sender_id, offer.root, limit, |_| {})
+            .await
+            .expect("download within the limit");
         let res = receiver.transfer.export(offer.root, &expected, &out).await;
         let err = res.expect_err(what).to_string();
         assert!(err.contains("not the ones offered"), "{what}: {err}");
         assert!(is_empty(&out), "{what}: something was written");
     }
 
+    receiver
+        .transfer
+        .download(sender_id, offer.root, limit, |_| {})
+        .await
+        .expect("download within the limit");
     // What was offered is written.
     let written = receiver
         .transfer
