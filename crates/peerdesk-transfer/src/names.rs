@@ -12,10 +12,11 @@ pub(crate) fn collect(path: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(
         .with_context(|| format!("{} has no file name", path.display()))?
         .to_string_lossy()
         .into_owned();
-    walk(path, &base, out)
+    walk(path, &base, out, usize::MAX)
 }
 
-fn walk(path: &Path, name: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
+/// Stops early once `out` holds more than `max` files (the caller checks).
+fn walk(path: &Path, name: &str, out: &mut Vec<(String, PathBuf)>, max: usize) -> Result<()> {
     let meta = std::fs::symlink_metadata(path).with_context(|| format!("{}", path.display()))?;
     if meta.is_dir() {
         let mut children: Vec<_> = std::fs::read_dir(path)
@@ -23,14 +24,54 @@ fn walk(path: &Path, name: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()>
             .collect::<std::io::Result<_>>()?;
         children.sort_by_key(|e| e.file_name());
         for child in children {
+            if out.len() > max {
+                break;
+            }
             let child_name = format!("{name}/{}", child.file_name().to_string_lossy());
-            walk(&child.path(), &child_name, out)?;
+            walk(&child.path(), &child_name, out, max)?;
         }
     } else if meta.is_file() {
         out.push((name.to_string(), path.to_path_buf()));
     }
     // Symlinks and special files are skipped on purpose.
     Ok(())
+}
+
+/// What [`list_limited`] found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Listing {
+    /// Every file, as `prepare` would offer it.
+    Files(Vec<crate::Entry>),
+    /// More files than the limit; the walk stopped early.
+    TooMany,
+}
+
+/// The files under `paths` with the relative names and sizes `prepare` would
+/// put in an offer, without hashing anything. Gives up as soon as there are
+/// more than `max` files, so copying a whole drive does not walk it.
+pub fn list_limited(paths: &[PathBuf], max: usize) -> Result<Listing> {
+    let mut files = Vec::new();
+    for path in paths {
+        let path =
+            std::path::absolute(path).with_context(|| format!("resolving {}", path.display()))?;
+        let base = path
+            .file_name()
+            .with_context(|| format!("{} has no file name", path.display()))?
+            .to_string_lossy()
+            .into_owned();
+        walk(&path, &base, &mut files, max)?;
+        if files.len() > max {
+            return Ok(Listing::TooMany);
+        }
+    }
+    let mut entries = Vec::with_capacity(files.len());
+    for (name, path) in files {
+        let size = std::fs::metadata(&path)
+            .with_context(|| format!("reading {}", path.display()))?
+            .len();
+        entries.push(crate::Entry { name, size });
+    }
+    Ok(Listing::Files(entries))
 }
 
 const RESERVED: &[&str] = &[
@@ -104,6 +145,43 @@ pub(crate) fn unique_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listing_matches_what_prepare_collects_and_stops_early() {
+        let dir = std::env::temp_dir().join(format!("pd-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("t/sub")).unwrap();
+        std::fs::write(dir.join("t/b.txt"), b"bb").unwrap();
+        std::fs::write(dir.join("t/sub/a.txt"), b"a").unwrap();
+        std::fs::write(dir.join("single.bin"), b"12345").unwrap();
+        let paths = vec![dir.join("t"), dir.join("single.bin")];
+
+        let mut collected = Vec::new();
+        for p in &paths {
+            collect(p, &mut collected).unwrap();
+        }
+        let names: Vec<_> = collected.iter().map(|(n, _)| n.clone()).collect();
+        let Listing::Files(files) = list_limited(&paths, 10).unwrap() else {
+            panic!("expected files");
+        };
+        assert_eq!(
+            files.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
+            names
+        );
+        assert_eq!(
+            files.iter().map(|f| f.size).collect::<Vec<_>>(),
+            vec![2, 1, 5]
+        );
+        // Exactly at the limit is fine, one more is too many.
+        assert!(matches!(
+            list_limited(&paths, 3).unwrap(),
+            Listing::Files(_)
+        ));
+        assert_eq!(list_limited(&paths, 2).unwrap(), Listing::TooMany);
+        // A path that is gone is an error, not an empty list.
+        assert!(list_limited(&[dir.join("missing")], 10).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn rejects_traversal_and_absolute() {

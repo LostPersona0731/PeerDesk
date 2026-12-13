@@ -38,7 +38,7 @@ use iroh_blobs::{
 use n0_future::StreamExt;
 
 pub use iroh_blobs::{ALPN, Hash};
-pub use names::sanitize_relative;
+pub use names::{Listing, list_limited, sanitize_relative};
 
 /// One file inside an offer.
 #[derive(Debug, Clone, PartialEq, Eq)]

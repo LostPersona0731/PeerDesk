@@ -15,6 +15,13 @@ pub const ALPN: &[u8] = b"peerdesk/2";
 /// address is only handed out in [`SessionTicket`] after approval.
 pub const SESSION_ALPN: &[u8] = b"peerdesk-session/2";
 
+/// Most files one clipboard announcement may list.
+pub const MAX_CLIP_FILES: usize = 500;
+
+/// Largest encoded [`ControlMessage::ClipboardFiles`] a side sends (a control
+/// frame holds 64 KiB; this leaves room).
+pub const MAX_CLIP_MESSAGE: usize = 48 * 1024;
+
 /// Bumped on every incompatible change to [`ControlMessage`].
 pub const PROTOCOL_VERSION: u16 = 9;
 
@@ -171,6 +178,34 @@ pub enum ControlMessage {
     /// when they work again. Only sent to a viewer that knows it (as
     /// [`Self::Cursor`]).
     InputBlocked(Option<BlockedBy>),
+    /// The sender copied or cut files: their names and sizes, numbered by the
+    /// sender (`seq`, only the latest counts). Only sent to a peer that knows
+    /// it, like the three after it (see [`knows_file_clipboard`]). Requires the
+    /// `clipboard` and `file_transfer` permissions. Content only travels once
+    /// somebody pastes.
+    /// An empty list takes the announcement back. Must fit one control frame:
+    /// at most [`MAX_CLIP_FILES`] files and [`MAX_CLIP_MESSAGE`] encoded bytes.
+    ClipboardFiles {
+        seq: u32,
+        cut: bool,
+        files: Vec<FileEntry>,
+    },
+    /// Somebody pasted the receiver's announcement `seq`: please offer its files.
+    ClipboardFetch {
+        seq: u32,
+    },
+    /// The answer to [`Self::ClipboardFetch`]: the offer for announcement `seq`
+    /// (an ordinary offer, answered with the usual accept, cancel and done
+    /// messages), or `None` when the files cannot be sent (any more).
+    ClipboardOffer {
+        seq: u32,
+        offer: Option<FileOffer>,
+    },
+    /// A cut announcement `seq` was pasted on the other side: the originals
+    /// may go.
+    ClipboardPasted {
+        seq: u32,
+    },
 }
 
 /// What is in front on the host and keeps remote keys out.
@@ -216,6 +251,41 @@ pub fn can_reverse(version: &str) -> bool {
 /// [`ControlMessage::InputBlocked`]? (As with [`can_reverse`].)
 pub fn knows_cursor(version: &str) -> bool {
     at_least(version, (0, 9, 2))
+}
+
+/// What this build knows beyond the messages every protocol 9 peer knows: a
+/// number that only grows. 1: the messages for copied files
+/// ([`ControlMessage::ClipboardFiles`] and the three after it).
+///
+/// A release number cannot say this (as it does for [`can_reverse`]): a
+/// build made before the release still carries the number of the last one,
+/// which does not know them, and a release that came out meanwhile would
+/// carry the number written here.
+pub const FEATURES: u32 = 1;
+
+/// The version a hello carries: the release, with [`FEATURES`] as a fourth
+/// number. Older versions read the first three only.
+pub fn hello_version(release: &str) -> String {
+    format!("{release}.{FEATURES}")
+}
+
+/// The [`FEATURES`] of the peer that sent `version` in its hello; 0 for a
+/// version that says nothing about it.
+pub fn features(version: &str) -> u32 {
+    version
+        .split('.')
+        .nth(3)
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Does the peer that sent `version` in its hello know
+/// [`ControlMessage::ClipboardFiles`] and the three messages after it? Only
+/// the sharing side gets a hello; it says so with an empty
+/// [`ControlMessage::ClipboardFiles`] when the connection begins, and the
+/// viewer sends none of these before it got one.
+pub fn knows_file_clipboard(version: &str) -> bool {
+    features(version) >= 1
 }
 
 fn at_least(version: &str, wanted: (u32, u32, u32)) -> bool {
@@ -391,7 +461,11 @@ impl ControlMessage {
             | Self::FileAccept { .. }
             | Self::FileCancel { .. }
             | Self::FileDone { .. }
-            | Self::Clipboard(_) => SentBy::Either,
+            | Self::Clipboard(_)
+            | Self::ClipboardFiles { .. }
+            | Self::ClipboardFetch { .. }
+            | Self::ClipboardOffer { .. }
+            | Self::ClipboardPasted { .. } => SentBy::Either,
         }
     }
 }
@@ -497,6 +571,37 @@ mod tests {
                 total_bytes: 10_000_000_000,
             }),
             ControlMessage::FileAccept { id: 7 },
+            ControlMessage::ClipboardFiles {
+                seq: 3,
+                cut: true,
+                files: vec![FileEntry {
+                    name: "klasör/a.bin".into(),
+                    size: 5,
+                }],
+            },
+            ControlMessage::ClipboardFiles {
+                seq: 4,
+                cut: false,
+                files: Vec::new(),
+            },
+            ControlMessage::ClipboardFetch { seq: 3 },
+            ControlMessage::ClipboardOffer {
+                seq: 3,
+                offer: Some(FileOffer {
+                    id: 8,
+                    root: [1; 32],
+                    files: vec![FileEntry {
+                        name: "a.bin".into(),
+                        size: 5,
+                    }],
+                    total_bytes: 5,
+                }),
+            },
+            ControlMessage::ClipboardOffer {
+                seq: 3,
+                offer: None,
+            },
+            ControlMessage::ClipboardPasted { seq: 3 },
             ControlMessage::Input(InputEvent::Key {
                 scancode: 0x38,
                 extended: true,
@@ -601,12 +706,73 @@ mod tests {
     }
 
     #[test]
+    fn the_hello_says_what_a_build_knows() {
+        let hello = hello_version("0.9.3");
+        assert_eq!(features(&hello), FEATURES);
+        assert!(knows_file_clipboard(&hello));
+        // Older versions go by the first three numbers, as before.
+        assert!(can_reverse(&hello) && knows_cursor(&hello));
+        // A release number alone says nothing, however high.
+        for old in ["0.9.3", "1.0.0", "", "0.9.3.x", "0.9.3."] {
+            assert_eq!(features(old), 0, "{old}");
+            assert!(!knows_file_clipboard(old));
+        }
+    }
+
+    /// Messages are numbered by their place in the enum: the new ones go at
+    /// the end, so that older peers read every old message as before.
+    #[test]
+    fn clipboard_messages_come_last() {
+        let last_old = ControlMessage::InputBlocked(None).encode().unwrap()[0];
+        let first_new = ControlMessage::ClipboardFiles {
+            seq: 0,
+            cut: false,
+            files: Vec::new(),
+        }
+        .encode()
+        .unwrap()[0];
+        assert_eq!(first_new, last_old + 1);
+        assert_eq!(
+            ControlMessage::ClipboardPasted { seq: 0 }.encode().unwrap()[0],
+            last_old + 4
+        );
+    }
+
+    /// The most files one announcement may hold fit a control frame (64 KiB
+    /// in peerdesk-net) with a long name each.
+    #[test]
+    fn a_full_announcement_is_small_enough_for_short_names() {
+        let msg = ControlMessage::ClipboardFiles {
+            seq: u32::MAX,
+            cut: true,
+            files: (0..MAX_CLIP_FILES)
+                .map(|i| FileEntry {
+                    name: format!("folder/file number {i}.txt"),
+                    size: u64::MAX,
+                })
+                .collect(),
+        };
+        assert!(msg.encode().unwrap().len() <= MAX_CLIP_MESSAGE);
+    }
+
+    #[test]
     fn shared_features_work_both_ways() {
         for msg in [
             ControlMessage::Clipboard("x".into()),
             ControlMessage::FileCancel { id: 1 },
             ControlMessage::Ping { nonce: 1 },
             ControlMessage::Text("merhaba".into()),
+            ControlMessage::ClipboardFetch { seq: 1 },
+            ControlMessage::ClipboardPasted { seq: 1 },
+            ControlMessage::ClipboardOffer {
+                seq: 1,
+                offer: None,
+            },
+            ControlMessage::ClipboardFiles {
+                seq: 1,
+                cut: false,
+                files: Vec::new(),
+            },
         ] {
             assert!(msg.sent_by().host_may_send(), "{msg:?}");
             assert!(msg.sent_by().viewer_may_send(), "{msg:?}");

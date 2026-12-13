@@ -432,7 +432,14 @@ $("#v-files").onclick = () => {
   if (!transfers.length) toast(t("file.dragHint"));
 };
 acceptDrops(() => !!session?.granted.file_transfer);
-listen<{ paths: string[] }>("file-received", ({ payload }) => toast(t("file.saved", { n: payload.paths.length })));
+listen<{ paths: string[]; paste?: boolean }>("file-received", ({ payload }) => {
+  // A paste of the shared clipboard is not something to announce.
+  if (!payload.paste) toast(t("file.saved", { n: payload.paths.length }));
+});
+listen("file-clip-too-many", () => toast(t("file.clipTooMany")));
+listen<{ ok: boolean }>("file-clip-recycled", ({ payload }) =>
+  toast(t(payload.ok ? "file.clipRecycled" : "file.clipKept"), 8000),
+);
 listen<{ error: string }>("file-failed", ({ payload }) => toast(t("file.receiveFailed", { e: payload.error })));
 
 // ----- chat (the shared side has it under its bar) -----

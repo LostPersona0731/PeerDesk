@@ -71,7 +71,7 @@ pub(crate) async fn client_handshake(
         &mut send,
         &ControlMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
-            app_version: env!("CARGO_PKG_VERSION").into(),
+            app_version: peerdesk_proto::hello_version(env!("CARGO_PKG_VERSION")),
             requested: Permissions::FULL,
             name,
         },
