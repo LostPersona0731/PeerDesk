@@ -411,6 +411,7 @@ export const it: Texts = {
   "file.failed": "Non riuscito",
   "file.incoming": "File in arrivo",
   "file.incomingText": p({ one: "{name} vuole inviare 1 file ({size}).", other: "{name} vuole inviare {n} file ({size})." }),
+  "req.queued": p({ one: "C'è un'altra richiesta di connessione in attesa. Comparirà quando rispondi a questa.", other: "Ci sono altre {n} richieste di connessione in attesa. La prossima comparirà quando rispondi a questa." }),
   "file.queued": p({ one: "C'è un'altra offerta di file in attesa. Comparirà quando rispondi a questa.", other: "Ci sono altre {n} offerte di file in attesa. La prossima comparirà quando rispondi a questa." }),
   "file.saved": p({ one: "1 file salvato nella cartella Download.", other: "{n} file salvati nella cartella Download." }),
   "file.receiveFailed": "Impossibile ricevere il file: {e}",

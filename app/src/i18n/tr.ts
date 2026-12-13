@@ -457,6 +457,7 @@ export const tr = {
   "file.failed": "Başarısız",
   "file.incoming": "Dosya geliyor",
   "file.incomingText": "{name} {n} dosya göndermek istiyor ({size}).",
+  "req.queued": "Sırada {n} bağlantı isteği daha var. Bunu yanıtlayınca sıradaki açılır.",
   "file.queued": "Sırada {n} dosya teklifi daha var. Bunu yanıtlayınca sıradaki açılır.",
   "file.saved": "{n} dosya İndirilenler klasörüne kaydedildi.",
   "file.receiveFailed": "Dosya alınamadı: {e}",

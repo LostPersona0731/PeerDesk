@@ -411,6 +411,7 @@ export const fr: Texts = {
   "file.failed": "Échec",
   "file.incoming": "Fichiers entrants",
   "file.incomingText": p({ one: "{name} veut envoyer {n} fichier ({size}).", other: "{name} veut envoyer {n} fichiers ({size})." }),
+  "req.queued": p({ one: "{n} autre demande de connexion est en attente. Elle s'affichera après votre réponse à celle-ci.", other: "{n} autres demandes de connexion sont en attente. La suivante s'affichera après votre réponse à celle-ci." }),
   "file.queued": p({ one: "{n} autre offre de fichiers est en attente. Elle s'affichera après votre réponse à celle-ci.", other: "{n} autres offres de fichiers sont en attente. La suivante s'affichera après votre réponse à celle-ci." }),
   "file.saved": p({ one: "{n} fichier enregistré dans le dossier Téléchargements.", other: "{n} fichiers enregistrés dans le dossier Téléchargements." }),
   "file.receiveFailed": "Réception du fichier impossible : {e}",

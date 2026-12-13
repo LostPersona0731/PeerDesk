@@ -411,6 +411,7 @@ export const ko: Texts = {
   "file.failed": "실패",
   "file.incoming": "받는 파일",
   "file.incomingText": p({ other: "{name}이(가) 파일 {n}개를 보내려고 합니다({size})." }),
+  "req.queued": p({ other: "연결 요청 {n}개가 더 기다리고 있습니다. 이 요청에 답하면 다음이 표시됩니다." }),
   "file.queued": p({ other: "파일 제안 {n}개가 더 기다리고 있습니다. 이 제안에 답하면 다음이 표시됩니다." }),
   "file.saved": p({ other: "파일 {n}개를 다운로드 폴더에 저장했습니다." }),
   "file.receiveFailed": "파일을 받을 수 없습니다: {e}",

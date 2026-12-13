@@ -411,6 +411,7 @@ export const es: Texts = {
   "file.failed": "Fallido",
   "file.incoming": "Archivos entrantes",
   "file.incomingText": p({ one: "{name} quiere enviar 1 archivo ({size}).", other: "{name} quiere enviar {n} archivos ({size})." }),
+  "req.queued": p({ one: "Hay 1 solicitud de conexión más en espera. Aparecerá cuando respondas a esta.", other: "Hay {n} solicitudes de conexión más en espera. La siguiente aparecerá cuando respondas a esta." }),
   "file.queued": p({ one: "Hay 1 oferta de archivos más en espera. Aparecerá cuando respondas a esta.", other: "Hay {n} ofertas de archivos más en espera. La siguiente aparecerá cuando respondas a esta." }),
   "file.saved": p({ one: "1 archivo guardado en la carpeta Descargas.", other: "{n} archivos guardados en la carpeta Descargas." }),
   "file.receiveFailed": "No se pudo recibir el archivo: {e}",

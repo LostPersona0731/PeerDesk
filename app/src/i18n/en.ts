@@ -481,6 +481,12 @@ export const en = {
   "file.incoming": "Incoming files",
   "file.incomingText": (v) =>
     plural(v.n, "{name} wants to send 1 file ({size}).", "{name} wants to send {n} files ({size})."),
+  "req.queued": (v) =>
+    plural(
+      v.n,
+      "1 more connection request is waiting. It comes up once you answer this one.",
+      "{n} more connection requests are waiting. The next comes up once you answer this one.",
+    ),
   "file.queued": (v) =>
     plural(
       v.n,

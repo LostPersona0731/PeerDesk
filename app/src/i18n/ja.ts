@@ -411,6 +411,7 @@ export const ja: Texts = {
   "file.failed": "失敗",
   "file.incoming": "ファイルの受信",
   "file.incomingText": p({ other: "{name} が {n} 個のファイルを送ろうとしています ({size})。" }),
+  "req.queued": p({ other: "ほかに {n} 件の接続リクエストが待っています。これに答えると次が表示されます。" }),
   "file.queued": p({ other: "ほかに {n} 件のファイルが待っています。これに答えると次が表示されます。" }),
   "file.saved": p({ other: "{n} 個のファイルをダウンロードフォルダーに保存しました。" }),
   "file.receiveFailed": "ファイルを受信できませんでした: {e}",

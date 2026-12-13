@@ -411,6 +411,7 @@ export const zh: Texts = {
   "file.failed": "失败",
   "file.incoming": "收到文件",
   "file.incomingText": p({ other: "{name} 想发送 {n} 个文件（{size}）。" }),
+  "req.queued": p({ other: "还有 {n} 个连接请求在等待。答复此请求后会显示下一个。" }),
   "file.queued": p({ other: "还有 {n} 个文件请求在等待。答复此请求后会显示下一个。" }),
   "file.saved": p({ other: "{n} 个文件已保存到“下载”文件夹。" }),
   "file.receiveFailed": "无法接收文件：{e}",

@@ -411,6 +411,7 @@ export const id: Texts = {
   "file.failed": "Gagal",
   "file.incoming": "File masuk",
   "file.incomingText": p({ other: "{name} ingin mengirim {n} file ({size})." }),
+  "req.queued": p({ other: "{n} permintaan koneksi lagi menunggu. Berikutnya muncul setelah Anda menjawab yang ini." }),
   "file.queued": p({ other: "{n} tawaran file lagi menunggu. Berikutnya muncul setelah Anda menjawab yang ini." }),
   "file.saved": p({ other: "{n} file disimpan ke folder Unduhan." }),
   "file.receiveFailed": "File tidak dapat diterima: {e}",

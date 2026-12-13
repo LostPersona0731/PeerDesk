@@ -1089,33 +1089,85 @@ function askName() {
 
 // ----- incoming requests -----
 
-listen<number>("incoming-cancelled", ({ payload }) => {
-  const dlg = $<HTMLDialogElement>("#incoming-dlg");
-  if (dlg.open && dlg.dataset.id === String(payload)) {
-    dlg.close();
-    toast(t("req.withdrawn"));
-  }
-});
-
 interface Request {
   peer: string;
   name: string | null;
   requested: Permissions;
 }
 
+/** A question waiting for the person's answer. */
+interface Pending {
+  id: string;
+  payload: Request;
+  respond: (grant: Permissions | null) => Promise<unknown>;
+  reverse: boolean;
+}
+
+// Requests are asked about one at a time: one that arrives while another is
+// shown waits its turn. (It used to take the dialog over, so "Accept" could
+// let in a device other than the one the person had read about.)
+const requests: Pending[] = [];
+/** Set during the short pause between two requests. */
+let requestGap: number | undefined;
+
+function renderRequestQueue() {
+  const n = requests.length - 1;
+  const queued = $("#in-queue");
+  queued.hidden = n < 1;
+  queued.textContent = n < 1 ? "" : t("req.queued", { n });
+}
+
+/** Request `id` was answered or withdrawn. */
+function dropRequest(id: string) {
+  const i = requests.findIndex((r) => r.id === id);
+  if (i < 0) return;
+  requests.splice(i, 1);
+  // One that waited behind: only the count changes.
+  if (i > 0) return renderRequestQueue();
+  // The one shown: the dialog closes, and the next comes after a short pause,
+  // so that a click meant for this one cannot answer that one.
+  $<HTMLDialogElement>("#incoming-dlg").close();
+  clearTimeout(requestGap);
+  requestGap = window.setTimeout(() => {
+    requestGap = undefined;
+    void showRequest();
+  }, 400);
+}
+
+listen<number>("incoming-cancelled", ({ payload }) => {
+  // Said only about the request the person is looking at. One that waited
+  // behind it, or is turned down because a session began, just leaves.
+  const dlg = $<HTMLDialogElement>("#incoming-dlg");
+  const shown = dlg.open && dlg.dataset.id === String(payload);
+  dropRequest(String(payload));
+  if (shown) toast(t("req.withdrawn"));
+});
+
 /**
  * Ask whether `payload.peer` may see this screen and what else it may do;
- * `respond` gets the answer, null for no. `id` marks the open question;
+ * `respond` gets the answer, null for no. `id` marks the question;
  * `reverse`: it comes from the device being viewed, to swap sides.
+ * It waits its turn when another question is open.
  */
-async function askAccess(
+function askAccess(
   id: string,
   payload: Request,
   respond: (grant: Permissions | null) => Promise<unknown>,
   reverse = false,
 ) {
+  // The same question again changes nothing.
+  if (requests.some((r) => r.id === id)) return;
+  requests.push({ id, payload, respond, reverse });
+  if (requests.length > 1) renderRequestQueue();
+  else void showRequest();
+}
+
+/** Ask about the oldest request (if any, and not during the pause). */
+async function showRequest() {
   const dlg = $<HTMLDialogElement>("#incoming-dlg");
-  if (dlg.open) dlg.close();
+  const request = requests[0];
+  if (!request || requestGap !== undefined) return;
+  const { id, payload, respond, reverse } = request;
   dlg.dataset.id = id;
   $("#in-text").textContent = t(reverse ? "rev.text" : "req.text");
   const known = deviceOf(payload.peer);
@@ -1128,6 +1180,7 @@ async function askAccess(
   );
   $("#in-known").classList.toggle("new", !known && !reverse);
   $("#in-full").hidden = !!incognito || !settings.full_access || !known?.full_access;
+  renderRequestQueue();
   const tiles = [...dlg.querySelectorAll<HTMLButtonElement>(".tile")];
   for (const t of tiles) {
     const k = t.dataset.perm as keyof Permissions;
@@ -1136,7 +1189,7 @@ async function askAccess(
     t.onclick = () => t.setAttribute("aria-pressed", String(t.getAttribute("aria-pressed") !== "true"));
   }
   const answer = async (accept: boolean) => {
-    dlg.close();
+    // Read the tiles before the dialog goes away.
     let grant: Permissions | null = null;
     if (accept) {
       // Seeing the screen is the point of connecting: always granted.
@@ -1145,6 +1198,7 @@ async function askAccess(
         grant[t.dataset.perm as keyof Permissions] = !t.disabled && t.getAttribute("aria-pressed") === "true";
       }
     }
+    dropRequest(id);
     try {
       await respond(grant);
     } catch (e) {
@@ -1157,7 +1211,7 @@ async function askAccess(
     e.preventDefault();
     answer(false);
   };
-  dlg.showModal();
+  if (!dlg.open) dlg.showModal();
   $("#in-accept").focus();
   try {
     await win.unminimize();
@@ -1180,7 +1234,7 @@ listen("reverse-request", () => {
   if (session?.role !== "viewer") return;
   const all = { view: true, control: true, file_transfer: true, clipboard: true, audio: true };
   const { peer, peer_name } = session;
-  void askAccess(REVERSE, { peer, name: peer_name, requested: all }, async (grant) => {
+  askAccess(REVERSE, { peer, name: peer_name, requested: all }, async (grant) => {
     await invoke("answer_reverse", { grant });
     if (!grant) backToView();
   }, true);
@@ -1206,8 +1260,7 @@ listen<SessionInfo>("session-started", ({ payload }) => {
 
 function leaveSession() {
   session = null;
-  const dlg = $<HTMLDialogElement>("#incoming-dlg");
-  if (dlg.open && dlg.dataset.id === REVERSE) dlg.close();
+  dropRequest(REVERSE);
   dropAllOffers();
   renderHome();
 }
