@@ -69,7 +69,7 @@ Ağ katmanı: **Iroh 1.5** (QUIC, hole punching, Node ID = public key).
 1. **Kapı (doorbell)**: kalıcı kimlik anahtarı, **sadece relay** (IP transport'u yok), ALPN `peerdesk/2`. Bağlantı isteği (`Hello`), izin listesi kontrolü ve onay buradan geçer. Karşı taraf ID'yi bilse bile IP öğrenemez.
 2. **Oturum (session)**: her açılışta yeni anahtar, ALPN `peerdesk-session/2`. Onaydan sonra adresi tek kullanımlık bir `SessionTicket` ile verilir, izleyen `Join` ile bağlanır. Görüntü, kontrol, ses ve dosyalar buradan, mümkünse doğrudan P2P akar. `private_mode` açıkken bu da relay-only.
 
-Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışır.
+Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışır. Alınan her aktarım kendi deposuna iner (`blobs-recv/<kök hash>`); dosyalar yazılınca depo silinir, böylece İndirilenler'deki dosya taşınsa ya da silinse de aynı içerik yeniden alınabilir. Yarıda kalan aktarımların en yeni üçü, kaldığı yerden devam edebilmek için bir hafta tutulur (yeniden başlatmadan sonra da). `blobs` deposu yalnızca kendi tekliflerimizi sunar ve her açılışta boş başlar.
 
 ### Varsayılan altyapı
 
@@ -330,7 +330,6 @@ cargo build --release -p peerdesk-cli                   # target/release/peerdes
 - Host çubuğu sabit genişlikte; çok uzun cihaz adları kısaltılır.
 - İzleyen taraf sesi kendi ayarından (Ayarlar → Medya) tamamen kapatabilir, oturum içinde ayrı sessize alma düğmesi yok.
 - Uygulama tek oturum destekler (aynı anda bir bağlantı).
-- İptal edilen ya da teklifle uyuşmadığı için yazılmayan aktarımın verisi `blobs` deposunda kalır; depo şimdilik temizlik yapmıyor.
 
 ---
 
