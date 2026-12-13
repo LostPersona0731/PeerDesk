@@ -4182,6 +4182,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "peerdesk-audio",
+ "peerdesk-clipboard",
  "peerdesk-input",
  "peerdesk-net",
  "peerdesk-proto",

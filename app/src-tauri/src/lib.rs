@@ -1,6 +1,7 @@
 mod autostart;
 mod autoupdate;
 mod core;
+mod filesclip;
 mod history;
 mod i18n;
 mod keygrab;

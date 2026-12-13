@@ -15,8 +15,15 @@ pub const ALPN: &[u8] = b"peerdesk/2";
 /// address is only handed out in [`SessionTicket`] after approval.
 pub const SESSION_ALPN: &[u8] = b"peerdesk-session/2";
 
+/// Most files one clipboard announcement may list.
+pub const MAX_CLIP_FILES: usize = 500;
+
+/// Largest encoded [`ControlMessage::ClipboardFiles`] a side sends (a control
+/// frame holds 64 KiB; this leaves room).
+pub const MAX_CLIP_MESSAGE: usize = 48 * 1024;
+
 /// Bumped on every incompatible change to [`ControlMessage`].
-pub const PROTOCOL_VERSION: u16 = 9;
+pub const PROTOCOL_VERSION: u16 = 10;
 
 /// Reasons in [`ControlMessage::ScreenStopped`]: codes, so the viewer can
 /// show them in its own language. Older hosts send an English sentence,
@@ -154,6 +161,32 @@ pub enum ControlMessage {
     /// Host: the person at the shared computer is using its mouse. Remote
     /// input pauses until the mouse has been still for a moment.
     HostBusy(bool),
+    /// The sender copied or cut files: their names and sizes, numbered by the
+    /// sender (`seq`, only the latest counts). Requires the `clipboard` and
+    /// `file_transfer` permissions. Content only travels once somebody pastes.
+    /// An empty list takes the announcement back. Must fit one control frame:
+    /// at most [`MAX_CLIP_FILES`] files and [`MAX_CLIP_MESSAGE`] encoded bytes.
+    ClipboardFiles {
+        seq: u32,
+        cut: bool,
+        files: Vec<FileEntry>,
+    },
+    /// Somebody pasted the receiver's announcement `seq`: please offer its files.
+    ClipboardFetch {
+        seq: u32,
+    },
+    /// The answer to [`Self::ClipboardFetch`]: the offer for announcement `seq`
+    /// (an ordinary offer, answered with the usual accept, cancel and done
+    /// messages), or `None` when the files cannot be sent (any more).
+    ClipboardOffer {
+        seq: u32,
+        offer: Option<FileOffer>,
+    },
+    /// A cut announcement `seq` was pasted on the other side: the originals
+    /// may go.
+    ClipboardPasted {
+        seq: u32,
+    },
 }
 
 /// What the sharing side reports about itself.
@@ -315,7 +348,11 @@ impl ControlMessage {
             | Self::FileAccept { .. }
             | Self::FileCancel { .. }
             | Self::FileDone { .. }
-            | Self::Clipboard(_) => SentBy::Either,
+            | Self::Clipboard(_)
+            | Self::ClipboardFiles { .. }
+            | Self::ClipboardFetch { .. }
+            | Self::ClipboardOffer { .. }
+            | Self::ClipboardPasted { .. } => SentBy::Either,
         }
     }
 }
@@ -419,6 +456,37 @@ mod tests {
                 total_bytes: 10_000_000_000,
             }),
             ControlMessage::FileAccept { id: 7 },
+            ControlMessage::ClipboardFiles {
+                seq: 3,
+                cut: true,
+                files: vec![FileEntry {
+                    name: "klasör/a.bin".into(),
+                    size: 5,
+                }],
+            },
+            ControlMessage::ClipboardFiles {
+                seq: 4,
+                cut: false,
+                files: Vec::new(),
+            },
+            ControlMessage::ClipboardFetch { seq: 3 },
+            ControlMessage::ClipboardOffer {
+                seq: 3,
+                offer: Some(FileOffer {
+                    id: 8,
+                    root: [1; 32],
+                    files: vec![FileEntry {
+                        name: "a.bin".into(),
+                        size: 5,
+                    }],
+                    total_bytes: 5,
+                }),
+            },
+            ControlMessage::ClipboardOffer {
+                seq: 3,
+                offer: None,
+            },
+            ControlMessage::ClipboardPasted { seq: 3 },
             ControlMessage::Input(InputEvent::Key {
                 scancode: 0x38,
                 extended: true,
@@ -489,6 +557,42 @@ mod tests {
         }
     }
 
+    /// Messages are numbered by their place in the enum: the new ones go at
+    /// the end, so that older peers read every old message as before.
+    #[test]
+    fn clipboard_messages_come_last() {
+        let last_old = ControlMessage::HostBusy(true).encode().unwrap()[0];
+        let first_new = ControlMessage::ClipboardFiles {
+            seq: 0,
+            cut: false,
+            files: Vec::new(),
+        }
+        .encode()
+        .unwrap()[0];
+        assert_eq!(first_new, last_old + 1);
+        assert_eq!(
+            ControlMessage::ClipboardPasted { seq: 0 }.encode().unwrap()[0],
+            last_old + 4
+        );
+    }
+
+    /// The most files one announcement may hold fit a control frame (64 KiB
+    /// in peerdesk-net) with a long name each.
+    #[test]
+    fn a_full_announcement_is_small_enough_for_short_names() {
+        let msg = ControlMessage::ClipboardFiles {
+            seq: u32::MAX,
+            cut: true,
+            files: (0..MAX_CLIP_FILES)
+                .map(|i| FileEntry {
+                    name: format!("folder/file number {i}.txt"),
+                    size: u64::MAX,
+                })
+                .collect(),
+        };
+        assert!(msg.encode().unwrap().len() <= MAX_CLIP_MESSAGE);
+    }
+
     #[test]
     fn shared_features_work_both_ways() {
         for msg in [
@@ -496,6 +600,17 @@ mod tests {
             ControlMessage::FileCancel { id: 1 },
             ControlMessage::Ping { nonce: 1 },
             ControlMessage::Text("merhaba".into()),
+            ControlMessage::ClipboardFetch { seq: 1 },
+            ControlMessage::ClipboardPasted { seq: 1 },
+            ControlMessage::ClipboardOffer {
+                seq: 1,
+                offer: None,
+            },
+            ControlMessage::ClipboardFiles {
+                seq: 1,
+                cut: false,
+                files: Vec::new(),
+            },
         ] {
             assert!(msg.sent_by().host_may_send(), "{msg:?}");
             assert!(msg.sent_by().viewer_may_send(), "{msg:?}");

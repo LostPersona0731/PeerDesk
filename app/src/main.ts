@@ -1739,6 +1739,10 @@ getCurrentWebview().onDragDropEvent(async (e) => {
 listen<FileOffer>("file-sending", ({ payload }) => {
   upsert("out", payload.id, { ...offerName(payload), total: payload.total_bytes, note: "file.waiting" });
 });
+listen("file-clip-too-many", () => toast(t("file.clipTooMany")));
+listen<{ ok: boolean }>("file-clip-recycled", ({ payload }) =>
+  toast(t(payload.ok ? "file.clipRecycled" : "file.clipKept"), 8000),
+);
 listen<number>("file-accepted", ({ payload }) => {
   upsert("out", payload, { state: "active", note: "file.sending" });
 });
@@ -1841,9 +1845,10 @@ listen<{ id: number; done: number; total: number }>("file-progress", ({ payload 
   const t = transfers.get(keyOf("in", payload.id));
   if (t && t.state === "active") upsert("in", payload.id, { done: payload.done });
 });
-listen<{ id: number; paths: string[] }>("file-received", ({ payload }) => {
+listen<{ id: number; paths: string[]; paste?: boolean }>("file-received", ({ payload }) => {
   upsert("in", payload.id, { state: "done", note: "file.downloaded" });
-  toast(t("file.saved", { n: payload.paths.length }));
+  // A paste of the shared clipboard is not something to announce.
+  if (!payload.paste) toast(t("file.saved", { n: payload.paths.length }));
 });
 listen<{ id: number; error: string }>("file-failed", ({ payload }) => {
   upsert("in", payload.id, { state: "failed", note: "file.failed" });
