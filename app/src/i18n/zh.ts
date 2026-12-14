@@ -193,6 +193,7 @@ export const zh: Texts = {
   "conn.declined": "对方拒绝了请求。",
   "conn.rateLimited": "尝试次数过多，请稍后再试。",
   "conn.incompatible": "对方的 PeerDesk 版本不兼容。请双方都更新。",
+  "conn.incompatibleIncoming": "有设备尝试连接，但双方版本不匹配。请确保双方都使用最新版本。",
   "conn.notAllowed": "对方只接受已知设备的请求。",
 
   "set.device": "设备",

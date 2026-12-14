@@ -193,6 +193,7 @@ export const ko: Texts = {
   "conn.declined": "상대방이 요청을 거절했습니다.",
   "conn.rateLimited": "시도 횟수가 너무 많습니다. 잠시 후 다시 시도하세요.",
   "conn.incompatible": "상대방의 PeerDesk 버전이 호환되지 않습니다. 양쪽 모두 업데이트하세요.",
+  "conn.incompatibleIncoming": "기기가 연결을 시도했지만 두 버전이 맞지 않습니다. 양쪽 모두 최신 버전을 사용하는지 확인하세요.",
   "conn.notAllowed": "상대방은 아는 기기의 요청만 받습니다.",
 
   "set.device": "기기",

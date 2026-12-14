@@ -299,6 +299,8 @@ pub struct Core {
     lan: Mutex<Vec<LanDevice>>,
     /// Counts the discovery tasks: only the newest may write `lan`.
     lan_task: AtomicU64,
+    /// When the version mismatch notice was last raised.
+    last_mismatch: Mutex<Option<Instant>>,
 }
 
 /// Host bar size (logical pixels).
@@ -505,6 +507,7 @@ impl Core {
             incognito: Mutex::new(None),
             lan: Mutex::new(Vec::new()),
             lan_task: AtomicU64::new(0),
+            last_mismatch: Mutex::new(None),
         })
     }
 
@@ -633,6 +636,14 @@ impl Core {
         tauri::async_runtime::spawn(async move {
             while let Some(incoming) = accept_node.accept().await {
                 me.on_incoming(incoming);
+            }
+        });
+
+        let me = self.clone();
+        let mismatch_node = node.clone();
+        tauri::async_runtime::spawn(async move {
+            while let Some(peer) = mismatch_node.incompatible().await {
+                me.on_version_mismatch(&peer.to_string());
             }
         });
 
@@ -900,6 +911,25 @@ impl Core {
             .await
             .clone()
             .ok_or_else(|| anyhow!("network is still starting"))
+    }
+
+    /// A device asked to connect with a version we cannot talk to: tell the
+    /// user, at most once a minute, and never in the middle of a session.
+    fn on_version_mismatch(&self, peer: &str) {
+        if self.active.lock().unwrap().is_some() {
+            return;
+        }
+        {
+            let mut last = self.last_mismatch.lock().unwrap();
+            let now = Instant::now();
+            if last.is_some_and(|t| now.duration_since(t) < Duration::from_secs(60)) {
+                return;
+            }
+            *last = Some(now);
+        }
+        tracing::info!("{} asked to connect with another version", short(peer));
+        self.show_main();
+        self.emit("version-mismatch", ());
     }
 
     fn on_incoming(self: &Arc<Self>, mut incoming: IncomingSession) {

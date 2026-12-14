@@ -193,6 +193,7 @@ export const ja: Texts = {
   "conn.declined": "相手がリクエストを拒否しました。",
   "conn.rateLimited": "試行回数が多すぎます。しばらくしてからもう一度お試しください。",
   "conn.incompatible": "相手の PeerDesk のバージョンに互換性がありません。双方で更新してください。",
+  "conn.incompatibleIncoming": "デバイスが接続しようとしましたが、双方のバージョンが一致しません。両方で最新バージョンを使用していることを確認してください。",
   "conn.notAllowed": "相手は知っているデバイスからのリクエストだけを受け付けています。",
 
   "set.device": "デバイス",

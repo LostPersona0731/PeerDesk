@@ -193,6 +193,7 @@ export const id: Texts = {
   "conn.declined": "Pihak lain menolak permintaan.",
   "conn.rateLimited": "Terlalu banyak percobaan. Coba lagi nanti.",
   "conn.incompatible": "Versi PeerDesk pihak lain tidak cocok. Kalian berdua perlu memperbarui.",
+  "conn.incompatibleIncoming": "Sebuah perangkat mencoba terhubung, tetapi kedua versi tidak cocok. Pastikan kedua sisi menggunakan versi terbaru.",
   "conn.notAllowed": "Pihak lain hanya menerima permintaan dari perangkat yang dikenalnya.",
 
   "set.device": "Perangkat",

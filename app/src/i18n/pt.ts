@@ -193,6 +193,7 @@ export const pt: Texts = {
   "conn.declined": "O outro lado recusou a solicitação.",
   "conn.rateLimited": "Tentativas demais. Tente de novo um pouco mais tarde.",
   "conn.incompatible": "A versão do PeerDesk do outro lado não é compatível. Atualizem os dois.",
+  "conn.incompatibleIncoming": "Um dispositivo tentou se conectar, mas as duas versões não coincidem. Verifique se os dois lados usam a versão mais recente.",
   "conn.notAllowed": "O outro lado só aceita solicitações de dispositivos que conhece.",
 
   "set.device": "Dispositivo",

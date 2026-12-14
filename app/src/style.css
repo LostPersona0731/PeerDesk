@@ -195,6 +195,12 @@ button.small { padding: 6px 11px; font-size: 12.5px; border-radius: 8px; }
 .win-btn.wc-close:hover { background: #c42b1c; color: #fff; }
 .side-toggle { display: none; width: 36px; border-radius: 8px; height: 32px; }
 .pages { flex: 1; overflow: auto; }
+.notice { display: flex; align-items: center; gap: 10px; flex: none; margin: 0 32px 8px; padding: 10px 12px 10px 14px; border-radius: 12px; border: 1px solid rgb(251 191 36 / .3); background: rgb(251 191 36 / .08); color: var(--text); font-size: 13px; line-height: 1.45; }
+.notice > .ic { flex: none; color: var(--amber); }
+.notice-text { flex: 1; min-width: 0; }
+.notice .ghost { flex: none; }
+.notice-close { width: 28px; height: 28px; min-height: 0; flex: none; border-radius: 8px; }
+.notice[hidden] { display: none; }
 .page { padding: 8px 32px 36px; max-width: 1080px; margin: 0 auto; display: grid; gap: 26px; align-content: start; }
 .scrim { display: none; }
 

@@ -222,8 +222,10 @@ export const en = {
   "conn.failed": "Couldn't connect: {e}",
   "conn.declined": "The other side declined the request.",
   "conn.rateLimited": "Too many attempts. Try again a bit later.",
-  "conn.incompatible": 
-    "The other side's PeerDesk version doesn't match. Both of you should update.",
+  "conn.incompatible":
+    "The connection cannot be made because the two versions do not match. Please make sure both sides use the latest version.",
+  "conn.incompatibleIncoming":
+    "A device tried to connect, but the two versions do not match. Please make sure both sides use the latest version.",
   "conn.notAllowed": "The other side only accepts requests from devices it knows.",
 
   // ----- Settings -----
