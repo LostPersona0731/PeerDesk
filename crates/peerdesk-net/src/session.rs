@@ -70,7 +70,7 @@ pub(crate) async fn client_handshake(
         &mut send,
         &ControlMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
-            app_version: env!("CARGO_PKG_VERSION").into(),
+            app_version: String::new(),
             requested: Permissions::FULL,
             name,
         },
@@ -295,7 +295,6 @@ pub struct IncomingSession {
     /// Kept so the stream stays open until we answer.
     _recv: RecvStream,
     shared: Arc<Shared>,
-    pub app_version: String,
     pub requested: Permissions,
     /// The requester's device name (cleaned), if it told us.
     pub name: Option<String>,
@@ -312,7 +311,7 @@ impl IncomingSession {
             .context("peer did not send hello")??;
         let ControlMessage::Hello {
             protocol_version,
-            app_version,
+            app_version: _,
             requested,
             name,
         } = hello
@@ -325,7 +324,6 @@ impl IncomingSession {
             send,
             _recv: recv,
             shared,
-            app_version,
             requested,
             name: name.as_deref().and_then(clean_name),
         };

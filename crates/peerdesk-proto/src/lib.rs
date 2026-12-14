@@ -72,6 +72,8 @@ pub enum ControlMessage {
     /// First message from the connecting side.
     Hello {
         protocol_version: u16,
+        /// Always empty now, so that neither side learns the other's exact
+        /// version. Versions up to 0.8.1 put theirs here; receivers ignore it.
         app_version: String,
         requested: Permissions,
         /// The requester's device name; `None` when it keeps it hidden.

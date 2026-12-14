@@ -202,7 +202,6 @@ struct IncomingEvent {
     peer: String,
     /// The requester's device name, if it told us.
     name: Option<String>,
-    app_version: String,
     requested: Permissions,
 }
 
@@ -695,7 +694,6 @@ impl Core {
             request_id,
             peer: incoming.peer().to_string(),
             name: incoming.name.clone(),
-            app_version: incoming.app_version.clone(),
             requested: incoming.requested,
         };
         let gone = incoming.closed();

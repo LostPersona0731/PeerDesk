@@ -335,9 +335,8 @@ async fn listen(ctx: &Arc<Ctx>, stdin: Stdin, auto_accept: bool, allow: Permissi
     while let Some(mut incoming) = ctx.node.accept().await {
         let peer = incoming.peer();
         println!(
-            "\nconnection request from {peer} ({}, PeerDesk {})",
-            incoming.name.as_deref().unwrap_or("unnamed"),
-            incoming.app_version
+            "\nconnection request from {peer} ({})",
+            incoming.name.as_deref().unwrap_or("unnamed")
         );
         let offered = peerdesk_net::intersect(allow, incoming.requested);
 
