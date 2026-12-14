@@ -42,9 +42,9 @@ use windows::{
 
 use super::{
     offer::{self, OfferShared},
-    watch,
+    picture, watch,
 };
-use crate::{Events, RemoteFile};
+use crate::{Events, PictureLimits, Pixels, RemoteFile};
 
 /// How long a caller waits for the clipboard thread before giving up. The thread
 /// can be busy for a moment while another program holds the clipboard.
@@ -61,6 +61,15 @@ enum Command {
     },
     Clear {
         reply: mpsc::Sender<()>,
+    },
+    WatchPictures {
+        limits: PictureLimits,
+        reply: mpsc::Sender<()>,
+    },
+    SetPicture {
+        png: Vec<u8>,
+        pixels: Pixels,
+        reply: mpsc::Sender<Result<()>>,
     },
     Stop,
 }
@@ -128,6 +137,21 @@ impl Handle {
         }
     }
 
+    pub(crate) fn watch_pictures(&self, limits: PictureLimits) {
+        let (reply, answer) = mpsc::channel();
+        if self.send(Command::WatchPictures { limits, reply }).is_ok() {
+            let _ = answer.recv_timeout(REPLY_TIMEOUT);
+        }
+    }
+
+    pub(crate) fn set_picture(&self, png: Vec<u8>, pixels: Pixels) -> Result<()> {
+        let (reply, answer) = mpsc::channel();
+        self.send(Command::SetPicture { png, pixels, reply })?;
+        answer
+            .recv_timeout(REPLY_TIMEOUT)
+            .map_err(|_| anyhow!("the clipboard thread did not answer"))?
+    }
+
     /// Queue a command and wake the thread's message loop.
     #[allow(unsafe_code)]
     fn send(&self, command: Command) -> Result<()> {
@@ -162,6 +186,8 @@ struct State {
     current: RefCell<Option<Current>>,
     /// The clipboard change that was last looked at, so one copy is reported once.
     last_sequence: Cell<u32>,
+    /// Set once pictures are to be reported.
+    pictures: Cell<Option<PictureLimits>>,
 }
 
 thread_local! {
@@ -227,6 +253,7 @@ fn run(events: Arc<dyn Events>, shared: Arc<Shared>, ready: mpsc::Sender<Result<
         // Whatever is on the clipboard right now was not copied while we watched.
         // SAFETY: plain Win32 call.
         last_sequence: Cell::new(unsafe { GetClipboardSequenceNumber() }),
+        pictures: Cell::new(None),
     });
     STATE.with(|s| *s.borrow_mut() = Some(Rc::clone(&state)));
     let _ = ready.send(Ok(()));
@@ -374,6 +401,7 @@ impl State {
             watch::Read::NoFiles => {
                 self.last_sequence.set(sequence);
                 self.events.replaced();
+                self.check_picture();
             }
             // Not looked at: the next change will be.
             watch::Read::Busy => {}
@@ -397,6 +425,13 @@ impl State {
                     self.clear_current();
                     let _ = reply.send(());
                 }
+                Command::WatchPictures { limits, reply } => {
+                    self.pictures.set(Some(limits));
+                    let _ = reply.send(());
+                }
+                Command::SetPicture { png, pixels, reply } => {
+                    let _ = reply.send(self.set_picture(&png, &pixels));
+                }
                 Command::Stop => {
                     self.clear_current();
                     // SAFETY: plain Win32 call; ends the message loop.
@@ -407,6 +442,31 @@ impl State {
                 }
             }
         }
+    }
+
+    /// Report the picture on the clipboard, if pictures are watched and there is one.
+    fn check_picture(&self) {
+        let Some(limits) = self.pictures.get() else {
+            return;
+        };
+        match picture::read_picture(self.hwnd, limits) {
+            picture::Read::Picture(found) => self.events.picture(found),
+            picture::Read::TooBig => self.events.picture_too_big(),
+            // Nothing to report, or not readable: the next change will be looked at.
+            picture::Read::Nothing | picture::Read::Busy => {}
+        }
+    }
+
+    /// Put a picture on the clipboard in place of whatever is there.
+    fn set_picture(&self, png: &[u8], pixels: &Pixels) -> Result<()> {
+        self.clear_current();
+        let result = picture::write_picture(self.hwnd, png, pixels);
+        // Our own change, not a copy by somebody else.
+        // SAFETY: plain Win32 call.
+        #[allow(unsafe_code)]
+        self.last_sequence
+            .set(unsafe { GetClipboardSequenceNumber() });
+        result
     }
 
     /// Put a new offer on the clipboard in place of the old one.
@@ -667,5 +727,220 @@ mod tests {
         }];
         assert!(clip.offer(2, bad, false).is_err());
         assert!(!descriptor_on_clipboard());
+    }
+
+    use windows::Win32::{
+        Foundation::{HANDLE, HGLOBAL},
+        System::{
+            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+            Ole::{CF_BITMAP, CF_DIB, CF_UNICODETEXT},
+        },
+    };
+
+    use crate::{Picture, PictureLimits, Pixels, decode_png};
+
+    const LIMITS: PictureLimits = PictureLimits {
+        max_png_bytes: 1 << 20,
+        max_pixels: 1 << 20,
+        max_side: 4096,
+    };
+
+    fn wait_for(what: impl Fn() -> bool) -> bool {
+        for _ in 0..60 {
+            if what() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// Settle time for "nothing must happen" checks.
+    fn settle() {
+        thread::sleep(Duration::from_millis(500));
+    }
+
+    /// 3x2 picture, top row first, B, G, R, A.
+    fn sample_pixels(alpha: u8) -> Pixels {
+        let bgra = (0..6u8)
+            .flat_map(|i| [i * 10, i * 20, i * 30, alpha])
+            .collect();
+        Pixels {
+            width: 3,
+            height: 2,
+            bgra,
+        }
+    }
+
+    fn sample_png(pixels: &Pixels) -> Vec<u8> {
+        Picture::Bgra {
+            width: pixels.width,
+            height: pixels.height,
+            pixels: pixels.bgra.clone(),
+        }
+        .into_png(LIMITS)
+        .unwrap()
+        .bytes
+    }
+
+    /// Another program's CF_DIB: 24 bits, bottom row first, rows padded to 4 bytes.
+    #[allow(unsafe_code)]
+    fn put_dib24(pixels: &Pixels, with_text: bool) {
+        let (w, h) = (pixels.width as usize, pixels.height as usize);
+        let stride = (w * 3).div_ceil(4) * 4;
+        let mut dib = Vec::new();
+        dib.extend_from_slice(&40u32.to_le_bytes());
+        dib.extend_from_slice(&(w as i32).to_le_bytes());
+        dib.extend_from_slice(&(h as i32).to_le_bytes());
+        dib.extend_from_slice(&1u16.to_le_bytes());
+        dib.extend_from_slice(&24u16.to_le_bytes());
+        dib.extend_from_slice(&[0; 24]);
+        for row in (0..h).rev() {
+            let start = dib.len();
+            for col in 0..w {
+                let at = (row * w + col) * 4;
+                dib.extend_from_slice(&pixels.bgra[at..at + 3]);
+            }
+            dib.resize(start + stride, 0);
+        }
+        let text: Vec<u8> = "hi\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let block = |bytes: &[u8]| -> HGLOBAL {
+            // SAFETY: the block is as long as the bytes copied into it.
+            unsafe {
+                let handle = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).unwrap();
+                let ptr = GlobalLock(handle);
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
+                let _ = GlobalUnlock(handle);
+                handle
+            }
+        };
+        let (dib, text) = (block(&dib), block(&text));
+        // SAFETY: the clipboard is opened and closed here; it owns the blocks once set.
+        unsafe {
+            let mut opened = false;
+            for _ in 0..50 {
+                if OpenClipboard(None).is_ok() {
+                    opened = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(30));
+            }
+            assert!(opened, "cannot open the clipboard");
+            EmptyClipboard().unwrap();
+            SetClipboardData(u32::from(CF_DIB.0), Some(HANDLE(dib.0))).unwrap();
+            if with_text {
+                SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(text.0))).unwrap();
+            }
+            let _ = CloseClipboard();
+        }
+    }
+
+    fn read_now(limits: PictureLimits) -> Option<Picture> {
+        crate::read_clipboard_picture(limits).unwrap()
+    }
+
+    #[test]
+    #[ignore = "uses the real clipboard"]
+    fn real_clipboard_set_picture_reads_back_and_is_not_reported() {
+        let _turn = lock_clipboard();
+        let events = Arc::new(FakeEvents::default());
+        let clip = ClipFiles::start(events.clone()).unwrap();
+        clip.watch_pictures(LIMITS);
+        let pixels = sample_pixels(255);
+        clip.set_picture(sample_png(&pixels), pixels.clone())
+            .unwrap();
+        settle();
+        assert!(events.pictures.lock().unwrap().is_empty());
+        assert_eq!(events.replaced.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let Some(Picture::Png(bytes)) = read_now(LIMITS) else {
+            panic!("the PNG format should be there");
+        };
+        assert_eq!(decode_png(&bytes, LIMITS).unwrap(), pixels);
+        // The device-independent formats were made, too.
+        // SAFETY: plain Win32 calls.
+        #[allow(unsafe_code)]
+        unsafe {
+            assert!(IsClipboardFormatAvailable(u32::from(CF_DIB.0)).is_ok());
+            assert!(IsClipboardFormatAvailable(u32::from(CF_BITMAP.0)).is_ok());
+        }
+    }
+
+    #[test]
+    #[ignore = "uses the real clipboard"]
+    fn real_clipboard_picture_of_another_program_is_reported() {
+        let _turn = lock_clipboard();
+        let events = Arc::new(FakeEvents::default());
+        let clip = ClipFiles::start(events.clone()).unwrap();
+        clip.watch_pictures(LIMITS);
+        let pixels = sample_pixels(255);
+        put_dib24(&pixels, false);
+        assert!(wait_for(|| !events.pictures.lock().unwrap().is_empty()));
+        let got = events.pictures.lock().unwrap().clone();
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            got[0],
+            Picture::Bgra {
+                width: 3,
+                height: 2,
+                pixels: pixels.bgra.clone(),
+            }
+        );
+        // The same reading, as the example tool does it.
+        assert_eq!(read_now(LIMITS), Some(got[0].clone()));
+    }
+
+    #[test]
+    #[ignore = "uses the real clipboard"]
+    fn real_clipboard_picture_beside_text_is_not_reported() {
+        let _turn = lock_clipboard();
+        let events = Arc::new(FakeEvents::default());
+        let clip = ClipFiles::start(events.clone()).unwrap();
+        clip.watch_pictures(LIMITS);
+        put_dib24(&sample_pixels(255), true);
+        assert!(wait_for(|| events
+            .replaced
+            .load(std::sync::atomic::Ordering::SeqCst)
+            > 0));
+        settle();
+        assert!(events.pictures.lock().unwrap().is_empty());
+        assert_eq!(events.too_big.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    #[ignore = "uses the real clipboard"]
+    fn real_clipboard_picture_over_the_limits_is_reported_as_too_big() {
+        let _turn = lock_clipboard();
+        let events = Arc::new(FakeEvents::default());
+        let clip = ClipFiles::start(events.clone()).unwrap();
+        clip.watch_pictures(PictureLimits {
+            max_pixels: 5,
+            ..LIMITS
+        });
+        put_dib24(&sample_pixels(255), false);
+        assert!(wait_for(|| events
+            .too_big
+            .load(std::sync::atomic::Ordering::SeqCst)
+            > 0));
+        settle();
+        assert_eq!(events.too_big.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(events.pictures.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    #[ignore = "uses the real clipboard"]
+    fn real_clipboard_pictures_are_not_reported_before_watching() {
+        let _turn = lock_clipboard();
+        let events = Arc::new(FakeEvents::default());
+        let clip = ClipFiles::start(events.clone()).unwrap();
+        put_dib24(&sample_pixels(255), false);
+        assert!(wait_for(|| events
+            .replaced
+            .load(std::sync::atomic::Ordering::SeqCst)
+            > 0));
+        settle();
+        assert!(events.pictures.lock().unwrap().is_empty());
+        assert_eq!(events.too_big.load(std::sync::atomic::Ordering::SeqCst), 0);
+        drop(clip);
     }
 }
