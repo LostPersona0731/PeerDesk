@@ -300,9 +300,20 @@ pub struct IncomingSession {
     pub name: Option<String>,
 }
 
+/// What came of a knock on the doorbell.
+pub(crate) enum Knock {
+    /// Passed the automatic checks; the host user decides.
+    Ready(IncomingSession),
+    /// Refused because the protocol versions differ, and the request would
+    /// otherwise have been put to the user: the app may want to say so.
+    Incompatible,
+    /// Refused, and nobody needs to hear about it.
+    Refused,
+}
+
 impl IncomingSession {
-    /// Read the hello and run the automatic checks. `Ok(None)` = refused.
-    pub(crate) async fn handshake(conn: Connection, shared: Arc<Shared>) -> Result<Option<Self>> {
+    /// Read the hello and run the automatic checks.
+    pub(crate) async fn handshake(conn: Connection, shared: Arc<Shared>) -> Result<Knock> {
         let (send, mut recv) = tokio::time::timeout(HANDSHAKE_TIMEOUT, conn.accept_bi())
             .await
             .context("peer did not open control stream")??;
@@ -333,14 +344,23 @@ impl IncomingSession {
                 "{} speaks protocol v{protocol_version}, we speak v{PROTOCOL_VERSION}",
                 peer.fmt_short()
             );
-            return Ok(None);
+            // Every old version can decode this reason, so it is answered
+            // before anything else. The app only hears about requests that
+            // would have reached the user (a passed check also counts toward
+            // the rate limit, which bounds these reports).
+            let report = this.shared.security.check(peer).is_ok();
+            return Ok(if report {
+                Knock::Incompatible
+            } else {
+                Knock::Refused
+            });
         }
         if let Err(reason) = this.shared.security.check(peer) {
             tracing::info!("refused {}: {reason:?}", peer.fmt_short());
             this.reject(reason).await;
-            return Ok(None);
+            return Ok(Knock::Refused);
         }
-        Ok(Some(this))
+        Ok(Knock::Ready(this))
     }
 
     /// The requesting peer's permanent PeerDesk ID.
@@ -431,7 +451,7 @@ impl IncomingSession {
     }
 }
 
-async fn write_msg(send: &mut SendStream, msg: &ControlMessage) -> Result<()> {
+pub(crate) async fn write_msg(send: &mut SendStream, msg: &ControlMessage) -> Result<()> {
     let body = msg.encode()?;
     let len = u32::try_from(body.len()).context("message too large")?;
     send.write_all(&len.to_le_bytes()).await?;
@@ -440,7 +460,7 @@ async fn write_msg(send: &mut SendStream, msg: &ControlMessage) -> Result<()> {
 }
 
 /// Handshake messages: anything that does not decode is an error.
-async fn read_msg(recv: &mut RecvStream) -> Result<ControlMessage> {
+pub(crate) async fn read_msg(recv: &mut RecvStream) -> Result<ControlMessage> {
     Ok(ControlMessage::decode(&read_frame(recv).await?)?)
 }
 
