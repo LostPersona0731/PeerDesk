@@ -3,7 +3,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use crate::{Events, RemoteFile};
+use crate::{Events, Picture, PictureError, PictureLimits, Pixels, RemoteFile};
 
 pub(crate) struct Handle;
 
@@ -20,6 +20,16 @@ impl Handle {
         Ok(())
     }
     pub(crate) fn clear(&self) {}
+    pub(crate) fn watch_pictures(&self, _limits: PictureLimits) {}
+    pub(crate) fn set_picture(&self, _png: Vec<u8>, _pixels: Pixels) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+pub(crate) fn read_clipboard_picture(
+    _limits: PictureLimits,
+) -> Result<Option<Picture>, PictureError> {
+    Ok(None)
 }
 
 pub(crate) fn recycle(_paths: &[PathBuf]) -> anyhow::Result<()> {

@@ -4245,6 +4245,7 @@ name = "peerdesk-clipboard"
 version = "0.9.3"
 dependencies = [
  "anyhow",
+ "png",
  "tracing",
  "tracing-subscriber",
  "windows",

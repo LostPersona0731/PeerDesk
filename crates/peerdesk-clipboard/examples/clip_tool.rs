@@ -4,6 +4,10 @@
 //! clip_tool put [--cut] <path>...   put real files on the clipboard (CF_HDROP)
 //! clip_tool paste <out-dir>         paste virtual files like Explorer would
 //! clip_tool formats                 list the formats now on the clipboard
+//! clip_tool put-png <file>          put the file's bytes on the clipboard as "PNG" only
+//! clip_tool get-image <out.png>     read the picture on the clipboard, write it as PNG,
+//!                                   print WIDTHxHEIGHT and an FNV-1a hash of its B,G,R,A pixels
+//! clip_tool owner                   process id of the clipboard owner, or "none"
 //! ```
 //!
 //! `paste` prints one JSON line: `{"files": n, "bytes": n, "moved": bool}` or
@@ -63,7 +67,7 @@ mod tool {
                 },
                 DataExchange::{
                     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardFormatNameW,
-                    OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+                    GetClipboardOwner, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
                 },
                 Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
                 Ole::{
@@ -72,6 +76,7 @@ mod tool {
                 },
             },
             UI::Shell::{DROPFILES, FILEDESCRIPTORW},
+            UI::WindowsAndMessaging::GetWindowThreadProcessId,
         },
         core::{PCWSTR, w},
     };
@@ -109,7 +114,23 @@ mod tool {
                 }
                 Ok(None)
             }
-            _ => bail!("usage: clip_tool put [--cut] <path>... | paste <out-dir> | formats"),
+            Some("put-png") => {
+                let [_, file] = args else {
+                    bail!("usage: clip_tool put-png <file>");
+                };
+                put_png(Path::new(file))?;
+                Ok(None)
+            }
+            Some("get-image") => {
+                let [_, out] = args else {
+                    bail!("usage: clip_tool get-image <out.png>");
+                };
+                get_image(Path::new(out)).map(Some)
+            }
+            Some("owner") => Ok(Some(owner())),
+            _ => bail!(
+                "usage: clip_tool put [--cut] <path>... | paste <out-dir> | formats | put-png <file> | get-image <out.png> | owner"
+            ),
         }
     }
 
@@ -206,6 +227,71 @@ mod tool {
         }
         result.context("cannot put the files on the clipboard")?;
         Ok(())
+    }
+
+    /// Put a PNG file on the clipboard as the "PNG" format and nothing else.
+    fn put_png(file: &Path) -> Result<()> {
+        let bytes = std::fs::read(file).with_context(|| file.display().to_string())?;
+        if bytes.is_empty() {
+            bail!("the file is empty");
+        }
+        let block = global_from(&bytes)?;
+        open_clipboard()?;
+        // SAFETY: the clipboard is open; on success it owns the memory handed over.
+        let result = unsafe {
+            EmptyClipboard()
+                .and_then(|()| SetClipboardData(registered(w!("PNG")), Some(HANDLE(block.0))))
+        };
+        // SAFETY: we opened it above.
+        unsafe {
+            let _ = CloseClipboard();
+        }
+        result.context("cannot put the picture on the clipboard")?;
+        Ok(())
+    }
+
+    /// FNV-1a, 64 bits: a small stable hash to compare pixels between runs.
+    fn fnv1a(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    /// Read the clipboard picture with the crate's own code, save it as PNG, describe it.
+    fn get_image(out: &Path) -> Result<String> {
+        let limits = peerdesk_clipboard::PictureLimits {
+            max_png_bytes: 256 << 20,
+            max_pixels: 1 << 28,
+            max_side: 65_535,
+        };
+        let picture = peerdesk_clipboard::read_clipboard_picture(limits)
+            .map_err(|e| anyhow::anyhow!(e))?
+            .context("no picture on the clipboard")?;
+        let png = picture.into_png(limits).map_err(|e| anyhow::anyhow!(e))?;
+        let pixels =
+            peerdesk_clipboard::decode_png(&png.bytes, limits).map_err(|e| anyhow::anyhow!(e))?;
+        std::fs::write(out, &png.bytes).with_context(|| out.display().to_string())?;
+        Ok(format!(
+            "{}x{} {:016x}",
+            pixels.width,
+            pixels.height,
+            fnv1a(&pixels.bgra)
+        ))
+    }
+
+    /// Process id of the program that owns the clipboard.
+    fn owner() -> String {
+        // SAFETY: plain Win32 calls; the window may vanish at any moment, which gives 0.
+        unsafe {
+            let Ok(window) = GetClipboardOwner() else {
+                return "none".into();
+            };
+            let mut pid = 0u32;
+            if GetWindowThreadProcessId(window, Some(&mut pid)) == 0 || pid == 0 {
+                return "none".into();
+            }
+            pid.to_string()
+        }
     }
 
     fn format_name(format: u32) -> String {

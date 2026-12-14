@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use crate::{Copied, Events};
+use crate::{Copied, Events, Picture};
 
 /// A folder under the system temp folder that is deleted when dropped.
 pub(crate) struct TempDir(PathBuf);
@@ -51,6 +51,8 @@ pub(crate) struct FakeEvents {
     pub pasted: Mutex<Vec<(u64, bool)>>,
     pub copied: Mutex<Vec<Copied>>,
     pub replaced: AtomicUsize,
+    pub pictures: Mutex<Vec<Picture>>,
+    pub too_big: AtomicUsize,
 }
 
 impl FakeEvents {
@@ -90,5 +92,13 @@ impl Events for FakeEvents {
 
     fn pasted(&self, id: u64, moved: bool) {
         self.pasted.lock().unwrap().push((id, moved));
+    }
+
+    fn picture(&self, picture: Picture) {
+        self.pictures.lock().unwrap().push(picture);
+    }
+
+    fn picture_too_big(&self) {
+        self.too_big.fetch_add(1, Ordering::SeqCst);
     }
 }

@@ -31,6 +31,23 @@ pub(crate) enum Read {
     Busy,
 }
 
+/// Open the clipboard. Other programs (clipboard managers, the one that just
+/// copied) hold it briefly, so ask a few times before giving up. The caller
+/// closes it again when this returns true.
+#[allow(unsafe_code)]
+pub(crate) fn open_with_retries(owner: HWND) -> bool {
+    for attempt in 0..OPEN_TRIES {
+        // SAFETY: plain Win32 call; closed by the caller when it worked.
+        if unsafe { OpenClipboard(Some(owner)) }.is_ok() {
+            return true;
+        }
+        if attempt + 1 < OPEN_TRIES {
+            thread::sleep(OPEN_PAUSE);
+        }
+    }
+    false
+}
+
 /// The files on the clipboard right now.
 #[allow(unsafe_code)]
 pub(crate) fn read_copied(owner: HWND) -> Read {
@@ -39,20 +56,7 @@ pub(crate) fn read_copied(owner: HWND) -> Read {
     if unsafe { IsClipboardFormatAvailable(hdrop_format) }.is_err() {
         return Read::NoFiles;
     }
-    // Other programs (clipboard managers, the one that just copied) hold the
-    // clipboard briefly, so ask a few times before giving up.
-    let mut opened = false;
-    for attempt in 0..OPEN_TRIES {
-        // SAFETY: plain Win32 call; closed again below when it worked.
-        if unsafe { OpenClipboard(Some(owner)) }.is_ok() {
-            opened = true;
-            break;
-        }
-        if attempt + 1 < OPEN_TRIES {
-            thread::sleep(OPEN_PAUSE);
-        }
-    }
-    if !opened {
+    if !open_with_retries(owner) {
         tracing::debug!("clipboard stayed busy; ignoring this copy");
         return Read::Busy;
     }
