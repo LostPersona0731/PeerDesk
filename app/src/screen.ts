@@ -437,6 +437,7 @@ listen<{ paths: string[]; paste?: boolean }>("file-received", ({ payload }) => {
   if (!payload.paste) toast(t("file.saved", { n: payload.paths.length }));
 });
 listen("file-clip-too-many", () => toast(t("file.clipTooMany")));
+listen("image-clip-too-big", () => toast(t("file.clipPictureTooBig")));
 listen<{ ok: boolean }>("file-clip-recycled", ({ payload }) =>
   toast(t(payload.ok ? "file.clipRecycled" : "file.clipKept"), 8000),
 );

@@ -34,6 +34,13 @@ pub enum Job {
         cut: bool,
     },
     Clear,
+    /// The peer's picture, fetched and re-encoded: `number` is the local
+    /// number of its announcement.
+    Picture {
+        number: u64,
+        png: Vec<u8>,
+        pixels: peerdesk_clipboard::Pixels,
+    },
 }
 
 /// The one job that may wait: a newer one replaces it (an offer after a

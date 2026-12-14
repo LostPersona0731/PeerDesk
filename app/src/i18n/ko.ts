@@ -408,6 +408,7 @@ export const ko: Texts = {
   "file.clipRecycled": "잘라낸 파일이 상대방 쪽에 붙여넣어졌습니다. 원본은 이제 휴지통에 있습니다.",
   "file.clipKept": "잘라낸 파일이 상대방 쪽에 붙여넣어졌지만 일부 원본은 휴지통으로 옮기지 못했습니다. 원래 위치에 그대로 있습니다.",
   "file.clipTooMany": "클립보드에 파일이 너무 많아 공유할 수 없습니다. 끌어다 놓기로는 보낼 수 있습니다.",
+  "file.clipPictureTooBig": "복사한 그림이 너무 커서 클립보드로 공유할 수 없습니다. 파일로는 보낼 수 있습니다.",
   "file.waiting": "승인 대기 중",
   "file.sending": "보내는 중…",
   "file.delivered": "전달됨",

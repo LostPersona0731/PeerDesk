@@ -408,6 +408,7 @@ export const es: Texts = {
   "file.clipRecycled": "Los archivos que cortaste se pegaron en el otro lado. Los originales están ahora en la Papelera de reciclaje.",
   "file.clipKept": "Los archivos que cortaste se pegaron en el otro lado, pero no todos los originales se pudieron mover a la Papelera de reciclaje. Siguen donde estaban.",
   "file.clipTooMany": "Hay demasiados archivos en el portapapeles para compartirlos. Aún puedes enviarlos arrastrándolos y soltándolos.",
+  "file.clipPictureTooBig": "La imagen copiada es demasiado grande para compartirla por el portapapeles. Aún puedes enviarla como archivo.",
   "file.waiting": "Esperando aprobación",
   "file.sending": "Enviando…",
   "file.delivered": "Entregado",

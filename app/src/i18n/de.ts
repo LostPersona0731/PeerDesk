@@ -408,6 +408,7 @@ export const de: Texts = {
   "file.clipRecycled": "Die ausgeschnittenen Dateien wurden auf der anderen Seite eingefügt. Die Originale liegen jetzt im Papierkorb.",
   "file.clipKept": "Die ausgeschnittenen Dateien wurden auf der anderen Seite eingefügt, aber nicht alle Originale konnten in den Papierkorb verschoben werden. Sie liegen noch an ihrem Ort.",
   "file.clipTooMany": "Zu viele Dateien in der Zwischenablage, um sie zu teilen. Per Drag & Drop lassen sie sich weiterhin senden.",
+  "file.clipPictureTooBig": "Das kopierte Bild ist zu groß, um es über die Zwischenablage zu teilen. Als Datei lässt es sich weiterhin senden.",
   "file.waiting": "Wartet auf Bestätigung",
   "file.sending": "Wird gesendet…",
   "file.delivered": "Zugestellt",

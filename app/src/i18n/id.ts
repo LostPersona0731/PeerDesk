@@ -408,6 +408,7 @@ export const id: Texts = {
   "file.clipRecycled": "File yang Anda potong telah ditempel di sisi lain. File aslinya sekarang ada di Keranjang Sampah.",
   "file.clipKept": "File yang Anda potong telah ditempel di sisi lain, tetapi tidak semua file asli dapat dipindahkan ke Keranjang Sampah. File tersebut masih di tempatnya.",
   "file.clipTooMany": "Terlalu banyak file di papan klip untuk dibagikan. Anda masih dapat mengirimnya dengan seret dan lepas.",
+  "file.clipPictureTooBig": "Gambar yang disalin terlalu besar untuk dibagikan lewat papan klip. Anda masih dapat mengirimnya sebagai file.",
   "file.waiting": "Menunggu persetujuan",
   "file.sending": "Mengirim…",
   "file.delivered": "Terkirim",

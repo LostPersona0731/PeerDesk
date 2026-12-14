@@ -408,6 +408,7 @@ export const it: Texts = {
   "file.clipRecycled": "I file che hai tagliato sono stati incollati dall'altra parte. Gli originali sono ora nel Cestino.",
   "file.clipKept": "I file che hai tagliato sono stati incollati dall'altra parte, ma non tutti gli originali sono stati spostati nel Cestino. Sono ancora dove erano.",
   "file.clipTooMany": "Ci sono troppi file negli appunti per condividerli. Puoi comunque inviarli trascinandoli.",
+  "file.clipPictureTooBig": "L'immagine copiata è troppo grande per condividerla tramite gli appunti. Puoi comunque inviarla come file.",
   "file.waiting": "In attesa di approvazione",
   "file.sending": "Invio…",
   "file.delivered": "Consegnato",

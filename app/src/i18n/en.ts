@@ -478,6 +478,7 @@ export const en = {
   "file.clipRecycled": "The files you cut were pasted on the other side. The originals are now in the Recycle Bin.",
   "file.clipKept": "The files you cut were pasted on the other side, but not all originals could be moved to the Recycle Bin. They are still where they were.",
   "file.clipTooMany": "Too many files on the clipboard to share. You can still send them by drag and drop.",
+  "file.clipPictureTooBig": "The copied picture is too big to share through the clipboard. You can still send it as a file.",
   "file.waiting": "Waiting for approval",
   "file.sending": "Sending…",
   "file.delivered": "Delivered",

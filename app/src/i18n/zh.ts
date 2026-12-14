@@ -408,6 +408,7 @@ export const zh: Texts = {
   "file.clipRecycled": "你剪切的文件已粘贴到另一端。原文件现在在回收站中。",
   "file.clipKept": "你剪切的文件已粘贴到另一端，但并非所有原文件都能移到回收站。它们仍在原处。",
   "file.clipTooMany": "剪贴板中的文件太多，无法共享。你仍可以通过拖放发送它们。",
+  "file.clipPictureTooBig": "复制的图片太大，无法通过剪贴板共享。你仍可以将它作为文件发送。",
   "file.waiting": "等待批准",
   "file.sending": "正在发送…",
   "file.delivered": "已送达",

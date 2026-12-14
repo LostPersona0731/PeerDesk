@@ -408,6 +408,7 @@ export const fr: Texts = {
   "file.clipRecycled": "Les fichiers que vous avez coupés ont été collés de l'autre côté. Les originaux sont maintenant dans la Corbeille.",
   "file.clipKept": "Les fichiers que vous avez coupés ont été collés de l'autre côté, mais tous les originaux n'ont pas pu être déplacés vers la Corbeille. Ils sont toujours à leur place.",
   "file.clipTooMany": "Il y a trop de fichiers dans le presse-papiers pour les partager. Vous pouvez toujours les envoyer par glisser-déposer.",
+  "file.clipPictureTooBig": "L'image copiée est trop volumineuse pour être partagée via le presse-papiers. Vous pouvez toujours l'envoyer comme fichier.",
   "file.waiting": "En attente d'approbation",
   "file.sending": "Envoi…",
   "file.delivered": "Remis",

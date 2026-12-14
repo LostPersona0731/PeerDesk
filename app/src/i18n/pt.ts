@@ -408,6 +408,7 @@ export const pt: Texts = {
   "file.clipRecycled": "Os arquivos que você recortou foram colados no outro lado. Os originais estão agora na Lixeira.",
   "file.clipKept": "Os arquivos que você recortou foram colados no outro lado, mas nem todos os originais puderam ser movidos para a Lixeira. Eles continuam onde estavam.",
   "file.clipTooMany": "Há arquivos demais na área de transferência para compartilhar. Você ainda pode enviá-los arrastando e soltando.",
+  "file.clipPictureTooBig": "A imagem copiada é grande demais para compartilhar pela área de transferência. Você ainda pode enviá-la como arquivo.",
   "file.waiting": "Aguardando aprovação",
   "file.sending": "Enviando…",
   "file.delivered": "Entregue",
