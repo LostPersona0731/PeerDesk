@@ -198,6 +198,35 @@ function errorText(code: string): string | undefined {
   return Object.hasOwn(ERRORS, code) ? t(ERRORS[code]) : undefined;
 }
 
+// ----- version notice -----
+
+/** The text the notice bar shows; null while it is hidden. */
+let noticeKey: Key | null = null;
+
+function renderNotice() {
+  $("#version-notice").hidden = noticeKey === null;
+  if (noticeKey) $("#version-notice-text").textContent = t(noticeKey);
+}
+
+function showNotice(key: Key) {
+  noticeKey = key;
+  renderNotice();
+}
+
+function hideNotice() {
+  noticeKey = null;
+  renderNotice();
+}
+
+$("#version-notice-close").onclick = hideNotice;
+$("#version-notice-update").onclick = () => {
+  hideNotice();
+  openSettings("about");
+  $("#s-check-update").scrollIntoView({ block: "center" });
+  $("#s-check-update").click();
+};
+listen("version-mismatch", () => showNotice("conn.incompatibleIncoming"));
+
 // ----- state -----
 
 let settings: Settings;
@@ -658,6 +687,8 @@ async function connect(peer: string) {
     const code = String(e);
     if (code === "cancelled") {
       toast(t("conn.cancelled"));
+    } else if (code === "incompatible") {
+      showNotice("conn.incompatible");
     } else {
       errEl.textContent =
         errorText(code) ??
@@ -764,6 +795,7 @@ function applyLang() {
   setLang(pickLang(settings.language, app.system_lang));
   $("#version").textContent = t("set.version", { v: app.version, p: app.protocol_version });
   renderHome();
+  renderNotice();
   renderNode();
   renderPrivacy();
   renderDevices();
@@ -1150,6 +1182,7 @@ async function showRequest() {
 
 listen<SessionInfo>("session-started", async ({ payload }) => {
   session = payload;
+  hideNotice();
   run = Date.now();
   screen = null;
   stats = null;
