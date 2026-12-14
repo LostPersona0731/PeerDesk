@@ -423,6 +423,7 @@ export const tr = {
   "file.clipRecycled": "Kestiğin dosyalar karşı tarafa yapıştırıldı. Asılları Geri Dönüşüm Kutusu'na taşındı.",
   "file.clipKept": "Kestiğin dosyalar karşı tarafa yapıştırıldı, ama asıllarının hepsi Geri Dönüşüm Kutusu'na taşınamadı. Taşınamayanlar yerinde duruyor.",
   "file.clipTooMany": "Panodaki dosyalar ortak pano için çok fazla. Sürükleyip bırakarak gönderebilirsin.",
+  "file.clipPictureTooBig": "Kopyalanan resim ortak pano için çok büyük. Dosya olarak gönderebilirsin.",
   "file.waiting": "Onay bekleniyor",
   "file.sending": "Gönderiliyor…",
   "file.delivered": "Teslim edildi",

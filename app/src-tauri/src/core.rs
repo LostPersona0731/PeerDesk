@@ -31,6 +31,7 @@ use tokio::sync::RwLock;
 
 use crate::filesclip::{self, ClipState, Job, Ours, Theirs};
 use crate::history::{Dir, Entry, FileState, Files, History, Outcome, What};
+use crate::imageclip::{self, ImageState, Outgoing};
 use crate::settings::Settings;
 use crate::textclip::{Reading, TextState};
 
@@ -366,6 +367,12 @@ pub struct Active {
     unattended: bool,
     /// The shared file clipboard: what each side copied (filesclip.rs).
     clip: Mutex<ClipState>,
+    /// The shared picture clipboard (imageclip.rs). Never held together with
+    /// `clip`, across an await, or while calling into the clipboard crate.
+    image: Mutex<ImageState>,
+    /// The turn to unpack a picture of the peer's: one at a time, however
+    /// many it announces.
+    image_turn: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Default)]
@@ -970,6 +977,8 @@ impl Core {
             history: AtomicU64::new(0),
             unattended,
             clip: Mutex::new(ClipState::default()),
+            image: Mutex::new(ImageState::default()),
+            image_turn: Arc::new(tokio::sync::Mutex::new(())),
         });
         // One session at a time, claimed in one step: a second session that
         // got in alongside would run on unseen, outside the bar and the
@@ -1048,6 +1057,7 @@ impl Core {
         self.emit("session-started", info.clone());
 
         self.start_file_clipboard(&active);
+        self.spawn_image_server(&active);
         // Runs all session long; sends only while the clipboard permission is on.
         self.spawn_clipboard_sync(&active);
         let me = self.clone();
@@ -1079,6 +1089,7 @@ impl Core {
         tracing::info!("session ended: {reason}");
         self.note(active, |e| e.finish(reason));
         self.clip_stop(active, true);
+        self.image_stop(active);
         // Asked first, so the picture comes back while the rest closes.
         let wallpaper =
             std::mem::take(&mut *active.wallpaper.lock().unwrap()).then(crate::wallpaper::restore);
@@ -1560,6 +1571,12 @@ impl Core {
                 self.note_files(a, Dir::Out, id, FileState::Done);
                 self.emit("file-delivered", id);
             }
+            ControlMessage::ClipboardImage {
+                seq,
+                width,
+                height,
+                len,
+            } => self.image_announced(a, seq, width, height, len),
             ControlMessage::ClipboardFiles { seq, cut, files } => {
                 self.clip_announced(a, seq, cut, files).await
             }
@@ -1575,6 +1592,9 @@ impl Core {
                 s.set_granted(p);
                 if !filesclip::allowed(p) {
                     self.clip_stop(a, false);
+                }
+                if !p.clipboard {
+                    self.image_stop(a);
                 }
                 if !p.control {
                     #[cfg(windows)]
@@ -1742,6 +1762,9 @@ impl Core {
         a.session.set_granted(p);
         if !filesclip::allowed(p) {
             self.clip_stop(&a, false);
+        }
+        if !p.clipboard {
+            self.image_stop(&a);
         }
         if let Some(h) = a.screen.lock().unwrap().as_mut()
             && let Err(e) = h.set_cursor(!p.control || local_priority())
@@ -2094,6 +2117,14 @@ impl Core {
             c.received += 1;
             c.received
         };
+        // A text is newer than a picture still on its way.
+        {
+            let mut s = a.image.lock().unwrap();
+            s.last = None;
+            let old = s.give_up_fetch();
+            drop(s);
+            abort_all(old);
+        }
         let a = a.clone();
         tauri::async_runtime::spawn(async move {
             let _gate = a.text_gate.lock().await;
@@ -2129,6 +2160,9 @@ impl Core {
                         .unwrap_or(Reading::Unknown);
                     a.clipboard.lock().unwrap().text.observe(reading)
                 };
+                if text.is_some() {
+                    a.image.lock().unwrap().last = None;
+                }
                 if let Some(text) = text
                     && a.session.granted().clipboard
                     && a.session
@@ -2185,12 +2219,14 @@ impl peerdesk_clipboard::Events for ClipEvents {
     fn copied(&self, copied: peerdesk_clipboard::Copied) {
         // On the clipboard thread: nothing to wait for here.
         if let Some((core, a)) = self.session() {
+            core.image_local_change(&a);
             tauri::async_runtime::spawn(async move { core.clip_copied(&a, copied).await });
         }
     }
 
     fn replaced(&self) {
         if let Some((core, a)) = self.session() {
+            core.image_local_change(&a);
             tauri::async_runtime::spawn(async move { core.clip_replaced(&a).await });
         }
     }
@@ -2205,6 +2241,23 @@ impl peerdesk_clipboard::Events for ClipEvents {
             tauri::async_runtime::spawn(async move { core.clip_pasted_here(&a, id, moved).await });
         }
     }
+
+    fn picture(&self, picture: peerdesk_clipboard::Picture) {
+        // Numbered and kept here, in order with the `replaced` that came just
+        // before. One task encodes, however fast pictures are copied.
+        if let Some((core, a)) = self.session() {
+            let start = a.image.lock().unwrap().copied(picture);
+            if start {
+                tauri::async_runtime::spawn(async move { core.image_encode(&a).await });
+            }
+        }
+    }
+
+    fn picture_too_big(&self) {
+        if let Some((core, a)) = self.session() {
+            core.image_too_big(&a);
+        }
+    }
 }
 
 impl Core {
@@ -2217,9 +2270,12 @@ impl Core {
             core: Arc::downgrade(self),
             active: Arc::downgrade(a),
         });
+        let active = Arc::downgrade(a);
         tauri::async_runtime::spawn(async move {
             let started = tauri::async_runtime::spawn_blocking(move || {
-                peerdesk_clipboard::ClipFiles::start(events)
+                let files = peerdesk_clipboard::ClipFiles::start(events)?;
+                files.watch_pictures(imageclip::limits());
+                Ok::<_, anyhow::Error>(files)
             })
             .await;
             let files = match started {
@@ -2233,6 +2289,41 @@ impl Core {
             // One job at a time; only the latest one waits (see `Jobs`).
             while let Some(job) = jobs.next().await {
                 let Some(files) = files.clone() else { continue };
+                if let Job::Picture {
+                    number,
+                    png,
+                    pixels,
+                } = job
+                {
+                    let Some(a) = active.upgrade() else { continue };
+                    // A newer announcement, a text or a permission change may
+                    // have come while this one waited.
+                    if a.image.lock().unwrap().incoming != number {
+                        continue;
+                    }
+                    let size = (pixels.width, pixels.height);
+                    let put = tauri::async_runtime::spawn_blocking(move || {
+                        files.set_picture(png, pixels)
+                    })
+                    .await;
+                    match put {
+                        Ok(Ok(())) => tracing::info!(
+                            "the peer's picture is on the clipboard ({}x{})",
+                            size.0,
+                            size.1
+                        ),
+                        Ok(Err(e)) => {
+                            tracing::warn!("putting the peer's picture on the clipboard: {e:#}");
+                            let mut s = a.image.lock().unwrap();
+                            if s.incoming == number {
+                                s.last = None;
+                            }
+                        }
+                        Err(_) => {}
+                    }
+                    tokio::time::sleep(filesclip::JOB_GAP).await;
+                    continue;
+                }
                 let _ = tauri::async_runtime::spawn_blocking(move || match job {
                     Job::Offer {
                         id,
@@ -2251,6 +2342,7 @@ impl Core {
                         }
                     }
                     Job::Clear => files.clear(),
+                    Job::Picture { .. } => {}
                 })
                 .await;
                 // Never two jobs closer than this: a peer that announces in a
@@ -2265,6 +2357,10 @@ impl Core {
     }
 
     fn clip_job(&self, a: &Active, job: Job) {
+        // Files or nothing take the clipboard from a shared picture.
+        if !matches!(job, Job::Picture { .. }) {
+            a.image.lock().unwrap().last = None;
+        }
         if let Some(jobs) = &a.clip.lock().unwrap().jobs {
             jobs.put(job);
         }
@@ -2362,6 +2458,7 @@ impl Core {
                 prepares: 0,
             });
         }
+        a.image.lock().unwrap().last = None;
         tracing::info!("announced copied files (number {seq})");
         if let Err(e) = a.session.send(&msg).await {
             tracing::debug!("announcing copied files: {e:#}");
@@ -2384,6 +2481,12 @@ impl Core {
             tracing::warn!("ignored the peer's copied files: {why}");
             return;
         }
+        // Newer than a picture still on its way.
+        let old = {
+            let mut s = a.image.lock().unwrap();
+            s.give_up_fetch()
+        };
+        abort_all(old);
         let put = filesclip::current_mode() != filesclip::Mode::SendOnly;
         let gone = {
             let mut c = a.clip.lock().unwrap();
@@ -2800,6 +2903,278 @@ impl Core {
             tracing::debug!("taking back the announcement: {e:#}");
         }
     }
+}
+
+// ----- shared pictures -----
+
+/// Aborts tasks; the lock they were taken from is released by now.
+fn abort_all(tasks: impl IntoIterator<Item = tauri::async_runtime::JoinHandle<()>>) {
+    for t in tasks {
+        t.abort();
+    }
+}
+
+/// Counts a request being answered; the count goes down when the task ends,
+/// however it ends.
+struct Answering(Arc<Active>);
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        self.0.image.lock().unwrap().answer_done();
+    }
+}
+
+impl Core {
+    /// Pictures may be sent now: the right mode, the current session and the
+    /// permission.
+    fn image_may_send(&self, a: &Arc<Active>) -> bool {
+        filesclip::current_mode() != filesclip::Mode::ReceiveOnly
+            && self.is_current(a)
+            && a.session.granted().clipboard
+    }
+
+    /// Something else was copied here (on the clipboard thread, so nothing
+    /// slow): a picture we announced is gone from the clipboard and one of the
+    /// peer's still coming is older.
+    fn image_local_change(&self, a: &Arc<Active>) {
+        if filesclip::current_mode() != filesclip::Mode::Both || !self.is_current(a) {
+            return;
+        }
+        let old = a.image.lock().unwrap().local_change();
+        abort_all(old);
+    }
+
+    /// Tell the user that the picture copied here is too big to share (once
+    /// per copy).
+    fn image_too_big(&self, a: &Arc<Active>) {
+        if self.image_may_send(a) && a.image.lock().unwrap().tell_too_big(Instant::now()) {
+            self.emit("image-clip-too-big", ());
+        }
+    }
+
+    /// Encode and announce the pictures copied here, one at a time, until
+    /// none waits.
+    async fn image_encode(&self, a: &Arc<Active>) {
+        loop {
+            // A copy made in two steps settles first (see `SETTLE`).
+            tokio::time::sleep(imageclip::SETTLE).await;
+            let next = a.image.lock().unwrap().next_copied();
+            let Some((seq, picture)) = next else { return };
+            self.image_announce(a, seq, picture).await;
+        }
+    }
+
+    /// The user copied a picture here: encode it and tell the peer.
+    async fn image_announce(
+        &self,
+        a: &Arc<Active>,
+        seq: u32,
+        picture: peerdesk_clipboard::Picture,
+    ) {
+        if !self.image_may_send(a) {
+            return;
+        }
+        let encoded = tauri::async_runtime::spawn_blocking(move || {
+            picture.into_png(imageclip::limits()).map(|png| {
+                let print = imageclip::fingerprint(&png.bytes);
+                (png, print)
+            })
+        })
+        .await;
+        let (png, print) = match encoded {
+            Ok(Ok(done)) => done,
+            Ok(Err(peerdesk_clipboard::PictureError::TooBig)) => return self.image_too_big(a),
+            Ok(Err(peerdesk_clipboard::PictureError::Invalid(why))) => {
+                return tracing::debug!("copied picture not shared: {why}");
+            }
+            Err(_) => return,
+        };
+        let Ok(len) = u32::try_from(png.bytes.len()) else {
+            return;
+        };
+        {
+            let mut s = a.image.lock().unwrap();
+            if !s.may_announce(seq, print) || !self.image_may_send(a) {
+                return;
+            }
+            s.last = Some(print);
+            s.outgoing = Some(Outgoing {
+                seq,
+                png: Arc::new(png.bytes),
+            });
+        }
+        tracing::info!(
+            "announced a copied picture (number {seq}, {}x{}, {len} bytes)",
+            png.width,
+            png.height
+        );
+        let msg = ControlMessage::ClipboardImage {
+            seq,
+            width: png.width,
+            height: png.height,
+            len,
+        };
+        if let Err(e) = a.session.send(&msg).await {
+            tracing::debug!("announcing a copied picture: {e:#}");
+        }
+    }
+
+    /// The peer announced a picture (in the session loop: starts the fetch
+    /// and returns).
+    fn image_announced(self: &Arc<Self>, a: &Arc<Active>, seq: u32, w: u32, h: u32, len: u32) {
+        if !a.session.granted().clipboard || filesclip::current_mode() == filesclip::Mode::SendOnly
+        {
+            return;
+        }
+        if let Err(why) = imageclip::check_announcement(w, h, len) {
+            tracing::warn!("ignored the peer's copied picture: {why}");
+            return;
+        }
+        let (n, old) = a.image.lock().unwrap().begin_fetch();
+        abort_all(old);
+        let (me, active) = (self.clone(), a.clone());
+        let task = tauri::async_runtime::spawn(async move {
+            if let Err(e) = me.image_fetch(&active, seq, n, (w, h), len).await {
+                tracing::warn!("the peer's picture was not taken: {e:#}");
+            }
+        });
+        a.image.lock().unwrap().set_fetch(n, task);
+    }
+
+    /// Fetch the announced picture, re-encode it ourselves and queue it for
+    /// the clipboard thread.
+    async fn image_fetch(
+        &self,
+        a: &Arc<Active>,
+        seq: u32,
+        n: u64,
+        size: (u32, u32),
+        len: u32,
+    ) -> Result<()> {
+        let ask = peerdesk_proto::SideRequest::ClipboardImage { seq };
+        let fetched = tokio::time::timeout(
+            imageclip::fetch_timeout(len),
+            a.session.request(&ask, len as usize),
+        )
+        .await;
+        // Not given, or too slow: an everyday thing (the peer copied something
+        // else meanwhile, say), unlike a picture that came and is wrong.
+        let bytes = match fetched {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(e)) => {
+                tracing::info!("the peer's picture did not come: {e:#}");
+                return Ok(());
+            }
+            Err(_) => {
+                tracing::info!("the peer's picture took too long");
+                return Ok(());
+            }
+        };
+        anyhow::ensure!(
+            bytes.len() == len as usize,
+            "the picture is not as long as announced"
+        );
+        // One picture is unpacked at a time. The turn belongs to the work
+        // itself, not to this task (which a newer announcement aborts while
+        // the work goes on): a peer that announces in a flood cannot make us
+        // unpack many at once.
+        let turn = a.image_turn.clone().lock_owned().await;
+        if a.image.lock().unwrap().incoming != n {
+            return Ok(());
+        }
+        // The peer's bytes never reach other programs: only our own encoding
+        // of the pixels does.
+        let (png, pixels, print) = tauri::async_runtime::spawn_blocking(move || {
+            let _turn = turn;
+            let pixels = peerdesk_clipboard::decode_png(&bytes, imageclip::limits())
+                .map_err(|e| anyhow!("the picture cannot be read: {e:?}"))?;
+            anyhow::ensure!(
+                (pixels.width, pixels.height) == size,
+                "the picture is not the size announced"
+            );
+            let png = peerdesk_clipboard::encode_png(&pixels, imageclip::local_limits())
+                .map_err(|e| anyhow!("the picture cannot be encoded: {e:?}"))?;
+            let print = imageclip::fingerprint(&png.bytes);
+            Ok((png.bytes, pixels, print))
+        })
+        .await??;
+        {
+            let mut s = a.image.lock().unwrap();
+            if !s.may_put(n, print) || !self.is_current(a) || !a.session.granted().clipboard {
+                return Ok(());
+            }
+            s.last = Some(print);
+        }
+        // Their picture takes our clipboard: our files are no longer on it
+        // (as when the peer's files arrive).
+        let gone = {
+            let mut c = a.clip.lock().unwrap();
+            c.ours = None;
+            c.last_seq = c.last_seq.wrapping_add(1);
+            c.set_theirs(None)
+        };
+        remove_cache(gone);
+        self.clip_job(
+            a,
+            Job::Picture {
+                number: n,
+                png,
+                pixels,
+            },
+        );
+        Ok(())
+    }
+
+    /// Everything about pictures is over: a permission went away or the
+    /// session ended.
+    fn image_stop(&self, a: &Active) {
+        let tasks = a.image.lock().unwrap().stop();
+        abort_all(tasks);
+    }
+
+    /// Answer the peer's requests for our picture, all session long. Holds
+    /// the session only weakly: it must not keep it alive.
+    fn spawn_image_server(self: &Arc<Self>, a: &Arc<Active>) {
+        let session = a.session.clone();
+        let active = Arc::downgrade(a);
+        tauri::async_runtime::spawn(async move {
+            while let Some(request) = session.accept_request().await {
+                match active.upgrade() {
+                    Some(a) => image_serve(&a, request),
+                    None => request.refuse(),
+                }
+            }
+        });
+    }
+}
+
+/// One request for the bytes of our picture: answered in a task of its own,
+/// or refused.
+fn image_serve(a: &Arc<Active>, request: peerdesk_net::IncomingRequest) {
+    let peerdesk_proto::SideRequest::ClipboardImage { seq } = request.request;
+    let mut s = a.image.lock().unwrap();
+    let png = (a.session.granted().clipboard
+        && filesclip::current_mode() != filesclip::Mode::ReceiveOnly)
+        .then(|| s.may_answer(seq))
+        .flatten();
+    let Some(png) = png else {
+        drop(s);
+        request.refuse();
+        return;
+    };
+    // Counted before the task runs, and spawned under the lock so a stop
+    // cannot slip in between.
+    let guard = Answering(a.clone());
+    let wait = imageclip::fetch_timeout(u32::try_from(png.len()).unwrap_or(u32::MAX));
+    let task = tauri::async_runtime::spawn(async move {
+        let _guard = guard;
+        match tokio::time::timeout(wait, request.answer(&png)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::debug!("answering the request for a picture: {e:#}"),
+            Err(_) => tracing::debug!("the request for a picture took too long"),
+        }
+    });
+    s.answer_started(task);
 }
 
 /// A fresh folder for the files of one paste.

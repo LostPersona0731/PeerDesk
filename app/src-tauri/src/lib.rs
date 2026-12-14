@@ -4,6 +4,7 @@ mod core;
 mod filesclip;
 mod history;
 mod i18n;
+mod imageclip;
 mod keygrab;
 mod logfile;
 mod settings;
