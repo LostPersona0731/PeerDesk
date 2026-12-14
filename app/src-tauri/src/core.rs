@@ -38,6 +38,7 @@ use tokio::sync::RwLock;
 use crate::filesclip::{self, ClipState, Job, Ours, Theirs};
 use crate::history::{Dir, Entry, FileState, Files, History, Outcome, What};
 use crate::settings::Settings;
+use crate::textclip::{Reading, TextState};
 
 /// Offers that may wait for an answer at once (downloads still running
 /// count, they stay in `incoming` until done).
@@ -446,6 +447,10 @@ pub struct Active {
     downloading: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<()>>>,
     next_offer: AtomicU64,
     clipboard: Mutex<ClipboardState>,
+    /// Held by the text poll from before it reads the clipboard until after it
+    /// compared (never while sending), and by a text from the peer while it
+    /// is put there: the two cannot interleave.
+    text_gate: tokio::sync::Mutex<()>,
     chat: Mutex<Chat>,
     /// What the viewer asked for; the host never grants more.
     requested: Permissions,
@@ -478,8 +483,9 @@ pub struct Active {
 
 #[derive(Default)]
 struct ClipboardState {
-    /// Last text we saw locally or set from the peer: not sent again.
-    last: String,
+    text: TextState,
+    /// Texts from the peer are numbered; only the latest is put on the clipboard.
+    received: u64,
 }
 
 impl Core {
@@ -1261,8 +1267,6 @@ impl Core {
                 me.end_session(&active, &reason).await;
             }
         });
-        // Runs all session long; sends only while the clipboard permission is on.
-        self.spawn_clipboard_sync();
         Ok(info)
     }
 
@@ -1349,6 +1353,9 @@ impl Core {
         }
         self.emit("session-started", info.clone());
         self.start_file_clipboard(active);
+        // Runs as long as this side of the session; sends only while the
+        // clipboard permission is on.
+        self.spawn_clipboard_sync(active);
         // Ended while this ran (the other side left in the middle of a swap,
         // say): end_session cleaned up before the windows and the history
         // entry above came to be, so once more for those.
@@ -2227,12 +2234,7 @@ impl Core {
             // Both sides.
             ControlMessage::Clipboard(text) => {
                 if a.granted().clipboard {
-                    a.clipboard.lock().unwrap().last = text.clone();
-                    tauri::async_runtime::spawn_blocking(move || {
-                        if let Ok(mut cb) = arboard::Clipboard::new() {
-                            let _ = cb.set_text(text);
-                        }
-                    });
+                    self.text_arrived(a, text);
                 }
             }
             ControlMessage::FileOffer(offer) => {
@@ -2952,42 +2954,50 @@ impl Core {
 
     // ----- clipboard -----
 
-    fn spawn_clipboard_sync(self: &Arc<Self>) {
-        let me = self.clone();
+    /// A text from the peer. Put on the clipboard in a task of its own (it
+    /// waits for the poll to finish a reading); only the latest one counts.
+    fn text_arrived(&self, a: &Arc<Active>, text: String) {
+        let number = {
+            let mut c = a.clipboard.lock().unwrap();
+            c.received += 1;
+            c.received
+        };
+        let a = a.clone();
         tauri::async_runtime::spawn(async move {
-            // Only changes made during the session are shared, not whatever
-            // was on the clipboard before.
-            let initial = tauri::async_runtime::spawn_blocking(|| {
-                arboard::Clipboard::new().ok()?.get_text().ok()
+            let _gate = a.text_gate.lock().await;
+            if a.clipboard.lock().unwrap().received != number {
+                return;
+            }
+            let copy = text.clone();
+            let put = tauri::async_runtime::spawn_blocking(move || {
+                arboard::Clipboard::new()
+                    .and_then(|mut cb| cb.set_text(copy))
+                    .is_ok()
             })
             .await
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-            if let Ok(a) = me.active() {
-                a.clipboard.lock().unwrap().last = initial;
+            .unwrap_or(false);
+            if put {
+                a.clipboard.lock().unwrap().text.received(text);
             }
-            loop {
-                tokio::time::sleep(Duration::from_millis(700)).await;
-                let Ok(a) = me.active() else { break };
-                let text = tauri::async_runtime::spawn_blocking(|| {
-                    arboard::Clipboard::new().ok()?.get_text().ok()
-                })
-                .await
-                .ok()
-                .flatten();
-                let Some(text) = text else { continue };
-                // Large clipboards (e.g. a whole document) stay local.
-                if text.is_empty() || text.len() > 60_000 {
-                    continue;
-                }
-                let changed = {
-                    let mut cb = a.clipboard.lock().unwrap();
-                    let changed = cb.last != text;
-                    cb.last.clone_from(&text);
-                    changed
+        });
+    }
+
+    fn spawn_clipboard_sync(self: &Arc<Self>, a: &Arc<Active>) {
+        let me = self.clone();
+        let a = a.clone();
+        tauri::async_runtime::spawn(async move {
+            // The first reading that works is the starting point: only changes
+            // made during the session are shared, not whatever was on the
+            // clipboard before.
+            while me.is_current(&a) {
+                let text = {
+                    let _gate = a.text_gate.lock().await;
+                    let reading = tauri::async_runtime::spawn_blocking(read_text)
+                        .await
+                        .unwrap_or(Reading::Unknown);
+                    a.clipboard.lock().unwrap().text.observe(reading)
                 };
-                if changed
+                if let Some(text) = text
                     && a.granted().clipboard
                     && a.session
                         .send(&ControlMessage::Clipboard(text))
@@ -2996,8 +3006,18 @@ impl Core {
                 {
                     break;
                 }
+                tokio::time::sleep(Duration::from_millis(700)).await;
             }
         });
+    }
+}
+
+/// One look at the text on the clipboard.
+fn read_text() -> Reading {
+    match arboard::Clipboard::new().and_then(|mut cb| cb.get_text()) {
+        Ok(text) => Reading::Text(text),
+        Err(arboard::Error::ContentNotAvailable) => Reading::NoText,
+        Err(_) => Reading::Unknown,
     }
 }
 
@@ -3706,6 +3726,7 @@ impl Active {
             downloading: Mutex::new(HashMap::new()),
             next_offer: AtomicU64::new(0),
             clipboard: Mutex::new(ClipboardState::default()),
+            text_gate: tokio::sync::Mutex::new(()),
             chat: Mutex::new(Chat::default()),
             requested,
             history: AtomicU64::new(0),

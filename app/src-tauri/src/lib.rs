@@ -8,6 +8,7 @@ mod i18n;
 mod keygrab;
 mod logfile;
 mod settings;
+mod textclip;
 mod tray;
 mod wallpaper;
 
