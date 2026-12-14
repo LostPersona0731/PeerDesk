@@ -22,6 +22,18 @@ pub const MAX_CLIP_FILES: usize = 500;
 /// frame holds 64 KiB; this leaves room).
 pub const MAX_CLIP_MESSAGE: usize = 48 * 1024;
 
+/// Largest picture a side sends or takes from the clipboard, as PNG bytes.
+pub const MAX_CLIP_IMAGE: usize = 20 * 1024 * 1024;
+
+/// Most pixels (width times height) a clipboard picture may have.
+pub const MAX_CLIP_IMAGE_PIXELS: u64 = 40_000_000;
+
+/// Longest side, in pixels, of a clipboard picture.
+pub const MAX_CLIP_IMAGE_SIDE: u32 = 16_384;
+
+/// Largest encoded [`SideRequest`] a side accepts.
+pub const MAX_SIDE_REQUEST: usize = 64;
+
 /// Bumped on every incompatible change to [`ControlMessage`].
 pub const PROTOCOL_VERSION: u16 = 9;
 
@@ -206,6 +218,35 @@ pub enum ControlMessage {
     ClipboardPasted {
         seq: u32,
     },
+    /// A picture is on the sender's clipboard: `len` bytes of PNG, `width` x
+    /// `height` pixels. Only the newest `seq` counts. The receiver may ask for
+    /// the bytes with [`SideRequest::ClipboardImage`]. Requires the `clipboard`
+    /// permission.
+    ClipboardImage {
+        seq: u32,
+        width: u32,
+        height: u32,
+        len: u32,
+    },
+}
+
+/// First thing on a side stream (a bidirectional stream opened after the
+/// handshake): what the opener asks for. The answer is the raw bytes, then the
+/// stream ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SideRequest {
+    /// The PNG bytes announced by [`ControlMessage::ClipboardImage`] `seq`.
+    ClipboardImage { seq: u32 },
+}
+
+impl SideRequest {
+    pub fn encode(&self) -> Result<Vec<u8>, ProtoError> {
+        Ok(postcard::to_stdvec(self)?)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, ProtoError> {
+        Ok(postcard::from_bytes(bytes)?)
+    }
 }
 
 /// What is in front on the host and keeps remote keys out.
@@ -465,7 +506,8 @@ impl ControlMessage {
             | Self::ClipboardFiles { .. }
             | Self::ClipboardFetch { .. }
             | Self::ClipboardOffer { .. }
-            | Self::ClipboardPasted { .. } => SentBy::Either,
+            | Self::ClipboardPasted { .. }
+            | Self::ClipboardImage { .. } => SentBy::Either,
         }
     }
 }
@@ -602,6 +644,12 @@ mod tests {
                 offer: None,
             },
             ControlMessage::ClipboardPasted { seq: 3 },
+            ControlMessage::ClipboardImage {
+                seq: 5,
+                width: 1920,
+                height: 1080,
+                len: 123_456,
+            },
             ControlMessage::Input(InputEvent::Key {
                 scancode: 0x38,
                 extended: true,
@@ -736,6 +784,23 @@ mod tests {
             ControlMessage::ClipboardPasted { seq: 0 }.encode().unwrap()[0],
             last_old + 4
         );
+        let image = ControlMessage::ClipboardImage {
+            seq: 0,
+            width: 0,
+            height: 0,
+            len: 0,
+        };
+        assert_eq!(image.encode().unwrap()[0], last_old + 5);
+    }
+
+    #[test]
+    fn side_requests_roundtrip() {
+        let request = SideRequest::ClipboardImage { seq: u32::MAX };
+        let bytes = request.encode().unwrap();
+        assert!(bytes.len() <= MAX_SIDE_REQUEST);
+        assert_eq!(SideRequest::decode(&bytes).unwrap(), request);
+        assert!(SideRequest::decode(&[0x7f]).is_err());
+        assert!(SideRequest::decode(&[]).is_err());
     }
 
     /// The most files one announcement may hold fit a control frame (64 KiB
@@ -772,6 +837,12 @@ mod tests {
                 seq: 1,
                 cut: false,
                 files: Vec::new(),
+            },
+            ControlMessage::ClipboardImage {
+                seq: 1,
+                width: 1,
+                height: 1,
+                len: 1,
             },
         ] {
             assert!(msg.sent_by().host_may_send(), "{msg:?}");

@@ -10,8 +10,8 @@ use iroh::{
     endpoint::{Connection, LocalTransportAddr, RecvStream, SendStream},
 };
 use peerdesk_proto::{
-    ControlMessage, PROTOCOL_VERSION, Permissions, RejectReason, SESSION_ALPN, SessionTicket,
-    clean_name,
+    ControlMessage, MAX_SIDE_REQUEST, PROTOCOL_VERSION, Permissions, RejectReason, SESSION_ALPN,
+    SessionTicket, SideRequest, clean_name,
 };
 use tokio::sync::{Mutex, oneshot};
 
@@ -20,6 +20,8 @@ use crate::{JoinedConn, NodeId, PendingTicket, Shared, TICKET_TTL};
 /// Upper bound for one control message; anything larger is a protocol error.
 const MAX_FRAME: usize = 64 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a peer has to send the request on a side stream it opened.
+const SIDE_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// The host may be waiting for a human to click "accept". Public so that the
 /// host can drop a request a little after the requester stopped waiting for it.
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -50,7 +52,7 @@ pub struct PathInfo {
 
 /// An approved peer session, running on the session endpoints.
 pub struct Session {
-    conn: Connection,
+    pub(crate) conn: Connection,
     send: Mutex<SendStream>,
     recv: Mutex<RecvStream>,
     granted: std::sync::Mutex<Permissions>,
@@ -271,6 +273,42 @@ impl Session {
         Ok(Some(s.read_to_end(max).await?))
     }
 
+    /// Ask the peer for something on a side stream of its own, so the bytes
+    /// cannot hold up control messages or video. Returns the answer, at most
+    /// `max` bytes (more is an error); a refused request is an error too.
+    /// There is no timeout in here: the caller sets one.
+    pub async fn request(&self, request: &SideRequest, max: usize) -> Result<Vec<u8>> {
+        let (mut send, mut recv) = self.conn.open_bi().await.context("open side stream")?;
+        write_msg_bytes(&mut send, &request.encode()?).await?;
+        send.finish()?;
+        recv.read_to_end(max)
+            .await
+            .context("peer refused the request or sent too much")
+    }
+
+    /// Next request the peer opened a side stream for. A stream whose request
+    /// is too long, late or does not decode is reset and skipped. `None` once
+    /// the connection is closed.
+    pub async fn accept_request(&self) -> Option<IncomingRequest> {
+        loop {
+            let (mut send, mut recv) = self.conn.accept_bi().await.ok()?;
+            match tokio::time::timeout(SIDE_REQUEST_TIMEOUT, read_side_request(&mut recv)).await {
+                Ok(Ok(request)) => {
+                    return Some(IncomingRequest {
+                        request,
+                        send,
+                        _recv: recv,
+                    });
+                }
+                other => {
+                    tracing::debug!("dropped a side stream: {:?}", other.err());
+                    let _ = send.reset(1u32.into());
+                    let _ = recv.stop(1u32.into());
+                }
+            }
+        }
+    }
+
     /// Send an unreliable datagram (audio). Dropped silently when the path is
     /// congested or the datagram does not fit.
     pub fn send_datagram(&self, data: Vec<u8>) -> Result<()> {
@@ -291,6 +329,30 @@ impl Session {
     /// Resolves when the connection is closed by either side.
     pub async fn closed(&self) {
         self.conn.closed().await;
+    }
+}
+
+/// A request the peer made on a side stream; see [`Session::accept_request`].
+pub struct IncomingRequest {
+    pub request: SideRequest,
+    send: SendStream,
+    /// Kept so the stream stays open until we answer.
+    _recv: RecvStream,
+}
+
+impl IncomingRequest {
+    /// Send the bytes and end the stream. Side streams yield to control
+    /// messages and video while they are busy.
+    pub async fn answer(mut self, bytes: &[u8]) -> Result<()> {
+        let _ = self.send.set_priority(-1);
+        self.send.write_all(bytes).await?;
+        self.send.finish()?;
+        Ok(())
+    }
+
+    /// Say no: the stream is reset, so the asker's [`Session::request`] fails.
+    pub fn refuse(mut self) {
+        let _ = self.send.reset(1u32.into());
     }
 }
 
@@ -462,11 +524,28 @@ impl IncomingSession {
 }
 
 pub(crate) async fn write_msg(send: &mut SendStream, msg: &ControlMessage) -> Result<()> {
-    let body = msg.encode()?;
+    write_msg_bytes(send, &msg.encode()?).await
+}
+
+/// One length-prefixed frame from an already encoded body.
+async fn write_msg_bytes(send: &mut SendStream, body: &[u8]) -> Result<()> {
     let len = u32::try_from(body.len()).context("message too large")?;
     send.write_all(&len.to_le_bytes()).await?;
-    send.write_all(&body).await?;
+    send.write_all(body).await?;
     Ok(())
+}
+
+/// The request at the start of a side stream, bounded by [`MAX_SIDE_REQUEST`].
+async fn read_side_request(recv: &mut RecvStream) -> Result<SideRequest> {
+    let mut len = [0u8; 4];
+    recv.read_exact(&mut len).await?;
+    let len = u32::from_le_bytes(len) as usize;
+    if len > MAX_SIDE_REQUEST {
+        bail!("side request too long: {len} bytes");
+    }
+    let mut body = vec![0u8; len];
+    recv.read_exact(&mut body).await?;
+    Ok(SideRequest::decode(&body)?)
 }
 
 /// Handshake messages: anything that does not decode is an error.

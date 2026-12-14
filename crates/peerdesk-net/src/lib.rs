@@ -48,7 +48,9 @@ pub use peerdesk_proto::ALPN;
 pub use peerdesk_transfer::Transfer;
 pub use security::Security;
 use session::Knock;
-pub use session::{APPROVAL_TIMEOUT, IncomingSession, PathInfo, PathKind, Rejected, Session};
+pub use session::{
+    APPROVAL_TIMEOUT, IncomingRequest, IncomingSession, PathInfo, PathKind, Rejected, Session,
+};
 
 /// How long an approved peer has to show up on the session endpoint.
 const TICKET_TTL: Duration = Duration::from_secs(30);
@@ -552,6 +554,94 @@ mod tests {
         );
         let report = tokio::time::timeout(Duration::from_millis(500), host.incompatible()).await;
         assert!(report.is_err(), "unexpected report: {report:?}");
+        host.close().await;
+        guest.close().await;
+    }
+
+    /// A full handshake between two relay-less nodes: (host, viewer, their sessions).
+    async fn session_pair(tag: &str) -> (Node, Node, Session, Session) {
+        let (host, guest, conn) = offline_pair(tag).await;
+        let (viewer, hosted) = tokio::join!(
+            session::client_handshake(conn, &guest.shared, None),
+            async {
+                let incoming = host.accept().await.expect("no request");
+                incoming.accept(Permissions::FULL, None).await
+            }
+        );
+        (host, guest, hosted.unwrap(), viewer.unwrap())
+    }
+
+    #[tokio::test]
+    async fn side_requests_are_answered_and_refused() {
+        use peerdesk_proto::SideRequest;
+        let (host, guest, hosted, viewer) = session_pair("side").await;
+        let asker = async {
+            let ask = |seq| SideRequest::ClipboardImage { seq };
+            let got = viewer.request(&ask(1), 1024).await.unwrap();
+            assert_eq!(got, vec![7u8; 300]);
+            // Too long for what the asker is willing to take.
+            assert!(viewer.request(&ask(2), 100).await.is_err());
+            // Refused.
+            assert!(viewer.request(&ask(3), 1024).await.is_err());
+        };
+        let answerer = async {
+            for _ in 0..3 {
+                let incoming = hosted.accept_request().await.expect("closed");
+                let SideRequest::ClipboardImage { seq } = incoming.request;
+                match seq {
+                    3 => incoming.refuse(),
+                    _ => incoming.answer(&[7u8; 300]).await.unwrap(),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(asker, answerer)
+        })
+        .await
+        .expect("timed out");
+        hosted.close();
+        assert!(
+            viewer
+                .request(&SideRequest::ClipboardImage { seq: 4 }, 10)
+                .await
+                .is_err()
+        );
+        assert!(hosted.accept_request().await.is_none());
+        host.close().await;
+        guest.close().await;
+    }
+
+    /// A request that is too long or does not decode costs the peer only its
+    /// own stream; the next request is still served.
+    #[tokio::test]
+    async fn bad_side_requests_are_skipped() {
+        use peerdesk_proto::SideRequest;
+        let (host, guest, hosted, viewer) = session_pair("side-bad").await;
+        let junk = async {
+            for body in [vec![0x7fu8; 4], vec![1u8; 200]] {
+                let (mut send, mut recv) = viewer.conn.open_bi().await.unwrap();
+                let len = u32::try_from(body.len()).unwrap().to_le_bytes();
+                send.write_all(&len).await.unwrap();
+                send.write_all(&body).await.unwrap();
+                send.finish().unwrap();
+                assert!(recv.read_to_end(10).await.is_err());
+            }
+            viewer
+                .request(&SideRequest::ClipboardImage { seq: 9 }, 16)
+                .await
+                .unwrap()
+        };
+        let answerer = async {
+            let incoming = hosted.accept_request().await.expect("closed");
+            assert_eq!(incoming.request, SideRequest::ClipboardImage { seq: 9 });
+            incoming.answer(b"png").await.unwrap();
+        };
+        let (got, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(junk, answerer)
+        })
+        .await
+        .expect("timed out");
+        assert_eq!(got, b"png");
         host.close().await;
         guest.close().await;
     }
