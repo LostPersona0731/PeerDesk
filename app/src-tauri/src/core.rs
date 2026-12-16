@@ -32,6 +32,7 @@ use tokio::sync::RwLock;
 use crate::filesclip::{self, ClipState, Job, Ours, Theirs};
 use crate::history::{Dir, Entry, FileState, Files, History, Outcome, What};
 use crate::imageclip::{self, ImageState, Outgoing};
+use crate::recorder::{self, PeerRecording, PeerState, Recorder, Recording};
 use crate::settings::Settings;
 use crate::textclip::{Reading, TextState};
 
@@ -236,6 +237,8 @@ pub struct Core {
 
 /// Host bar size (logical pixels).
 const BAR_SIZE: (f64, f64) = (376.0, 52.0);
+/// The bar is this much wider while it shows that the viewer records.
+const BAR_RECORDING_WIDTH: f64 = 120.0;
 
 /// Height the host bar grows by to show the chat under it (logical pixels).
 const BAR_CHAT_HEIGHT: f64 = 300.0;
@@ -373,6 +376,11 @@ pub struct Active {
     /// The turn to unpack a picture of the peer's: one at a time, however
     /// many it announces.
     image_turn: Arc<tokio::sync::Mutex<()>>,
+    /// Viewer: our recording. Never held across an await.
+    recording: Mutex<Recording>,
+    next_recording: std::sync::atomic::AtomicU32,
+    /// Host: the viewer's recording of this screen. Never held across an await.
+    peer_recording: Mutex<PeerRecording>,
 }
 
 #[derive(Default)]
@@ -979,6 +987,9 @@ impl Core {
             clip: Mutex::new(ClipState::default()),
             image: Mutex::new(ImageState::default()),
             image_turn: Arc::new(tokio::sync::Mutex::new(())),
+            recording: Mutex::new(Recording::default()),
+            next_recording: std::sync::atomic::AtomicU32::new(0),
+            peer_recording: Mutex::new(PeerRecording::default()),
         });
         // One session at a time, claimed in one step: a second session that
         // got in alongside would run on unseen, outside the bar and the
@@ -1094,6 +1105,7 @@ impl Core {
         let wallpaper =
             std::mem::take(&mut *active.wallpaper.lock().unwrap()).then(crate::wallpaper::restore);
         active.shutdown();
+        self.end_recording(active, None);
         if active.role == Role::Host {
             for label in [BAR_WINDOW, POINTER_WINDOW] {
                 if let Some(w) = self.app.get_webview_window(label) {
@@ -1608,6 +1620,11 @@ impl Core {
             ControlMessage::ViewerPointer { x, y, visible } if a.role == Role::Host => {
                 self.show_pointer(a, x, y, visible);
             }
+            ControlMessage::RecordingRequest { id } => self.recording_asked(a, id).await?,
+            ControlMessage::RecordingStopped { id } => self.recording_over(a, id),
+            ControlMessage::RecordingAnswer { id, allowed } => {
+                self.recording_answered(a, id, allowed).await?;
+            }
             ControlMessage::HostBusy(busy) if a.role == Role::Viewer => {
                 self.emit("host-busy", busy);
             }
@@ -1671,6 +1688,11 @@ impl Core {
             .context("no host bar")?;
         let (w, h) = BAR_SIZE;
         let h = if open { h + BAR_CHAT_HEIGHT } else { h };
+        let w = if self.peer_recording() {
+            w + BAR_RECORDING_WIDTH
+        } else {
+            w
+        };
         bar.set_size(tauri::LogicalSize::new(w, h))?;
         if open
             && !bar.is_minimized().unwrap_or(false)
@@ -1721,11 +1743,21 @@ impl Core {
             }))
             .await?;
 
-        let session = a.session.clone();
+        let active = a.clone();
         let video = tauri::async_runtime::spawn(async move {
-            let mut rx = VideoReceiver::new(session);
+            let mut rx = VideoReceiver::new(active.session.clone());
             while let Ok(Some(f)) = rx.next().await {
                 let h = f.header;
+                let behind = match &*active.recording.lock().unwrap() {
+                    Recording::On(_, rec) => {
+                        rec.video(&f.data, h.keyframe, (h.width, h.height), h.captured_unix_us)
+                    }
+                    _ => false,
+                };
+                if behind {
+                    tracing::warn!("recording: the disk is behind, frames left out");
+                    let _ = active.session.send(&ControlMessage::RequestKeyframe).await;
+                }
                 let mut buf = Vec::with_capacity(17 + f.data.len());
                 buf.push(u8::from(h.keyframe));
                 buf.extend_from_slice(&h.width.to_le_bytes());
@@ -1739,7 +1771,7 @@ impl Core {
         });
         let mut tasks = vec![video];
         if settings.audio {
-            tasks.push(tauri::async_runtime::spawn(play_audio(a.session.clone())));
+            tasks.push(tauri::async_runtime::spawn(play_audio(a.clone())));
         }
         *a.view_tasks.lock().unwrap() = tasks;
         Ok(())
@@ -1788,6 +1820,342 @@ impl Core {
             .await?;
         self.emit("permissions", p);
         Ok(p)
+    }
+
+    // ----- recording (recorder.rs) -----
+
+    /// Viewer: ask to record. Nothing is recorded before the other side's yes.
+    pub async fn start_recording(self: &Arc<Self>) -> Result<()> {
+        let a = self.active()?;
+        anyhow::ensure!(a.role == Role::Viewer, "not viewing");
+        let id = a.next_recording.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut rec = a.recording.lock().unwrap();
+            if !matches!(*rec, Recording::Off) {
+                return Ok(());
+            }
+            *rec = Recording::Asking(id);
+        }
+        self.emit("recording", serde_json::json!({ "state": "asking" }));
+        if let Err(e) = a
+            .session
+            .send(&ControlMessage::RecordingRequest { id })
+            .await
+        {
+            self.take_request_back(&a, id, None);
+            return Err(e);
+        }
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(recorder::ANSWER_TIMEOUT).await;
+            if me.take_request_back(&a, id, Some("no_answer")) {
+                let _ = a
+                    .session
+                    .send(&ControlMessage::RecordingStopped { id })
+                    .await;
+            }
+        });
+        Ok(())
+    }
+
+    /// Viewer: stop waiting for the answer to request `id`, if we still do.
+    fn take_request_back(&self, a: &Arc<Active>, id: u32, reason: Option<&str>) -> bool {
+        {
+            let mut rec = a.recording.lock().unwrap();
+            if !matches!(*rec, Recording::Asking(i) if i == id) {
+                return false;
+            }
+            *rec = Recording::Off;
+        }
+        self.recording_off(a, reason);
+        true
+    }
+
+    /// Viewer: show that nothing is being recorded; not once a new session runs.
+    fn recording_off(&self, a: &Arc<Active>, reason: Option<&str>) {
+        if self.is_current(a) {
+            self.emit(
+                "recording",
+                serde_json::json!({ "state": "off", "reason": reason }),
+            );
+        }
+    }
+
+    /// Viewer: the other side answered, or takes its yes back.
+    async fn recording_answered(
+        self: &Arc<Self>,
+        a: &Arc<Active>,
+        id: u32,
+        allowed: bool,
+    ) -> Result<()> {
+        if !allowed {
+            if !self.take_request_back(a, id, Some("refused"))
+                && self.end_recording(a, Some(id)).is_some()
+            {
+                self.recording_off(a, Some("withdrawn"));
+            }
+            return Ok(());
+        }
+        let (dir, sound) = {
+            let s = self.settings.lock().unwrap();
+            (s.recordings(), s.audio && a.session.granted().audio)
+        };
+        let failed = {
+            let mut rec = a.recording.lock().unwrap();
+            if !matches!(*rec, Recording::Asking(i) if i == id) {
+                return Ok(()); // taken back meanwhile; the other side was told
+            }
+            let (me, active) = (self.clone(), a.clone());
+            match Recorder::start(dir, sound, move |files, e| {
+                me.recording_saved(&active, id, &files, e);
+            }) {
+                Ok(r) => {
+                    *rec = Recording::On(id, r);
+                    None
+                }
+                Err(e) => {
+                    *rec = Recording::Off;
+                    Some(e)
+                }
+            }
+        };
+        if let Some(e) = failed {
+            tracing::warn!("recording did not start: {e:#}");
+            self.recording_off(a, None);
+            self.emit(
+                "recording-saved",
+                serde_json::json!({ "files": 0, "error": format!("{e:#}") }),
+            );
+            return a
+                .session
+                .send(&ControlMessage::RecordingStopped { id })
+                .await;
+        }
+        if !self.is_current(a) {
+            // The session ended meanwhile, past its own check for a recording.
+            self.end_recording(a, Some(id));
+            return Ok(());
+        }
+        self.emit("recording", serde_json::json!({ "state": "on" }));
+        // The file starts with a whole picture.
+        a.session.send(&ControlMessage::RequestKeyframe).await
+    }
+
+    /// Viewer: close our recording (only number `id`, if given).
+    fn end_recording(&self, a: &Active, id: Option<u32>) -> Option<u32> {
+        let mut rec = a.recording.lock().unwrap();
+        match std::mem::take(&mut *rec) {
+            Recording::On(i, r) if id.is_none_or(|id| id == i) => {
+                r.stop();
+                Some(i)
+            }
+            other => {
+                *rec = other;
+                None
+            }
+        }
+    }
+
+    /// Viewer: the recording's files are closed (called on its own thread).
+    fn recording_saved(
+        &self,
+        a: &Arc<Active>,
+        id: u32,
+        files: &[PathBuf],
+        error: Option<anyhow::Error>,
+    ) {
+        match &error {
+            Some(e) => tracing::warn!("recording: {e:#}"),
+            None => tracing::info!("recording saved, {} file(s)", files.len()),
+        }
+        // Ended by itself (disk full, say): the other side's sign goes too.
+        if self.end_recording(a, Some(id)).is_some() {
+            self.recording_off(a, None);
+            let a = a.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = a
+                    .session
+                    .send(&ControlMessage::RecordingStopped { id })
+                    .await;
+            });
+        }
+        self.emit(
+            "recording-saved",
+            serde_json::json!({
+                "files": files.len(),
+                "error": error.map(|e| format!("{e:#}")),
+            }),
+        );
+    }
+
+    /// Viewer: stop recording, or stop asking.
+    pub async fn stop_recording(&self) -> Result<()> {
+        let a = self.active()?;
+        let asking = match *a.recording.lock().unwrap() {
+            Recording::Asking(id) => Some(id),
+            _ => None,
+        };
+        let id = match asking {
+            Some(id) if self.take_request_back(&a, id, None) => Some(id),
+            _ => {
+                let id = self.end_recording(&a, None);
+                if id.is_some() {
+                    self.recording_off(&a, None);
+                }
+                id
+            }
+        };
+        match id {
+            Some(id) => {
+                a.session
+                    .send(&ControlMessage::RecordingStopped { id })
+                    .await
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Host: the viewer wants to record. In a session somebody here approved,
+    /// that person decides; with unattended access the viewer may.
+    async fn recording_asked(self: &Arc<Self>, a: &Arc<Active>, id: u32) -> Result<()> {
+        let refuse = {
+            let mut p = a.peer_recording.lock().unwrap();
+            let pause = p
+                .refused
+                .is_some_and(|at| at.elapsed() < recorder::ASK_PAUSE);
+            if p.state != PeerState::Off || pause || !a.session.granted().view {
+                true
+            } else {
+                p.state = if a.unattended {
+                    PeerState::On(id)
+                } else {
+                    PeerState::Asked(id)
+                };
+                false
+            }
+        };
+        if refuse {
+            return a
+                .session
+                .send(&ControlMessage::RecordingAnswer { id, allowed: false })
+                .await;
+        }
+        if a.unattended {
+            tracing::info!("the viewer records (unattended access)");
+            self.show_recording(true);
+            return a
+                .session
+                .send(&ControlMessage::RecordingAnswer { id, allowed: true })
+                .await;
+        }
+        // The question is asked in the main window.
+        self.show_main();
+        self.emit("recording-asked", id);
+        let (me, a) = (self.clone(), a.clone());
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(recorder::ASK_TIMEOUT).await;
+            if me.is_current(&a)
+                && let Err(e) = me.decide_recording(&a, id, false).await
+            {
+                tracing::debug!("recording answer: {e:#}");
+            }
+        });
+        Ok(())
+    }
+
+    /// Host: the person here answered request `id`.
+    pub async fn answer_recording(&self, id: u32, allow: bool) -> Result<()> {
+        let a = self.active()?;
+        anyhow::ensure!(a.role == Role::Host, "only the shared side answers");
+        self.decide_recording(&a, id, allow).await
+    }
+
+    async fn decide_recording(&self, a: &Active, id: u32, allowed: bool) -> Result<()> {
+        {
+            let mut p = a.peer_recording.lock().unwrap();
+            if p.state != PeerState::Asked(id) {
+                return Ok(()); // answered or taken back already
+            }
+            if allowed {
+                p.state = PeerState::On(id);
+            } else {
+                p.state = PeerState::Off;
+                p.refused = Some(Instant::now());
+            }
+        }
+        tracing::info!("recording {}", if allowed { "allowed" } else { "refused" });
+        self.emit("recording-asked", None::<u32>);
+        if allowed {
+            // The sign is up before the first recorded frame.
+            self.show_recording(true);
+        }
+        a.session
+            .send(&ControlMessage::RecordingAnswer { id, allowed })
+            .await
+    }
+
+    /// Host: take the permission back.
+    pub async fn stop_peer_recording(&self) -> Result<()> {
+        let a = self.active()?;
+        let id = {
+            let mut p = a.peer_recording.lock().unwrap();
+            let PeerState::On(id) = p.state else {
+                return Ok(());
+            };
+            p.state = PeerState::Off;
+            p.refused = Some(Instant::now());
+            id
+        };
+        self.show_recording(false);
+        a.session
+            .send(&ControlMessage::RecordingAnswer { id, allowed: false })
+            .await
+    }
+
+    /// Host: the viewer ended its recording or took the request back.
+    fn recording_over(&self, a: &Active, id: u32) {
+        let was = {
+            let mut p = a.peer_recording.lock().unwrap();
+            if p.state != PeerState::On(id) && p.state != PeerState::Asked(id) {
+                return;
+            }
+            std::mem::take(&mut p.state)
+        };
+        if was == PeerState::On(id) {
+            self.show_recording(false);
+        } else {
+            self.emit("recording-asked", None::<u32>);
+        }
+    }
+
+    /// Host: the sign on the bar.
+    fn show_recording(&self, on: bool) {
+        self.emit("peer-recording", on);
+        let Some(bar) = self.app.get_webview_window(BAR_WINDOW) else {
+            return;
+        };
+        if on && bar.is_minimized().unwrap_or(false) {
+            show_without_focus(&bar);
+        }
+        // Room for the sign, with the bar's middle staying where it is.
+        let (Ok(size), Ok(pos), Ok(sf)) =
+            (bar.inner_size(), bar.outer_position(), bar.scale_factor())
+        else {
+            return;
+        };
+        let width = BAR_SIZE.0 + if on { BAR_RECORDING_WIDTH } else { 0.0 };
+        let width = (width * sf).round() as u32;
+        let x = pos.x + (size.width as i32 - width as i32) / 2;
+        let _ = bar.set_size(tauri::PhysicalSize::new(width, size.height));
+        let _ = bar.set_position(tauri::PhysicalPosition::new(x, pos.y));
+    }
+
+    /// Host: is this screen being recorded?
+    pub fn peer_recording(&self) -> bool {
+        self.active().is_ok_and(|a| {
+            let state = a.peer_recording.lock().unwrap().state;
+            matches!(state, PeerState::On(_))
+        })
     }
 
     pub async fn request_keyframe(&self) -> Result<()> {
@@ -3282,20 +3650,26 @@ fn show_without_focus(w: &WebviewWindow) {
 }
 
 /// Decode the host's audio datagrams and play them.
-async fn play_audio(session: Arc<Session>) {
+async fn play_audio(a: Arc<Active>) {
     let Ok(mut receiver) = AudioReceiver::new() else {
         return;
     };
+    // Without an output device the sound can still be recorded.
     #[cfg(windows)]
-    let Ok(playback) = peerdesk_audio::Playback::start() else {
-        return tracing::warn!("no audio output device");
-    };
+    let playback = peerdesk_audio::Playback::start()
+        .inspect_err(|_| tracing::warn!("no audio output device"))
+        .ok();
     let mut pcm = Vec::new();
-    while let Some(d) = session.recv_datagram().await {
+    while let Some(d) = a.session.recv_datagram().await {
         pcm.clear();
-        if receiver.on_datagram(&d, &mut pcm).is_some() {
+        if let Some(h) = receiver.on_datagram(&d, &mut pcm) {
             #[cfg(windows)]
-            playback.push(&pcm);
+            if let Some(p) = &playback {
+                p.push(&pcm);
+            }
+            if let Recording::On(_, rec) = &*a.recording.lock().unwrap() {
+                rec.audio(&pcm, h.captured_unix_us);
+            }
         }
     }
 }

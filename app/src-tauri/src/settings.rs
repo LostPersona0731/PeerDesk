@@ -79,6 +79,8 @@ pub struct Settings {
     pub upload_limit_mbps: u32,
     /// Where received files go; empty = Downloads\PeerDesk.
     pub downloads_dir: String,
+    /// Where screenshots and recordings go; empty = Videos\PeerDesk.
+    pub recordings_dir: String,
     /// Write the troubleshooting log (see `logfile`). Off unless switched on.
     pub log_to_file: bool,
     /// UI language: "tr", "en", or "auto": Turkish if Windows is in Turkish,
@@ -113,6 +115,7 @@ impl Default for Settings {
             hide_wallpaper: false,
             upload_limit_mbps: 0,
             downloads_dir: String::new(),
+            recordings_dir: String::new(),
             log_to_file: false,
             language: "auto".into(),
             defaults_rev: DEFAULTS_REV,
@@ -207,6 +210,14 @@ impl Settings {
             peerdesk_net::identity::default_downloads_dir()
         } else {
             PathBuf::from(self.downloads_dir.trim())
+        }
+    }
+
+    pub fn recordings(&self) -> PathBuf {
+        if self.recordings_dir.trim().is_empty() {
+            peerdesk_net::identity::default_recordings_dir()
+        } else {
+            PathBuf::from(self.recordings_dir.trim())
         }
     }
 

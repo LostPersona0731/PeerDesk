@@ -4183,6 +4183,7 @@ dependencies = [
  "arboard",
  "peerdesk-audio",
  "peerdesk-clipboard",
+ "peerdesk-codec",
  "peerdesk-input",
  "peerdesk-net",
  "peerdesk-proto",

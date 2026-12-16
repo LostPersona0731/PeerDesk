@@ -171,6 +171,13 @@ export class Viewer {
     }
   }
 
+  /** The picture on screen now at its full size, as PNG; null before the first frame. */
+  async screenshot(): Promise<Uint8Array | null> {
+    if (!this.gotFrame) return null;
+    const blob = await new Promise<Blob | null>((done) => this.canvas.toBlob(done, "image/png"));
+    return blob && new Uint8Array(await blob.arrayBuffer());
+  }
+
   // ----- input -----
 
   private send(job: () => Promise<unknown>) {

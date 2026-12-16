@@ -164,6 +164,8 @@
             </select>
           </label>
           <button class="pb" id="v-files" data-i18n-title="sess.files"><i data-icon="transfer" data-size="17"></i></button>
+          <button class="pb" id="v-shot" data-i18n-title="rec.shot"><i data-icon="camera" data-size="17"></i></button>
+          <button class="pb" id="v-record"><i data-icon="record" data-size="17"></i><span id="v-record-time" hidden></span></button>
           <button class="pb" id="v-full" data-i18n-title="sess.fullScreen"><i data-icon="expand" data-size="17"></i></button>
           <button class="pb" id="v-hide" data-i18n-title="sess.hideBar"><i data-icon="hide-down" data-size="17"></i></button>
           <button class="pb red" id="v-disconnect" data-i18n-title="common.disconnect"><i data-icon="power" data-size="17"></i></button>
@@ -356,6 +358,13 @@
                 <button class="ghost" id="s-open-downloads" data-i18n="common.open"></button>
               </div>
             </div>
+            <div class="set-row column">
+              <div class="set-text"><strong data-i18n="set.recordings"></strong><p data-i18n="set.recordingsHint"></p></div>
+              <div class="row">
+                <input id="s-recordings" spellcheck="false" />
+                <button class="ghost" id="s-open-recordings" data-i18n="common.open"></button>
+              </div>
+            </div>
             <div class="set-row">
               <div class="set-text"><strong data-i18n="set.uploadLimit"></strong><p data-i18n="set.uploadLimitHint"></p></div>
               <input id="s-upload" type="number" min="0" step="1" class="narrow" />
@@ -522,6 +531,17 @@
       <div class="actions">
         <button class="ghost" id="f-reject" data-i18n="common.decline"></button>
         <button class="primary" id="f-accept" data-i18n="common.accept"></button>
+      </div>
+    </dialog>
+
+    <!-- The viewer wants to record this screen -->
+    <dialog id="record-dlg">
+      <div class="dlg-icon tint-red"><i data-icon="record"></i></div>
+      <h2 data-i18n="rec.askTitle"></h2>
+      <p class="muted" id="r-text"></p>
+      <div class="actions">
+        <button class="ghost" id="r-reject" data-i18n="common.decline"></button>
+        <button class="primary" id="r-accept" data-i18n="rec.allow"></button>
       </div>
     </dialog>
 

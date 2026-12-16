@@ -55,6 +55,7 @@ interface Settings {
   hide_wallpaper: boolean;
   upload_limit_mbps: number;
   downloads_dir: string;
+  recordings_dir: string;
   log_to_file: boolean;
   /** "auto" (the system's language), "tr" or "en". */
   language: string;
@@ -759,6 +760,7 @@ settingsDlg.addEventListener("click", (e) => {
   if (e.target === settingsDlg) settingsDlg.close();
 });
 $("#s-open-downloads").onclick = () => invoke("open_downloads").catch((e) => toast(String(e)));
+$("#s-open-recordings").onclick = () => invoke("open_recordings").catch((e) => toast(String(e)));
 
 function fillSettings() {
   input("#s-use-system").checked = settings.use_system_name;
@@ -784,6 +786,7 @@ function fillSettings() {
   $<HTMLSelectElement>("#s-keys").value = systemKeysMode();
   input("#s-wallpaper").checked = settings.hide_wallpaper;
   input("#s-downloads").value = settings.downloads_dir;
+  input("#s-recordings").value = settings.recordings_dir;
   input("#s-upload").value = String(settings.upload_limit_mbps);
   $<HTMLButtonElement>("#s-regen").disabled = !!session;
   $("#s-regen").title = session ? t("set.closeConnectionFirst") : "";
@@ -891,6 +894,7 @@ input("#s-port").onchange = async () => {
   renderNode();
 };
 input("#s-downloads").onchange = () => saveSettings({ downloads_dir: input("#s-downloads").value.trim() });
+input("#s-recordings").onchange = () => saveSettings({ recordings_dir: input("#s-recordings").value.trim() });
 input("#s-upload").onchange = () =>
   saveSettings({ upload_limit_mbps: Math.max(0, Math.floor(Number(input("#s-upload").value) || 0)) });
 $("#s-copy-id").onclick = () => copyId();
@@ -1195,6 +1199,7 @@ listen<SessionInfo>("session-started", async ({ payload }) => {
     $("#stage-msg").hidden = false;
     resetChat();
     void chat.load();
+    setRecording("off");
     $("#viewer").hidden = false;
     renderSwitches();
     viewer.attachInput();
@@ -1219,6 +1224,8 @@ listen<SessionInfo>("session-started", async ({ payload }) => {
 listen<string>("session-ended", async ({ payload }) => {
   session = null;
   dropAllOffers();
+  setRecording("off");
+  $<HTMLDialogElement>("#record-dlg").close();
   viewer.stop();
   setFullscreen(false);
   $("#viewer").hidden = true;
@@ -1413,6 +1420,91 @@ $<HTMLSelectElement>("#v-monitor").onchange = async (e) => {
   }
   $<HTMLCanvasElement>("#screen").focus();
 };
+
+// ----- screenshot and recording -----
+
+$("#v-shot").onclick = async () => {
+  try {
+    const png = await viewer.screenshot();
+    if (!png) return toast(t("rec.noPicture"));
+    await invoke("save_screenshot", png);
+    toast(t("rec.shotSaved"));
+  } catch (e) {
+    toast(t("rec.shotFailed", { e: String(e) }));
+  }
+  $<HTMLCanvasElement>("#screen").focus();
+};
+
+/** "asking": waiting for the other side's permission; nothing is recorded yet. */
+type RecState = "off" | "asking" | "on";
+let recording: RecState = "off";
+let recordTimer = 0;
+
+function setRecording(state: RecState) {
+  recording = state;
+  const b = $("#v-record");
+  b.classList.toggle("asking", state === "asking");
+  b.classList.toggle("on", state === "on");
+  b.title = t(state === "on" ? "rec.stop" : state === "asking" ? "rec.asking" : "rec.start");
+  const time = $("#v-record-time");
+  time.hidden = state !== "on";
+  clearInterval(recordTimer);
+  if (state !== "on") return;
+  const began = Date.now();
+  const tick = () => {
+    const s = Math.floor((Date.now() - began) / 1000);
+    const two = (n: number) => String(n).padStart(2, "0");
+    const h = Math.floor(s / 3600);
+    time.textContent = (h ? `${h}:` : "") + `${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+  };
+  tick();
+  recordTimer = window.setInterval(tick, 500);
+}
+setRecording("off");
+
+$("#v-record").onclick = async () => {
+  try {
+    await invoke(recording === "off" ? "start_recording" : "stop_recording");
+  } catch (e) {
+    toast(String(e));
+  }
+  $<HTMLCanvasElement>("#screen").focus();
+};
+
+const REC_OFF: Record<string, Key> = {
+  refused: "rec.refused",
+  no_answer: "rec.noAnswer",
+  withdrawn: "rec.withdrawn",
+};
+listen<{ state: RecState; reason?: string | null }>("recording", ({ payload }) => {
+  setRecording(payload.state);
+  const why = payload.reason && REC_OFF[payload.reason];
+  if (why) toast(t(why), 5000);
+});
+listen<{ files: number; error: string | null }>("recording-saved", ({ payload }) => {
+  if (payload.error) toast(t("rec.failed", { e: payload.error }), 6000);
+  else toast(t(payload.files ? "rec.saved" : "rec.empty"));
+});
+
+// Shared side: the viewer asks to record; null = answered or taken back.
+listen<number | null>("recording-asked", ({ payload: id }) => {
+  const dlg = $<HTMLDialogElement>("#record-dlg");
+  if (id === null || !session) return dlg.close();
+  $("#r-text").textContent = t("rec.askText", { name: nameOf(session.peer, session.peer_name) });
+  const answer = (allow: boolean) => {
+    dlg.close();
+    invoke("answer_recording", { id, allow }).catch((e) => toast(String(e)));
+  };
+  $("#r-accept").onclick = () => answer(true);
+  $("#r-reject").onclick = () => answer(false);
+  dlg.oncancel = (e) => {
+    e.preventDefault();
+    answer(false);
+  };
+  if (!dlg.open) dlg.showModal();
+  // A stray Enter must not say yes.
+  $("#r-reject").focus();
+});
 
 // The toolbar hides itself; it comes back when the mouse nears the top edge.
 const pillWrap = $("#pill-wrap");

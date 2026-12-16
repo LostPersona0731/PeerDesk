@@ -7,6 +7,7 @@ mod i18n;
 mod imageclip;
 mod keygrab;
 mod logfile;
+mod recorder;
 mod settings;
 mod textclip;
 mod tray;
@@ -431,13 +432,65 @@ async fn cancel_file(core: State<'_, Arc<Core>>, id: u64, dir: String) -> R<()> 
 #[tauri::command]
 fn open_downloads(core: State<'_, Arc<Core>>) -> R<()> {
     let dir = core.settings.lock().unwrap().downloads();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    open_folder(&dir)
+}
+
+/// Show the folder with screenshots and recordings in Explorer.
+#[tauri::command]
+fn open_recordings(core: State<'_, Arc<Core>>) -> R<()> {
+    let dir = core.settings.lock().unwrap().recordings();
+    open_folder(&dir)
+}
+
+fn open_folder(dir: &std::path::Path) -> R<()> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     std::process::Command::new("explorer")
-        .arg(&dir)
+        .arg(dir)
         .spawn()
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Viewer: keep a picture of the remote screen (the PNG is the request's body).
+#[tauri::command]
+async fn save_screenshot(core: State<'_, Arc<Core>>, request: tauri::ipc::Request<'_>) -> R<()> {
+    let tauri::ipc::InvokeBody::Raw(png) = request.body() else {
+        return Err("no picture".into());
+    };
+    let dir = core.settings.lock().unwrap().recordings();
+    recorder::save_screenshot(&dir, png).map_err(err)?;
+    Ok(())
+}
+
+/// Viewer: ask the other side whether we may record, and start on its yes.
+#[tauri::command]
+async fn start_recording(core: State<'_, Arc<Core>>) -> R<()> {
+    core.start_recording().await.map_err(err)
+}
+
+/// Viewer: end the recording, or take the request back.
+#[tauri::command]
+async fn stop_recording(core: State<'_, Arc<Core>>) -> R<()> {
+    core.stop_recording().await.map_err(err)
+}
+
+/// Host: the answer to the viewer's request `id` to record.
+#[tauri::command]
+async fn answer_recording(core: State<'_, Arc<Core>>, id: u32, allow: bool) -> R<()> {
+    core.answer_recording(id, allow).await.map_err(err)
+}
+
+/// Host: the viewer may not record any longer.
+#[tauri::command]
+async fn stop_peer_recording(core: State<'_, Arc<Core>>) -> R<()> {
+    core.stop_peer_recording().await.map_err(err)
+}
+
+/// Host: is the viewer recording?
+#[tauri::command]
+fn peer_recording(core: State<'_, Arc<Core>>) -> bool {
+    core.peer_recording()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -585,6 +638,13 @@ pub fn run() {
             answer_files,
             cancel_file,
             open_downloads,
+            open_recordings,
+            save_screenshot,
+            start_recording,
+            stop_recording,
+            answer_recording,
+            stop_peer_recording,
+            peer_recording,
             get_autostart,
             set_autostart,
             update_ready,

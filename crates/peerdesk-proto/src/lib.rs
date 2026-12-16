@@ -211,6 +211,22 @@ pub enum ControlMessage {
         height: u32,
         len: u32,
     },
+    /// Viewer → host: may I record your screen? Nothing is recorded until a yes.
+    RecordingRequest {
+        /// Numbers the viewer's requests, so a late answer is not taken for
+        /// the answer to another one.
+        id: u32,
+    },
+    /// Host → viewer: the answer to a [`Self::RecordingRequest`]. A no after a
+    /// yes takes it back: stop recording.
+    RecordingAnswer {
+        id: u32,
+        allowed: bool,
+    },
+    /// Viewer → host: the recording ended, or the request is taken back.
+    RecordingStopped {
+        id: u32,
+    },
 }
 
 /// First thing on a side stream (a bidirectional stream opened after the
@@ -378,12 +394,15 @@ impl ControlMessage {
             | Self::RequestKeyframe
             | Self::FrameAck { .. }
             | Self::Input(_)
-            | Self::ViewerPointer { .. } => SentBy::Viewer,
+            | Self::ViewerPointer { .. }
+            | Self::RecordingRequest { .. }
+            | Self::RecordingStopped { .. } => SentBy::Viewer,
             Self::ScreenStarted(_)
             | Self::ScreenStopped { .. }
             | Self::HostStats(_)
             | Self::PermissionsChanged(_)
-            | Self::HostBusy(_) => SentBy::Host,
+            | Self::HostBusy(_)
+            | Self::RecordingAnswer { .. } => SentBy::Host,
             Self::Ping { .. }
             | Self::Pong { .. }
             | Self::Text(_)
@@ -631,6 +650,8 @@ mod tests {
             len: 0,
         };
         assert_eq!(image.encode().unwrap()[0], last_old + 5);
+        let ask = ControlMessage::RecordingRequest { id: 0 };
+        assert_eq!(ask.encode().unwrap()[0], last_old + 6);
     }
 
     #[test]
