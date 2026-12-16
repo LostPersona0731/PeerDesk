@@ -381,7 +381,7 @@ impl Drop for MfEncoder {
     }
 }
 
-fn init() -> Result<()> {
+pub(crate) fn init() -> Result<()> {
     unsafe {
         // S_FALSE (already initialised) is fine; RPC_E_CHANGED_MODE means an
         // STA thread, where hardware MFTs still work in practice.
@@ -499,7 +499,7 @@ fn blob(t: &IMFMediaType, key: &GUID) -> Option<Vec<u8>> {
 
 /// Remove NAL units of the given types (e.g. 9 = access unit delimiter,
 /// 12 = filler) from an Annex B access unit.
-fn strip_nal_types(data: &[u8], drop: &[u8]) -> Vec<u8> {
+pub(crate) fn strip_nal_types(data: &[u8], drop: &[u8]) -> Vec<u8> {
     // Start offsets of every NAL unit (position of its 00 00 01 start code).
     let mut starts = Vec::new();
     let mut i = 0;
