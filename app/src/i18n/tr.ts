@@ -287,6 +287,9 @@ export const tr = {
   "set.mediaSub": "Bağlantı sırasında görüntü, ses ve klavye.",
   "set.whileViewing": "Başka bir cihazı izlerken",
   "set.whileShared": "Biri bu cihaza bağlıyken",
+  "set.protectView": "Ekranımı başka programlardan koru",
+  "set.protectViewHint":
+    "İzleyen kişi başka bir programla ekran görüntüsü ya da kayıt alırsa veya Discord, Zoom gibi bir programda ekranını paylaşırsa senin ekranın siyah görünür. Kapatırsan görünür.",
   "set.hideWallpaper": "Duvar kağıdını gizle",
   "set.hideWallpaperHint":
     "Bağlantı boyunca masaüstün düz renk görünür, bağlantı bitince duvar kağıdın geri gelir. Karşı taraf daha net görür, daha az veri gider. Slayt gösterisi durur ve olduğu gibi geri gelir; Windows Spotlight'a ve ekran başına ayrı duvar kağıdına dokunulmaz.",

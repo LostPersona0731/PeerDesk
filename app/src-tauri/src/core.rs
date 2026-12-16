@@ -1079,6 +1079,7 @@ impl Core {
         self.spawn_image_server(&active);
         // Runs all session long; sends only while the clipboard permission is on.
         self.spawn_clipboard_sync(&active);
+        self.send_protection(&active).await;
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
             let reason = loop {
@@ -1214,6 +1215,18 @@ impl Core {
     fn blacken_view(&self, on: bool) {
         if let Some(w) = self.app.get_webview_window("main") {
             set_capture(&w, if on { Capture::Black } else { Capture::Normal });
+        }
+    }
+
+    /// Host: tell the viewer whether its window is to stay black for other
+    /// programs (our setting). Its window is black until it hears otherwise.
+    pub async fn send_protection(&self, a: &Active) {
+        if a.role != Role::Host {
+            return;
+        }
+        let on = self.settings.lock().unwrap().protect_view;
+        if let Err(e) = a.session.send(&ControlMessage::ProtectView(on)).await {
+            tracing::debug!("view protection: {e:#}");
         }
     }
 
@@ -1648,6 +1661,14 @@ impl Core {
                 let was = a.peer_recording.lock().unwrap().shot.take_if(|s| *s == id);
                 if was.is_some() {
                     self.emit("recording-asked", None::<u32>);
+                }
+            }
+            ControlMessage::ProtectView(on) => {
+                tracing::info!("view protected from other captures: {on}");
+                self.blacken_view(on);
+                if !self.is_current(a) {
+                    // Ended meanwhile, past its own clean-up.
+                    self.blacken_view(false);
                 }
             }
             ControlMessage::ScreenshotAnswer { id, allowed } => {

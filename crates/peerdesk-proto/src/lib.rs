@@ -242,6 +242,9 @@ pub enum ControlMessage {
     ScreenshotDropped {
         id: u32,
     },
+    /// Host → viewer: whether the window showing my screen must stay black in
+    /// other programs' captures. It must until told otherwise.
+    ProtectView(bool),
 }
 
 /// First thing on a side stream (a bidirectional stream opened after the
@@ -420,7 +423,8 @@ impl ControlMessage {
             | Self::PermissionsChanged(_)
             | Self::HostBusy(_)
             | Self::RecordingAnswer { .. }
-            | Self::ScreenshotAnswer { .. } => SentBy::Host,
+            | Self::ScreenshotAnswer { .. }
+            | Self::ProtectView(_) => SentBy::Host,
             Self::Ping { .. }
             | Self::Pong { .. }
             | Self::Text(_)

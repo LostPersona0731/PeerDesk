@@ -304,6 +304,9 @@ export const en = {
   "set.mediaSub": "Picture, sound and keyboard during a connection.",
   "set.whileViewing": "While you view another device",
   "set.whileShared": "While someone is connected to this device",
+  "set.protectView": "Protect my screen from other programs",
+  "set.protectViewHint":
+    "If the person watching takes a screenshot or records with another program, or shares their screen in an app like Discord or Zoom, your screen shows up black. Turn it off to let it be seen.",
   "set.hideWallpaper": "Hide the wallpaper",
   "set.hideWallpaperHint":
     "Your desktop shows a plain background during the connection, and your wallpaper comes back when it ends. The other side sees a sharper picture and less data is sent. A slideshow pauses and comes back as it was; Windows Spotlight or a different wallpaper on each screen is left as it is.",

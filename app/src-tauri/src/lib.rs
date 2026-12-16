@@ -129,7 +129,7 @@ fn get_settings(core: State<'_, Arc<Core>>) -> Settings {
 async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Settings) -> R<bool> {
     settings.validate().map_err(err)?;
     logfile::enable(settings.log_to_file);
-    let (restart, language, auto_update, wallpaper) = {
+    let (restart, language, auto_update, wallpaper, protect) = {
         let mut cur = core.settings.lock().unwrap();
         let restart = cur.relay_url != settings.relay_url
             || cur.private_mode != settings.private_mode
@@ -139,6 +139,7 @@ async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Set
         let auto_update = cur.auto_update != settings.auto_update;
         let wallpaper =
             (cur.hide_wallpaper != settings.hide_wallpaper).then_some(settings.hide_wallpaper);
+        let protect = cur.protect_view != settings.protect_view;
         let devices = std::mem::take(&mut cur.devices);
         let defaults_rev = cur.defaults_rev;
         *cur = settings;
@@ -146,7 +147,7 @@ async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Set
         cur.devices = devices;
         cur.defaults_rev = defaults_rev;
         cur.save().map_err(err)?;
-        (restart, language, auto_update, wallpaper)
+        (restart, language, auto_update, wallpaper, protect)
     };
     if auto_update {
         app.state::<Arc<AutoUpdate>>().wake();
@@ -154,6 +155,9 @@ async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Set
     // Turned on or off while this screen is shared: at once.
     if let Some(on) = wallpaper {
         core.set_hide_wallpaper(on);
+    }
+    if protect && let Ok(a) = core.active() {
+        core.send_protection(&a).await;
     }
     // Outside the settings lock: the tray and windows work on the main thread.
     if let Some(l) = language {

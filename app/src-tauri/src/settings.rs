@@ -75,6 +75,9 @@ pub struct Settings {
     /// While this screen is shared: no desktop picture (see `wallpaper`).
     /// Off unless switched on.
     pub hide_wallpaper: bool,
+    /// While this screen is shared: the viewer's window is black in other
+    /// programs' screenshots, recordings and screen sharing.
+    pub protect_view: bool,
     /// Upper limit for file uploads in Mbit/s; 0 = unlimited.
     pub upload_limit_mbps: u32,
     /// Where received files go; empty = Downloads\PeerDesk.
@@ -113,6 +116,7 @@ impl Default for Settings {
             audio: true,
             system_keys: "remote".into(),
             hide_wallpaper: false,
+            protect_view: true,
             upload_limit_mbps: 0,
             downloads_dir: String::new(),
             recordings_dir: String::new(),
@@ -470,6 +474,8 @@ mod tests {
         // From before the setting, or a fresh install.
         assert!(!hide(r#"{"audio":true}"#));
         assert!(!Settings::default().hide_wallpaper);
+        // Files from before it are protected too.
+        assert!(serde_json::from_str::<Settings>("{}").unwrap().protect_view);
         assert!(hide(r#"{"hide_wallpaper":true}"#));
     }
 

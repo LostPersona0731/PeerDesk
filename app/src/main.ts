@@ -53,6 +53,7 @@ interface Settings {
   system_keys: string;
   /** While this screen is shared: no desktop picture. */
   hide_wallpaper: boolean;
+  protect_view: boolean;
   upload_limit_mbps: number;
   downloads_dir: string;
   recordings_dir: string;
@@ -785,6 +786,7 @@ function fillSettings() {
   input("#s-audio").checked = settings.audio;
   $<HTMLSelectElement>("#s-keys").value = systemKeysMode();
   input("#s-wallpaper").checked = settings.hide_wallpaper;
+  input("#s-protect").checked = settings.protect_view;
   input("#s-downloads").value = settings.downloads_dir;
   input("#s-recordings").value = settings.recordings_dir;
   input("#s-upload").value = String(settings.upload_limit_mbps);
@@ -857,6 +859,7 @@ $<HTMLSelectElement>("#s-keys").onchange = async () => {
   await saveSettings({ system_keys: $<HTMLSelectElement>("#s-keys").value });
   syncSystemKeys();
 };
+input("#s-protect").onchange = () => saveSettings({ protect_view: input("#s-protect").checked });
 input("#s-wallpaper").onchange = () => saveSettings({ hide_wallpaper: input("#s-wallpaper").checked });
 input("#s-use-system").onchange = async () => {
   const on = input("#s-use-system").checked;
