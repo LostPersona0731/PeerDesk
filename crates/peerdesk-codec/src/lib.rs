@@ -6,6 +6,8 @@
 mod h264;
 #[cfg(windows)]
 mod mf;
+#[cfg(windows)]
+pub mod mp4;
 mod scale;
 
 pub use h264::{OpenH264Decoder, OpenH264Encoder};
