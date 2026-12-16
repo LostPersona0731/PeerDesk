@@ -1,7 +1,10 @@
 //! Large file transfer on top of `iroh-blobs`.
 //!
 //! - Files are hashed with BLAKE3 and verified chunk by chunk while streaming.
-//! - Interrupted downloads resume: already-verified chunks stay in the store.
+//! - Every received transfer gets a blob store of its own, removed once its
+//!   files are written. A download that was interrupted keeps its store, so
+//!   it resumes (already-verified chunks stay), also after a restart. The
+//!   three newest unfinished ones are kept, for a week at most.
 //! - Only peers we explicitly offered a transfer to can fetch, and only the
 //!   hashes of that offer. Everything else is rejected by the provider.
 //! - Optional bandwidth limit so screen sharing keeps priority.
@@ -22,6 +25,7 @@ use iroh_blobs::{
     api::{
         TempTag,
         blobs::{AddPathOptions, ExportMode, ExportOptions, ImportMode},
+        proto::BlobStatus,
         remote::GetProgressItem,
     },
     format::collection::Collection,
@@ -67,23 +71,117 @@ struct Shared {
     connections: HashMap<u64, EndpointId>,
 }
 
+/// Stores of transfers being received, one per root.
+#[derive(Default)]
+struct Receiving {
+    /// Roots with a download or an export running right now.
+    busy: HashSet<Hash>,
+    /// Kept after a failed or stopped download (to resume) and until export.
+    stores: HashMap<Hash, FsStore>,
+    /// The roots in `stores`, oldest first.
+    order: Vec<Hash>,
+    /// Roots whose download finished and whose files are about to be written:
+    /// never discarded to make room for another transfer.
+    complete: HashSet<Hash>,
+}
+
+/// Receive stores kept for resuming while nobody uses them. Creating one
+/// more discards the oldest idle one.
+const MAX_KEPT_RECEIVES: usize = 3;
+
+/// How long an unfinished receive is kept for resuming, also across restarts.
+const KEEP_RECEIVES_FOR: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Whether a receive folder an earlier run left behind stays: it must be among
+/// the `MAX_KEPT_RECEIVES` newest (`rank` 0 is the newest) and young enough.
+fn keep_leftover(rank: usize, age: std::time::Duration) -> bool {
+    rank < MAX_KEPT_RECEIVES && age < KEEP_RECEIVES_FOR
+}
+
+/// Remove what earlier runs left in `recv_dir` except what is worth resuming.
+fn prune_leftovers(recv_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(recv_dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .map(|e| {
+            let modified = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            (modified, e.path())
+        })
+        .collect();
+    found.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    for (rank, (modified, path)) in found.into_iter().enumerate() {
+        let age = now.duration_since(modified).unwrap_or_default();
+        if keep_leftover(rank, age) {
+            continue;
+        }
+        let res = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if let Err(e) = res {
+            tracing::warn!("clearing {}: {e}", path.display());
+        }
+    }
+}
+
+/// Marks a root as busy until dropped, also when the caller gives up.
+struct Busy {
+    receiving: Arc<Mutex<Receiving>>,
+    root: Hash,
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.receiving.lock().unwrap().busy.remove(&self.root);
+    }
+}
+
 /// File transfer service. Cheap to clone.
 #[derive(Clone)]
 pub struct Transfer {
+    /// Serves our own offers. Received data never goes in here.
     store: FsStore,
     endpoint: Endpoint,
     shared: Arc<Mutex<Shared>>,
     protocol: BlobsProtocol,
+    /// Holds one store per received transfer, `<root hex>` inside.
+    recv_dir: PathBuf,
+    receiving: Arc<Mutex<Receiving>>,
 }
 
 impl Transfer {
-    /// Open (or create) the blob store in `dir`.
+    /// Open the blob store in `dir`, which serves our offers. It always starts
+    /// empty: a store an earlier run left there (recognised by its `blobs.db`)
+    /// is removed first.
+    /// Received transfers use stores of their own in `<dir>-recv`. Of what an
+    /// earlier run left there, the three newest unfinished ones younger than
+    /// a week stay (to resume when offered again); the rest is removed.
     /// `limit_bytes_per_sec` caps upload speed; `None` means unlimited.
     pub async fn open(
         endpoint: Endpoint,
         dir: &Path,
         limit_bytes_per_sec: Option<u64>,
     ) -> Result<Self> {
+        let mut recv_name = dir.file_name().unwrap_or("blobs".as_ref()).to_os_string();
+        recv_name.push("-recv");
+        let recv_dir = dir.with_file_name(recv_name);
+        prune_leftovers(&recv_dir);
+        // The store only holds what can be made again (offers reference their
+        // files in place and are prepared afresh), and older versions left
+        // received data in it for good: start empty. Only a folder that holds
+        // a store of ours is cleared, not whatever else a caller may pass.
+        if dir.join("blobs.db").exists()
+            && let Err(e) = std::fs::remove_dir_all(dir)
+        {
+            tracing::warn!("clearing {}: {e}", dir.display());
+        }
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let store = FsStore::load(dir)
             .await
@@ -96,7 +194,118 @@ impl Transfer {
             endpoint,
             shared,
             protocol,
+            recv_dir,
+            receiving: Arc::default(),
         })
+    }
+
+    /// Claim `root` for a download or an export; only one at a time.
+    fn claim(&self, root: Hash) -> Result<Busy> {
+        if !self.receiving.lock().unwrap().busy.insert(root) {
+            bail!("this transfer is already being received");
+        }
+        Ok(Busy {
+            receiving: self.receiving.clone(),
+            root,
+        })
+    }
+
+    /// The store of a received transfer, created on first use. The caller
+    /// holds the claim on `root`, so nobody else creates it meanwhile.
+    async fn receive_store(&self, root: Hash) -> Result<FsStore> {
+        if let Some(store) = self.receiving.lock().unwrap().stores.get(&root) {
+            return Ok(store.clone());
+        }
+        // Unfinished transfers would pile up otherwise: make room first.
+        while let Some(old) = self.claim_oldest_idle() {
+            let store = self
+                .receiving
+                .lock()
+                .unwrap()
+                .stores
+                .get(&old.root)
+                .cloned();
+            if let Some(store) = store {
+                self.discard_receive_store(old.root, store).await;
+            }
+        }
+        let dir = self.recv_dir.join(root.to_hex());
+        // A folder from an earlier run is reopened to resume. If it cannot be
+        // loaded (the app may have died while writing), start it afresh once.
+        let existed = dir.exists();
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let store = match FsStore::load(&dir).await {
+            Ok(store) => store,
+            Err(e) if existed => {
+                tracing::warn!("starting {} afresh: {e}", dir.display());
+                std::fs::remove_dir_all(&dir)
+                    .with_context(|| format!("removing {}", dir.display()))?;
+                std::fs::create_dir_all(&dir)
+                    .with_context(|| format!("creating {}", dir.display()))?;
+                FsStore::load(&dir)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("opening blob store {}: {e}", dir.display()))?
+            }
+            Err(e) => bail!("opening blob store {}: {e}", dir.display()),
+        };
+        let mut receiving = self.receiving.lock().unwrap();
+        receiving.stores.insert(root, store.clone());
+        receiving.order.push(root);
+        Ok(store)
+    }
+
+    /// Claim the oldest idle receive store, if `MAX_KEPT_RECEIVES` or more
+    /// idle ones exist, so that it can be discarded.
+    fn claim_oldest_idle(&self) -> Option<Busy> {
+        let mut receiving = self.receiving.lock().unwrap();
+        let idle: Vec<Hash> = receiving
+            .order
+            .iter()
+            .filter(|r| !receiving.busy.contains(*r) && !receiving.complete.contains(*r))
+            .copied()
+            .collect();
+        if idle.len() < MAX_KEPT_RECEIVES {
+            return None;
+        }
+        let oldest = idle[0];
+        receiving.busy.insert(oldest);
+        Some(Busy {
+            receiving: self.receiving.clone(),
+            root: oldest,
+        })
+    }
+
+    /// Shut down and delete the store of a received transfer. Windows may
+    /// hold on to the files for a moment; if they stay, the next start
+    /// clears them.
+    async fn discard_receive_store(&self, root: Hash, store: FsStore) {
+        {
+            let mut receiving = self.receiving.lock().unwrap();
+            receiving.stores.remove(&root);
+            receiving.order.retain(|r| *r != root);
+            receiving.complete.remove(&root);
+        }
+        if let Err(e) = store.shutdown().await {
+            tracing::debug!("receive store shutdown: {e}");
+        }
+        drop(store);
+        let dir = self.recv_dir.join(root.to_hex());
+        let mut tries = 0;
+        loop {
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) if tries < 20 => {
+                    tries += 1;
+                    tracing::debug!("removing {}: {e}, trying again", dir.display());
+                    n0_future::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+                Err(e) => {
+                    tracing::warn!("could not remove {}: {e}", dir.display());
+                    break;
+                }
+            }
+        }
     }
 
     /// Protocol handler to register on the router under [`iroh_blobs::ALPN`].
@@ -170,10 +379,13 @@ impl Transfer {
         self.shared.lock().unwrap().offers.remove(&root);
     }
 
-    /// Bytes of this transfer already present locally (resume point).
+    /// Bytes of this transfer already received and kept (resume point).
     pub async fn local_bytes(&self, root: Hash) -> Result<u64> {
-        let info = self
-            .store
+        let store = self.receiving.lock().unwrap().stores.get(&root).cloned();
+        let Some(store) = store else {
+            return Ok(0);
+        };
+        let info = store
             .remote()
             .local(HashAndFormat::hash_seq(root))
             .await
@@ -181,29 +393,64 @@ impl Transfer {
         Ok(info.local_bytes())
     }
 
-    /// Fetch an offer from `peer`, resuming from whatever is already stored.
+    /// Most payload bytes a download of `entries` may legitimately bring.
+    ///
+    /// `GetProgressItem::Progress(n)` is the running total of payload bytes
+    /// (verified leaf data, not the size headers or hashes) over the whole
+    /// request, which includes the two blobs that describe the collection:
+    /// the hash sequence (32 bytes per file plus one for the names blob) and
+    /// the names blob (13 header bytes, a count and, per name, a length and
+    /// the name). This adds that overhead, with the widest possible length
+    /// prefixes, to the offered sizes.
+    pub fn download_limit(entries: &[Entry]) -> u64 {
+        // postcard writes lengths as varints: at most 10 bytes for a count and
+        // 5 for a name shorter than 4 GiB.
+        let overhead = entries.iter().fold(32 + 13 + 10, |sum: u64, e| {
+            sum.saturating_add(32 + 5 + e.name.len() as u64)
+        });
+        entries
+            .iter()
+            .fold(overhead, |sum, e| sum.saturating_add(e.size))
+    }
+
+    /// Fetch an offer from `peer` into a store of its own for `root`,
+    /// resuming from what an earlier failed or stopped download of the same
+    /// root left there, also before a restart. Only the three newest
+    /// unfinished transfers, no older than a week, are kept for that.
     /// `on_progress` receives bytes downloaded in this run (excluding resumed bytes).
+    /// The transfer is stopped once more than `limit` bytes arrive (see
+    /// [`download_limit`](Self::download_limit)): the peer only gets to send
+    /// what it offered. Fails if the same root is being received already.
     pub async fn download(
         &self,
         peer: EndpointId,
         root: Hash,
+        limit: u64,
         mut on_progress: impl FnMut(u64),
     ) -> Result<()> {
+        let _claim = self.claim(root)?;
+        let store = self.receive_store(root).await?;
         let conn = self
             .endpoint
             .connect(peer, iroh_blobs::ALPN)
             .await
             .context("connecting for file transfer")?;
-        let mut stream = self
-            .store
+        let mut stream = store
             .remote()
             .fetch(conn.clone(), HashAndFormat::hash_seq(root))
             .stream();
         while let Some(item) = stream.next().await {
             match item {
-                GetProgressItem::Progress(n) => on_progress(n),
+                GetProgressItem::Progress(n) => {
+                    if n > limit {
+                        conn.close(1u32.into(), b"too much data");
+                        bail!("the peer sent more data than offered");
+                    }
+                    on_progress(n);
+                }
                 GetProgressItem::Done(_) => {
                     conn.close(0u32.into(), b"done");
+                    self.receiving.lock().unwrap().complete.insert(root);
                     return Ok(());
                 }
                 GetProgressItem::Error(e) => bail!("transfer failed: {e}"),
@@ -213,42 +460,100 @@ impl Transfer {
     }
 
     /// Write a completed download into `dest_dir`. Returns the written paths.
-    /// Names are sanitized; existing files are never overwritten.
-    pub async fn export(&self, root: Hash, dest_dir: &Path) -> Result<Vec<PathBuf>> {
-        let dest_dir = std::path::absolute(dest_dir)?;
-        let collection = Collection::load(root, self.store.as_ref())
-            .await
-            .map_err(|e| anyhow::anyhow!("reading file list: {e}"))?;
-        let mut written = Vec::new();
-        for (name, hash) in collection.iter() {
-            let Some(rel) = sanitize_relative(name) else {
-                tracing::warn!("skipping unsafe file name {name:?}");
-                continue;
-            };
-            let target = names::unique_path(&dest_dir.join(rel));
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            self.store
-                .blobs()
-                .export_with_opts(ExportOptions {
-                    hash: *hash,
-                    mode: ExportMode::TryReference,
-                    target: target.clone(),
-                })
-                .finish()
-                .await
-                .map_err(|e| anyhow::anyhow!("writing {}: {e}", target.display()))?;
-            written.push(target);
-        }
-        Ok(written)
+    /// Nothing is written unless the collection holds exactly the `offered`
+    /// files (same names, same order, same sizes). Names are sanitized;
+    /// existing files are never overwritten.
+    ///
+    /// The files are moved out of the transfer's own store, which is then
+    /// shut down and deleted, whether the files were written, refused or
+    /// failed part-way. Fails if nothing was received for `root`.
+    pub async fn export(
+        &self,
+        root: Hash,
+        offered: &[Entry],
+        dest_dir: &Path,
+    ) -> Result<Vec<PathBuf>> {
+        let _claim = self.claim(root)?;
+        let store = self.receiving.lock().unwrap().stores.get(&root).cloned();
+        let store = store.context("nothing was received for this transfer")?;
+        let res = write_files(&store, root, offered, dest_dir).await;
+        self.discard_receive_store(root, store).await;
+        res
     }
 
     pub async fn shutdown(&self) {
+        // Stores of unfinished transfers stay on disk; the next start clears them.
+        let open: Vec<FsStore> = {
+            let mut receiving = self.receiving.lock().unwrap();
+            receiving.order.clear();
+            receiving.complete.clear();
+            receiving.stores.drain().map(|(_, store)| store).collect()
+        };
+        for store in open {
+            if let Err(e) = store.shutdown().await {
+                tracing::debug!("receive store shutdown: {e}");
+            }
+        }
         if let Err(e) = self.store.shutdown().await {
             tracing::debug!("blob store shutdown: {e}");
         }
     }
+}
+
+/// Check the collection in `store` against `offered`, then write its files.
+async fn write_files(
+    store: &FsStore,
+    root: Hash,
+    offered: &[Entry],
+    dest_dir: &Path,
+) -> Result<Vec<PathBuf>> {
+    let dest_dir = std::path::absolute(dest_dir)?;
+    let collection = Collection::load(root, store.as_ref())
+        .await
+        .map_err(|e| anyhow::anyhow!("reading file list: {e}"))?;
+    check_offered(store, &collection, offered).await?;
+    let mut written = Vec::new();
+    for (name, hash) in collection.iter() {
+        let Some(rel) = sanitize_relative(name) else {
+            tracing::warn!("skipping unsafe file name {name:?}");
+            continue;
+        };
+        let target = names::unique_path(&dest_dir.join(rel));
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        store
+            .blobs()
+            .export_with_opts(ExportOptions {
+                hash: *hash,
+                mode: ExportMode::TryReference,
+                target: target.clone(),
+            })
+            .finish()
+            .await
+            .map_err(|e| anyhow::anyhow!("writing {}: {e}", target.display()))?;
+        written.push(target);
+    }
+    Ok(written)
+}
+
+/// The collection must list the offered files and nothing else, and every
+/// blob must be complete in the store with the offered size.
+async fn check_offered(store: &FsStore, collection: &Collection, offered: &[Entry]) -> Result<()> {
+    const MISMATCH: &str = "the files received are not the ones offered";
+    if collection.len() != offered.len() {
+        bail!(MISMATCH);
+    }
+    for ((name, hash), want) in collection.iter().zip(offered) {
+        if *name != want.name {
+            bail!(MISMATCH);
+        }
+        match store.blobs().status(*hash).await {
+            Ok(BlobStatus::Complete { size }) if size == want.size => {}
+            _ => bail!(MISMATCH),
+        }
+    }
+    Ok(())
 }
 
 /// Decides which provider requests are allowed and applies the upload limit.
@@ -330,4 +635,26 @@ pub struct Progress {
     pub done_bytes: u64,
     pub total_bytes: u64,
     pub bytes_per_sec: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn leftover_receives_are_kept_by_rank_and_age() {
+        let day = Duration::from_secs(24 * 60 * 60);
+        // The newest few stay while they are young.
+        for rank in 0..MAX_KEPT_RECEIVES {
+            assert!(keep_leftover(rank, Duration::ZERO));
+            assert!(keep_leftover(rank, 6 * day));
+            assert!(!keep_leftover(rank, 7 * day));
+            assert!(!keep_leftover(rank, 30 * day));
+        }
+        // Older ranks go, however young.
+        assert!(!keep_leftover(MAX_KEPT_RECEIVES, Duration::ZERO));
+        assert!(!keep_leftover(10, day));
+    }
 }

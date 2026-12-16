@@ -20,8 +20,9 @@ use crate::{JoinedConn, NodeId, PendingTicket, Shared, TICKET_TTL};
 /// Upper bound for one control message; anything larger is a protocol error.
 const MAX_FRAME: usize = 64 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
-/// The host may be waiting for a human to click "accept".
-const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
+/// The host may be waiting for a human to click "accept". Public so that the
+/// host can drop a request a little after the requester stopped waiting for it.
+pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The host refused the connection request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

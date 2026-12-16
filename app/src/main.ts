@@ -684,11 +684,12 @@ input("#peer-id").onkeydown = (e) => {
 async function saveSettings(change: Partial<Settings>) {
   const next = { ...settings, ...change };
   try {
-    await invoke("save_settings", { settings: next });
+    const deferred = await invoke<boolean>("save_settings", { settings: next });
     settings = next;
     $("#s-error").hidden = true;
     renderPrivacy();
     renderPort();
+    if (deferred) toast(t("set.deferred"));
   } catch (e) {
     $("#s-error").textContent = String(e);
     $("#s-error").hidden = false;
@@ -1038,16 +1039,59 @@ function askName() {
 
 // ----- incoming requests -----
 
+type Incoming = { request_id: number; peer: string; name: string | null; requested: Permissions };
+
+// Requests are asked about one at a time: one that arrives while another is
+// shown waits its turn. (It used to take the dialog over, so "Accept" could
+// let in a device other than the one the person had read about.)
+const requests: Incoming[] = [];
+/** Set during the short pause between two requests. */
+let requestGap: number | undefined;
+
+function renderRequestQueue() {
+  const n = requests.length - 1;
+  const queued = $("#in-queue");
+  queued.hidden = n < 1;
+  queued.textContent = n < 1 ? "" : t("req.queued", { n });
+}
+
+/** Request `id` was answered or withdrawn. */
+function dropRequest(id: number) {
+  const i = requests.findIndex((r) => r.request_id === id);
+  if (i < 0) return;
+  requests.splice(i, 1);
+  // One that waited behind: only the count changes.
+  if (i > 0) return renderRequestQueue();
+  // The one shown: the dialog closes, and the next comes after a short pause,
+  // so that a click meant for this one cannot answer that one.
+  $<HTMLDialogElement>("#incoming-dlg").close();
+  clearTimeout(requestGap);
+  requestGap = window.setTimeout(() => {
+    requestGap = undefined;
+    void showRequest();
+  }, 400);
+}
+
 listen<number>("incoming-cancelled", ({ payload }) => {
+  // Said only about the request the person is looking at. One that waited
+  // behind it, or is turned down because a session began, just leaves.
   const dlg = $<HTMLDialogElement>("#incoming-dlg");
-  if (dlg.open && dlg.dataset.id === String(payload)) {
-    dlg.close();
-    toast(t("req.withdrawn"));
-  }
+  const shown = dlg.open && dlg.dataset.id === String(payload);
+  dropRequest(payload);
+  if (shown) toast(t("req.withdrawn"));
 });
 
-listen<{ request_id: number; peer: string; name: string | null; requested: Permissions }>("incoming", async ({ payload }) => {
+listen<Incoming>("incoming", ({ payload }) => {
+  requests.push(payload);
+  if (requests.length > 1) renderRequestQueue();
+  else void showRequest();
+});
+
+/** Ask about the oldest request (if any, and not during the pause). */
+async function showRequest() {
   const dlg = $<HTMLDialogElement>("#incoming-dlg");
+  const payload = requests[0];
+  if (!payload || requestGap !== undefined) return;
   dlg.dataset.id = String(payload.request_id);
   const known = deviceOf(payload.peer);
   const named = known?.name || payload.name || known?.remote_name;
@@ -1058,6 +1102,7 @@ listen<{ request_id: number; peer: string; name: string | null; requested: Permi
     known?.last_seen ? "req.known" : known ? "req.onList" : "req.firstTime",
   );
   $("#in-known").classList.toggle("new", !known);
+  renderRequestQueue();
   const tiles = [...dlg.querySelectorAll<HTMLButtonElement>(".tile")];
   for (const t of tiles) {
     const k = t.dataset.perm as keyof Permissions;
@@ -1066,7 +1111,7 @@ listen<{ request_id: number; peer: string; name: string | null; requested: Permi
     t.onclick = () => t.setAttribute("aria-pressed", String(t.getAttribute("aria-pressed") !== "true"));
   }
   const answer = async (accept: boolean) => {
-    dlg.close();
+    // Read the tiles before the dialog goes away.
     let grant: Permissions | null = null;
     if (accept) {
       // Seeing the screen is the point of connecting: always granted.
@@ -1075,6 +1120,7 @@ listen<{ request_id: number; peer: string; name: string | null; requested: Permi
         grant[t.dataset.perm as keyof Permissions] = !t.disabled && t.getAttribute("aria-pressed") === "true";
       }
     }
+    dropRequest(payload.request_id);
     try {
       await invoke("respond_incoming", { requestId: payload.request_id, grant });
     } catch (e) {
@@ -1087,7 +1133,7 @@ listen<{ request_id: number; peer: string; name: string | null; requested: Permi
     e.preventDefault();
     answer(false);
   };
-  dlg.showModal();
+  if (!dlg.open) dlg.showModal();
   $("#in-accept").focus();
   try {
     await win.unminimize();
@@ -1096,7 +1142,7 @@ listen<{ request_id: number; peer: string; name: string | null; requested: Permi
   } catch {
     /* not fatal */
   }
-});
+}
 
 // ----- session -----
 

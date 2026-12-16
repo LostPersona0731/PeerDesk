@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -31,6 +31,43 @@ use tokio::sync::RwLock;
 
 use crate::history::{Dir, Entry, FileState, Files, History, Outcome, What};
 use crate::settings::Settings;
+
+/// Offers that may wait for an answer at once (downloads still running
+/// count, they stay in `incoming` until done).
+const MAX_WAITING_OFFERS: usize = 16;
+
+/// Whether an offer from the peer is worth asking the person about. The names
+/// are shown in the question, and the totals are what the download is held to.
+fn check_offer(
+    offer: &FileOffer,
+    waiting: usize,
+    id_waiting: bool,
+) -> std::result::Result<(), &'static str> {
+    if waiting >= MAX_WAITING_OFFERS {
+        return Err("too many offers waiting");
+    }
+    if id_waiting {
+        return Err("an offer with this id is already waiting");
+    }
+    if offer.files.is_empty() {
+        return Err("no files");
+    }
+    let sum = offer
+        .files
+        .iter()
+        .try_fold(0u64, |sum, f| sum.checked_add(f.size));
+    if sum != Some(offer.total_bytes) {
+        return Err("sizes do not add up");
+    }
+    if offer
+        .files
+        .iter()
+        .any(|f| peerdesk_transfer::sanitize_relative(&f.name).is_none())
+    {
+        return Err("a file name we would not save");
+    }
+    Ok(())
+}
 
 /// A download stopped on purpose (by either side), not a failure.
 #[derive(Debug)]
@@ -160,6 +197,9 @@ pub struct Core {
     starting: tokio::sync::Mutex<()>,
     /// The last start failed: no node, offline.
     net_error: Mutex<Option<NetError>>,
+    /// A network setting changed during a session: the node restarts with the
+    /// saved settings once the session is over. Cleared by every start.
+    restart_due: AtomicBool,
     pending: Mutex<HashMap<u64, IncomingSession>>,
     active: Mutex<Option<Arc<Active>>>,
     next_id: AtomicU64,
@@ -317,6 +357,7 @@ impl Core {
             node: RwLock::new(None),
             starting: tokio::sync::Mutex::new(()),
             net_error: Mutex::new(None),
+            restart_due: AtomicBool::new(false),
             pending: Mutex::new(HashMap::new()),
             active: Mutex::new(None),
             next_id: AtomicU64::new(1),
@@ -393,6 +434,8 @@ impl Core {
     /// the UI hears why (`node-error`, [`Self::net_error`]).
     pub async fn start_node(self: &Arc<Self>) -> Result<NodeInfo> {
         let _one = self.starting.lock().await;
+        // Whatever was saved so far is what this start uses.
+        self.restart_due.store(false, Ordering::Relaxed);
         let result = self.start().await;
         let error = result.as_ref().err().map(NetError::of);
         *self.net_error.lock().unwrap() = error.clone();
@@ -474,16 +517,19 @@ impl Core {
 
     /// Restricted mode: only devices in our list may send requests.
     fn apply_restricted(&self, node: &Node) {
-        let allowed = {
+        // Both sets come from the same device list under one lock, so the
+        // allow-list and the "known" set always change together.
+        let (allowed, known) = {
             let s = self.settings.lock().unwrap();
-            s.restricted.then(|| {
-                s.devices
-                    .iter()
-                    .filter_map(|d| peerdesk_net::parse_node_id(&d.id).ok())
-                    .collect()
-            })
+            let known: std::collections::HashSet<_> = s
+                .devices
+                .iter()
+                .filter_map(|d| peerdesk_net::parse_node_id(&d.id).ok())
+                .collect();
+            (s.restricted.then(|| known.clone()), known)
         };
         node.security().set_allowed(allowed);
+        node.security().set_known(known);
     }
 
     /// Settings or the device list changed: update the doorbell's allow-list.
@@ -626,28 +672,101 @@ impl Core {
             requested: incoming.requested,
         };
         let gone = incoming.closed();
-        self.pending.lock().unwrap().insert(request_id, incoming);
+        // Who is on the device list, taken before the pending lock so that
+        // the two locks are never held together.
+        let on_list: std::collections::HashSet<String> = self
+            .settings
+            .lock()
+            .unwrap()
+            .devices
+            .iter()
+            .map(|d| d.id.clone())
+            .collect();
+        let verdict = {
+            let mut pending = self.pending.lock().unwrap();
+            let waiting: Vec<Waiting> = pending
+                .iter()
+                .map(|(id, w)| {
+                    let peer = w.peer().to_string();
+                    Waiting {
+                        id: *id,
+                        known: on_list.contains(&peer),
+                        peer,
+                    }
+                })
+                .collect();
+            match admit(&waiting, &peer, on_list.contains(&peer)) {
+                Admission::Refuse => Err(incoming),
+                Admission::Admit { replaces } => {
+                    let older = replaces.and_then(|id| pending.remove(&id).map(|o| (id, o)));
+                    pending.insert(request_id, incoming);
+                    Ok(older)
+                }
+            }
+        };
+        let older = match verdict {
+            Ok(older) => older,
+            Err(mut incoming) => {
+                // Too many strangers waiting: nothing to show, nothing to record.
+                tauri::async_runtime::spawn(async move {
+                    incoming.reject(RejectReason::RateLimited).await;
+                });
+                return;
+            }
+        };
+        if let Some((old_id, mut old)) = older {
+            // The same device asked again (cancel and retry, say): its older
+            // question is closed, and the new one takes its place.
+            self.emit("incoming-cancelled", old_id);
+            tauri::async_runtime::spawn(async move {
+                old.reject(RejectReason::UserDeclined).await;
+            });
+        }
         // Started minimized with Windows or just tucked away: bring the
         // question to the front so the request is not missed.
         self.show_main();
         let (name, requested) = (event.name.clone(), event.requested);
         self.emit("incoming", event);
-        // The requester may give up before we answer: close the question.
+        // The requester may give up before we answer, or never answer
+        // at all: close the question in both cases.
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
-            gone.await;
-            if me.pending.lock().unwrap().remove(&request_id).is_some() {
-                me.emit("incoming-cancelled", request_id);
-                me.record_request(
-                    Role::Host,
-                    &peer,
-                    name.as_deref(),
-                    requested,
-                    Outcome::Missed,
-                    "",
-                );
+            tokio::select! {
+                _ = gone => {}
+                // A little after the requester's own wait ran out.
+                _ = tokio::time::sleep(peerdesk_net::APPROVAL_TIMEOUT + Duration::from_secs(5)) => {}
             }
+            me.request_missed(request_id, &peer, name.as_deref(), requested);
         });
+    }
+
+    /// A waiting request went away unanswered (its sender left or stopped
+    /// waiting): close its question and note it as missed. A request that was
+    /// answered meanwhile is no longer in the list and is left alone.
+    fn request_missed(
+        &self,
+        request_id: u64,
+        peer: &str,
+        name: Option<&str>,
+        requested: Permissions,
+    ) {
+        if self.pending.lock().unwrap().remove(&request_id).is_some() {
+            self.emit("incoming-cancelled", request_id);
+            self.record_request(Role::Host, peer, name, requested, Outcome::Missed, "");
+        }
+    }
+
+    /// A session began: requests still waiting can no longer be answered
+    /// "yes". They are turned down like one that arrives during a session,
+    /// and their questions close.
+    fn turn_down_waiting(&self) {
+        let waiting: Vec<_> = self.pending.lock().unwrap().drain().collect();
+        for (id, mut incoming) in waiting {
+            self.emit("incoming-cancelled", id);
+            tauri::async_runtime::spawn(async move {
+                incoming.reject(RejectReason::UserDeclined).await;
+            });
+        }
     }
 
     /// The user answered the approval dialog.
@@ -803,6 +922,8 @@ impl Core {
             session.close();
             bail!("already connected");
         }
+        // Those still waiting for an answer cannot get one now.
+        self.turn_down_waiting();
         if role == Role::Host {
             // The other side must not see (or be able to aim at) our windows.
             self.hide_from_capture(true);
@@ -919,6 +1040,36 @@ impl Core {
         // waits for it again (tray::quit).
         if let Some(back) = wallpaper {
             let _ = tokio::time::timeout(Duration::from_millis(1500), back).await;
+        }
+        // Network settings changed meanwhile: restart from a task of its own,
+        // not from the one that ran this session.
+        let core = self.app.state::<Arc<Core>>().inner().clone();
+        tauri::async_runtime::spawn(core.restart_if_due());
+    }
+
+    /// A network setting was saved while a session runs: restart when it ends.
+    pub fn defer_restart(&self) {
+        self.restart_due.store(true, Ordering::Relaxed);
+    }
+
+    /// The session is over: apply network settings saved during it. A restart
+    /// would break a connection request that waits for an answer, or an
+    /// attempt of our own, so those are waited out first.
+    async fn restart_if_due(self: Arc<Self>) {
+        while self.restart_due.load(Ordering::Relaxed) {
+            if self.active.lock().unwrap().is_some() {
+                // Another session began; its end brings us back here.
+                return;
+            }
+            if !self.busy() {
+                tracing::info!("restarting the network with the settings saved during the session");
+                if let Err(e) = self.start_node().await {
+                    // Reported to the UI by start_node (`node-error`).
+                    tracing::warn!("restart after session failed: {e:#}");
+                }
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
     }
 
@@ -1254,10 +1405,23 @@ impl Core {
                 }
             }
             ControlMessage::FileOffer(offer) => {
-                if !s.granted().file_transfer {
+                // Checked and stored under one lock so two offers cannot both
+                // take the last place.
+                let refused = if s.granted().file_transfer {
+                    let mut waiting = a.incoming.lock().unwrap();
+                    let verdict =
+                        check_offer(&offer, waiting.len(), waiting.contains_key(&offer.id));
+                    if verdict.is_ok() {
+                        waiting.insert(offer.id, offer.clone());
+                    }
+                    verdict.err()
+                } else {
+                    Some("file transfer is not allowed")
+                };
+                if let Some(why) = refused {
+                    tracing::warn!("turned down file offer {}: {why}", offer.id);
                     s.send(&ControlMessage::FileCancel { id: offer.id }).await?;
                 } else {
-                    a.incoming.lock().unwrap().insert(offer.id, offer.clone());
                     tracing::info!(
                         "offered {} file(s), {} bytes",
                         offer.files.len(),
@@ -1745,6 +1909,16 @@ impl Core {
         let root = Hash::from_bytes(offer.root);
         let id = offer.id;
         let total = offer.total_bytes;
+        // What the person agreed to; the transfer is held to it.
+        let offered: Vec<peerdesk_transfer::Entry> = offer
+            .files
+            .iter()
+            .map(|f| peerdesk_transfer::Entry {
+                name: f.name.clone(),
+                size: f.size,
+            })
+            .collect();
+        let limit = peerdesk_transfer::Transfer::download_limit(&offered);
         let done = Arc::new(AtomicU64::new(0));
         let progress = tauri::async_runtime::spawn({
             let (done, app) = (done.clone(), self.app.clone());
@@ -1759,13 +1933,17 @@ impl Core {
             }
         });
         let res = tokio::select! {
-            r = transfer.download(a.session.remote(), root, |n| done.store(n, Ordering::Relaxed)) => r,
+            r = transfer.download(a.session.remote(), root, limit, |n| done.store(n, Ordering::Relaxed)) => r,
             _ = a.session.closed() => Err(anyhow!("peer disconnected")),
             _ = stop => Err(Cancelled.into()),
         };
         progress.abort();
         res?;
-        transfer.export(root, &a.downloads).await
+        // The host may have switched the permission off while this ran.
+        if !a.session.granted().file_transfer {
+            return Err(Cancelled.into());
+        }
+        transfer.export(root, &offered, &a.downloads).await
     }
 
     // ----- clipboard -----
@@ -1971,9 +2149,125 @@ pub fn key_event(code: &str, down: bool) -> Option<InputEvent> {
     })
 }
 
+/// How many requests from devices that are not on the device list may wait
+/// at once. Known devices do not count, so strangers cannot lock them out.
+const MAX_WAITING_STRANGERS: usize = 8;
+
+/// A request waiting for an answer.
+struct Waiting {
+    id: u64,
+    peer: String,
+    known: bool,
+}
+
+enum Admission {
+    /// May wait; `replaces` is that device's older request, which goes.
+    Admit { replaces: Option<u64> },
+    /// Too many strangers are waiting.
+    Refuse,
+}
+
+/// May a request from `peer` join those already waiting?
+fn admit(waiting: &[Waiting], peer: &str, known: bool) -> Admission {
+    // One request per device: a new one replaces the old one, so an honest
+    // cancel-and-retry is never answered with an error (and the count of
+    // waiting requests does not grow).
+    if let Some(old) = waiting.iter().find(|w| w.peer == peer) {
+        return Admission::Admit {
+            replaces: Some(old.id),
+        };
+    }
+    if !known && waiting.iter().filter(|w| !w.known).count() >= MAX_WAITING_STRANGERS {
+        return Admission::Refuse;
+    }
+    Admission::Admit { replaces: None }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn waiting(n: u64, known: bool) -> Vec<Waiting> {
+        (0..n)
+            .map(|i| Waiting {
+                id: i,
+                peer: format!("peer{i}"),
+                known,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn strangers_share_eight_places() {
+        let full = waiting(MAX_WAITING_STRANGERS as u64, false);
+        assert!(matches!(
+            admit(&full[..7], "new", false),
+            Admission::Admit { replaces: None }
+        ));
+        assert!(matches!(admit(&full, "new", false), Admission::Refuse));
+    }
+
+    #[test]
+    fn known_devices_are_never_refused_for_the_cap() {
+        let full = waiting(20, false);
+        assert!(matches!(
+            admit(&full, "friend", true),
+            Admission::Admit { replaces: None }
+        ));
+        // And known devices waiting do not use up the strangers' places.
+        let mut mixed = waiting(7, false);
+        mixed.extend((100..120).map(|i| Waiting {
+            id: i,
+            peer: format!("k{i}"),
+            known: true,
+        }));
+        assert!(matches!(
+            admit(&mixed, "new", false),
+            Admission::Admit { replaces: None }
+        ));
+    }
+
+    #[test]
+    fn same_device_replaces_its_request_even_when_full() {
+        let full = waiting(MAX_WAITING_STRANGERS as u64, false);
+        assert!(matches!(
+            admit(&full, "peer3", false),
+            Admission::Admit { replaces: Some(3) }
+        ));
+    }
+
+    fn offer(files: &[(&str, u64)], total: u64) -> FileOffer {
+        FileOffer {
+            id: 7,
+            root: [0; 32],
+            files: files
+                .iter()
+                .map(|(name, size)| FileEntry {
+                    name: (*name).into(),
+                    size: *size,
+                })
+                .collect(),
+            total_bytes: total,
+        }
+    }
+
+    #[test]
+    fn offers_are_checked_before_they_wait() {
+        assert!(check_offer(&offer(&[("a.txt", 3), ("d/b.txt", 4)], 7), 0, false).is_ok());
+        assert!(check_offer(&offer(&[("a.txt", 3)], 3), MAX_WAITING_OFFERS - 1, false).is_ok());
+        // Full, or the id is already waiting.
+        assert!(check_offer(&offer(&[("a.txt", 3)], 3), MAX_WAITING_OFFERS, false).is_err());
+        assert!(check_offer(&offer(&[("a.txt", 3)], 3), 0, true).is_err());
+        // Nothing offered, or the total is not the sum.
+        assert!(check_offer(&offer(&[], 0), 0, false).is_err());
+        assert!(check_offer(&offer(&[("a.txt", 3)], 4), 0, false).is_err());
+        // Sizes that overflow must not wrap around to the stated total.
+        let big = offer(&[("a", u64::MAX), ("b", 2)], 1);
+        assert!(check_offer(&big, 0, false).is_err());
+        // Names we would not save.
+        assert!(check_offer(&offer(&[("../x", 1)], 1), 0, false).is_err());
+        assert!(check_offer(&offer(&[("a\u{202E}b.exe", 1)], 1), 0, false).is_err());
+    }
 
     #[test]
     fn chat_drops_a_flood_and_keeps_the_latest() {

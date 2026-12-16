@@ -217,6 +217,7 @@ export const tr = {
   "set.ownName": "Kendi belirlediğin ad",
   "set.ownNameHint": "Örn. Ofis bilgisayarı. En fazla 40 karakter.",
   "set.ownNamePlaceholder": "Cihazının adı",
+  "set.deferred": "Bu değişiklik oturum bitince uygulanacak.",
   "set.incognitoNote":
     "Gizli mod açık: şu an {name} adıyla ve geçici bir ID ile görünüyorsun. Gizli mod kapanınca her zamanki adın ve ID'n geri gelir.",
   // Both languages, so it can be found in either.
@@ -424,6 +425,7 @@ export const tr = {
   "file.failed": "Başarısız",
   "file.incoming": "Dosya geliyor",
   "file.incomingText": "{name} {n} dosya göndermek istiyor ({size}).",
+  "req.queued": "Sırada {n} bağlantı isteği daha var. Bunu yanıtlayınca sıradaki açılır.",
   "file.queued": "Sırada {n} dosya teklifi daha var. Bunu yanıtlayınca sıradaki açılır.",
   "file.saved": "{n} dosya İndirilenler klasörüne kaydedildi.",
   "file.receiveFailed": "Dosya alınamadı: {e}",

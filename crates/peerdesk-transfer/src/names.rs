@@ -35,14 +35,33 @@ fn walk(path: &Path, name: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()>
 
 const RESERVED: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "CONIN$",
+    "CONOUT$", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³",
 ];
+
+/// One name on NTFS is at most 255 UTF-16 code units.
+const MAX_PART_UNITS: usize = 255;
+const MAX_PARTS: usize = 32;
+const MAX_NAME_CHARS: usize = 1024;
+
+/// Zero-width and direction-control characters. They are invisible, so with
+/// U+202E "x\u{202E}fdp.exe" reads as "xexe.pdf" in a file list.
+fn is_hidden_mark(c: char) -> bool {
+    matches!(c,
+        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
 
 /// Turn an untrusted `/`-separated name into a safe relative path, or `None`.
 pub fn sanitize_relative(name: &str) -> Option<PathBuf> {
+    if name.chars().count() > MAX_NAME_CHARS || name.split('/').count() > MAX_PARTS {
+        return None;
+    }
     let mut out = PathBuf::new();
     for part in name.split('/') {
         if part.is_empty() || part == "." || part == ".." {
+            return None;
+        }
+        if part.encode_utf16().count() > MAX_PART_UNITS || part.chars().any(is_hidden_mark) {
             return None;
         }
         if part
@@ -106,6 +125,35 @@ mod tests {
         ] {
             assert_eq!(sanitize_relative(bad), None, "{bad:?} should be rejected");
         }
+    }
+
+    #[test]
+    fn rejects_hidden_marks_and_extra_device_names() {
+        for bad in [
+            "x\u{202E}fdp.exe",
+            "a/b\u{200B}c",
+            "\u{FEFF}a",
+            "a\u{2066}b",
+            "CONIN$",
+            "conout$.txt",
+            "COM\u{B9}",
+            "lpt\u{B3}.txt",
+        ] {
+            assert_eq!(sanitize_relative(bad), None, "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn limits_part_length_and_depth() {
+        assert!(sanitize_relative(&"a".repeat(255)).is_some());
+        assert_eq!(sanitize_relative(&"a".repeat(256)), None);
+        // 128 chars of U+1F600 are 256 UTF-16 units.
+        assert_eq!(sanitize_relative(&"\u{1F600}".repeat(128)), None);
+        assert!(sanitize_relative(&["d"; 32].join("/")).is_some());
+        assert_eq!(sanitize_relative(&["d"; 33].join("/")), None);
+        let long = vec!["a".repeat(200); 6].join("/");
+        assert_eq!(sanitize_relative(&long), None);
+        assert!(sanitize_relative("a/b/c/d.txt").is_some());
     }
 
     #[test]
