@@ -18,6 +18,7 @@
 
 mod dpapi;
 pub mod identity;
+mod lan;
 pub mod security;
 mod session;
 
@@ -42,6 +43,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 pub use iroh::EndpointId as NodeId;
 /// Identity key; the app also makes throwaway ones (incognito mode).
 pub use iroh::SecretKey;
+pub use lan::{Lan, LanState};
 pub use peerdesk_proto::ALPN;
 pub use peerdesk_transfer::Transfer;
 pub use security::Security;
