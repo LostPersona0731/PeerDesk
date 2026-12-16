@@ -886,11 +886,15 @@ impl Core {
             granted: session.granted(),
             requested,
         };
+        // Read before the struct is built: a lock taken inside it would be held
+        // to the end of the statement, and the second one would wait forever.
+        let downloads = self.settings.lock().unwrap().downloads();
+        let exposed = role == Role::Host && self.shows_peerdesk_to(&info.peer);
         let active = Arc::new(Active {
             session: session.clone(),
             role,
             node,
-            downloads: self.settings.lock().unwrap().downloads(),
+            downloads,
             screen: Mutex::new(None),
             monitor: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             #[cfg(windows)]
@@ -898,7 +902,7 @@ impl Core {
             #[cfg(windows)]
             local_input: Mutex::new(None),
             wallpaper: Mutex::new(false),
-            exposed: AtomicBool::new(role == Role::Host && self.shows_peerdesk_to(&info.peer)),
+            exposed: AtomicBool::new(exposed),
             #[cfg(windows)]
             key_grab: Mutex::new(None),
             view_tasks: Mutex::new(Vec::new()),
