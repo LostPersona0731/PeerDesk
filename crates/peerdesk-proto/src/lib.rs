@@ -227,6 +227,21 @@ pub enum ControlMessage {
     RecordingStopped {
         id: u32,
     },
+    /// Viewer → host: may I take a screenshot? None is taken until a yes.
+    /// Its ids are numbered together with the recording requests'.
+    ScreenshotRequest {
+        id: u32,
+    },
+    /// Host → viewer: the answer to a [`Self::ScreenshotRequest`]; a yes is
+    /// good for one picture.
+    ScreenshotAnswer {
+        id: u32,
+        allowed: bool,
+    },
+    /// Viewer → host: the request is taken back.
+    ScreenshotDropped {
+        id: u32,
+    },
 }
 
 /// First thing on a side stream (a bidirectional stream opened after the
@@ -396,13 +411,16 @@ impl ControlMessage {
             | Self::Input(_)
             | Self::ViewerPointer { .. }
             | Self::RecordingRequest { .. }
-            | Self::RecordingStopped { .. } => SentBy::Viewer,
+            | Self::RecordingStopped { .. }
+            | Self::ScreenshotRequest { .. }
+            | Self::ScreenshotDropped { .. } => SentBy::Viewer,
             Self::ScreenStarted(_)
             | Self::ScreenStopped { .. }
             | Self::HostStats(_)
             | Self::PermissionsChanged(_)
             | Self::HostBusy(_)
-            | Self::RecordingAnswer { .. } => SentBy::Host,
+            | Self::RecordingAnswer { .. }
+            | Self::ScreenshotAnswer { .. } => SentBy::Host,
             Self::Ping { .. }
             | Self::Pong { .. }
             | Self::Text(_)

@@ -43,6 +43,7 @@ let session: SessionInfo | null = null;
 let watching = false;
 let local = false;
 let recorded = false;
+let shot = false;
 
 function render() {
   if (!session) return;
@@ -62,7 +63,9 @@ function render() {
         : t("bar.off", { perm });
   }
   $("#hb-dot").classList.toggle("on", watching);
-  $("#hb-rec").hidden = !recorded;
+  // One place for both: the screenshot shows for a few seconds.
+  $("#hb-shot").hidden = !shot;
+  $("#hb-rec").hidden = !recorded || shot;
   // Only the name is shown; the state is in the dot's tooltip.
   $("#hb-dot").title = t(
     local
@@ -137,6 +140,10 @@ listen<boolean>("local-priority", ({ payload }) => {
 // click on it takes the permission back.
 listen<boolean>("peer-recording", ({ payload }) => {
   recorded = payload;
+  render();
+});
+listen<boolean>("peer-screenshot", ({ payload }) => {
+  shot = payload;
   render();
 });
 $("#hb-rec").onclick = () => invoke("stop_peer_recording").catch((e) => console.warn(e));

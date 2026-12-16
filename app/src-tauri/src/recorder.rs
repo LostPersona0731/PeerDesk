@@ -21,6 +21,8 @@ pub const ASK_TIMEOUT: Duration = Duration::from_secs(60);
 /// The viewer gives up a little later: the other side may be an older version
 /// that does not know the question.
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(70);
+/// How long the bar says that a screenshot was taken.
+pub const NOTICE: Duration = Duration::from_secs(8);
 /// After a no, asking again this soon is turned down unasked.
 pub const ASK_PAUSE: Duration = Duration::from_secs(5);
 
@@ -38,7 +40,33 @@ pub enum Recording {
 #[derive(Default)]
 pub struct PeerRecording {
     pub state: PeerState,
+    /// The person here is being asked about this screenshot.
+    pub shot: Option<u32>,
+    /// The last no, to either.
     pub refused: Option<Instant>,
+    /// Until when the bar says that a screenshot was taken.
+    pub notice: Option<Instant>,
+}
+
+impl PeerRecording {
+    /// Turn a request down without asking: one question at a time, and none
+    /// right after a no.
+    pub fn busy(&self) -> bool {
+        self.shot.is_some()
+            || matches!(self.state, PeerState::Asked(_))
+            || self.refused.is_some_and(|at| at.elapsed() < ASK_PAUSE)
+    }
+}
+
+/// Viewer: our screenshot.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum Shot {
+    #[default]
+    None,
+    /// Waiting for the other side's answer to this request.
+    Asking(u32),
+    /// One picture may be saved.
+    Allowed,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]

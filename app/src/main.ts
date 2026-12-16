@@ -1200,6 +1200,7 @@ listen<SessionInfo>("session-started", async ({ payload }) => {
     resetChat();
     void chat.load();
     setRecording("off");
+    setShotAsking(false);
     $("#viewer").hidden = false;
     renderSwitches();
     viewer.attachInput();
@@ -1225,6 +1226,7 @@ listen<string>("session-ended", async ({ payload }) => {
   session = null;
   dropAllOffers();
   setRecording("off");
+  setShotAsking(false);
   $<HTMLDialogElement>("#record-dlg").close();
   viewer.stop();
   setFullscreen(false);
@@ -1423,7 +1425,35 @@ $<HTMLSelectElement>("#v-monitor").onchange = async (e) => {
 
 // ----- screenshot and recording -----
 
+/** When we asked for the screenshot still waiting for an answer; 0 = none. */
+let shotAsked = 0;
+
+function setShotAsking(on: boolean) {
+  shotAsked = on ? Date.now() : 0;
+  $("#v-shot").classList.toggle("asking", on);
+  $("#v-shot").title = t(on ? "rec.asking" : "rec.shot");
+}
+setShotAsking(false);
+
 $("#v-shot").onclick = async () => {
+  try {
+    // A double click must not take back what it asked for.
+    if (!shotAsked) await invoke("ask_screenshot");
+    else if (Date.now() - shotAsked > 800) await invoke("drop_screenshot");
+  } catch (e) {
+    toast(t("rec.shotFailed", { e: String(e) }));
+  }
+  $<HTMLCanvasElement>("#screen").focus();
+};
+
+// The picture is taken on the yes, never before.
+listen<{ state: "asking" | "allowed" | "off"; reason?: string | null }>("screenshot", async ({ payload }) => {
+  setShotAsking(payload.state === "asking");
+  if (payload.state === "off") {
+    if (payload.reason === "refused") toast(t("rec.shotRefused"), 5000);
+    if (payload.reason === "no_answer") toast(t("rec.shotNoAnswer"), 5000);
+  }
+  if (payload.state !== "allowed") return;
   try {
     const png = await viewer.screenshot();
     if (!png) return toast(t("rec.noPicture"));
@@ -1432,8 +1462,7 @@ $("#v-shot").onclick = async () => {
   } catch (e) {
     toast(t("rec.shotFailed", { e: String(e) }));
   }
-  $<HTMLCanvasElement>("#screen").focus();
-};
+});
 
 /** "asking": waiting for the other side's permission; nothing is recorded yet. */
 type RecState = "off" | "asking" | "on";
@@ -1486,14 +1515,17 @@ listen<{ files: number; error: string | null }>("recording-saved", ({ payload })
   else toast(t(payload.files ? "rec.saved" : "rec.empty"));
 });
 
-// Shared side: the viewer asks to record; null = answered or taken back.
-listen<number | null>("recording-asked", ({ payload: id }) => {
+// Shared side: the viewer asks to record or for a screenshot, one question at
+// a time; null = answered or taken back.
+listen<{ id: number; shot: boolean } | null>("recording-asked", ({ payload }) => {
   const dlg = $<HTMLDialogElement>("#record-dlg");
-  if (id === null || !session) return dlg.close();
-  $("#r-text").textContent = t("rec.askText", { name: nameOf(session.peer, session.peer_name) });
+  if (!payload || !session) return dlg.close();
+  const { id, shot } = payload;
+  $("#r-title").textContent = t(shot ? "rec.askShotTitle" : "rec.askTitle");
+  $("#r-text").textContent = t(shot ? "rec.askShotText" : "rec.askText", { name: nameOf(session.peer, session.peer_name) });
   const answer = (allow: boolean) => {
     dlg.close();
-    invoke("answer_recording", { id, allow }).catch((e) => toast(String(e)));
+    invoke(shot ? "answer_screenshot" : "answer_recording", { id, allow }).catch((e) => toast(String(e)));
   };
   $("#r-accept").onclick = () => answer(true);
   $("#r-reject").onclick = () => answer(false);

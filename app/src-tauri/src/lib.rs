@@ -452,12 +452,32 @@ fn open_folder(dir: &std::path::Path) -> R<()> {
     Ok(())
 }
 
-/// Viewer: keep a picture of the remote screen (the PNG is the request's body).
+/// Viewer: ask the other side for one screenshot (`screenshot` tells the answer).
+#[tauri::command]
+async fn ask_screenshot(core: State<'_, Arc<Core>>) -> R<()> {
+    core.ask_screenshot().await.map_err(err)
+}
+
+/// Viewer: take that request back.
+#[tauri::command]
+async fn drop_screenshot(core: State<'_, Arc<Core>>) -> R<()> {
+    core.drop_screenshot().await.map_err(err)
+}
+
+/// Host: the answer to the viewer's request `id` for a screenshot.
+#[tauri::command]
+async fn answer_screenshot(core: State<'_, Arc<Core>>, id: u32, allow: bool) -> R<()> {
+    core.answer_screenshot(id, allow).await.map_err(err)
+}
+
+/// Viewer: keep a picture of the remote screen (the PNG is the request's
+/// body), once the other side said yes.
 #[tauri::command]
 async fn save_screenshot(core: State<'_, Arc<Core>>, request: tauri::ipc::Request<'_>) -> R<()> {
     let tauri::ipc::InvokeBody::Raw(png) = request.body() else {
         return Err("no picture".into());
     };
+    core.use_screenshot().map_err(err)?;
     let dir = core.settings.lock().unwrap().recordings();
     recorder::save_screenshot(&dir, png).map_err(err)?;
     Ok(())
@@ -639,6 +659,9 @@ pub fn run() {
             cancel_file,
             open_downloads,
             open_recordings,
+            ask_screenshot,
+            drop_screenshot,
+            answer_screenshot,
             save_screenshot,
             start_recording,
             stop_recording,
