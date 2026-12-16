@@ -78,6 +78,10 @@ pub struct Settings {
     /// While this screen is shared: the viewer's window is black in other
     /// programs' screenshots, recordings and screen sharing.
     pub protect_view: bool,
+    /// Show this device, by name and ID, to other PeerDesks on networks that
+    /// Windows calls private. Off unless switched on; never in effect while
+    /// incognito or with `private_mode`.
+    pub lan_visible: bool,
     /// Upper limit for file uploads in Mbit/s; 0 = unlimited.
     pub upload_limit_mbps: u32,
     /// Where received files go; empty = Downloads\PeerDesk.
@@ -117,6 +121,7 @@ impl Default for Settings {
             system_keys: "remote".into(),
             hide_wallpaper: false,
             protect_view: true,
+            lan_visible: false,
             upload_limit_mbps: 0,
             downloads_dir: String::new(),
             recordings_dir: String::new(),

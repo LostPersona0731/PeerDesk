@@ -118,6 +118,13 @@
             </section>
 
 
+            <div id="nearby" hidden>
+              <div class="section-head">
+                <h2 data-i18n="home.nearby"></h2>
+              </div>
+              <div class="devices" id="nearby-list"></div>
+            </div>
+
             <div class="no-ghost">
               <div class="section-head">
                 <h2 data-i18n="home.recent"></h2>
@@ -304,6 +311,10 @@
             <div class="set-row">
               <div class="set-text"><strong data-i18n="set.private"></strong><p data-i18n="set.privateHint"></p></div>
               <label class="switch"><input type="checkbox" id="s-private" /><span></span></label>
+            </div>
+            <div class="set-row">
+              <div class="set-text"><strong data-i18n="set.lanVisible"></strong><p data-i18n="set.lanVisibleHint"></p><p class="port-status" id="s-lan-status" hidden></p></div>
+              <label class="switch"><input type="checkbox" id="s-lan" /><span></span></label>
             </div>
             <div class="set-row column">
               <div class="set-text"><strong data-i18n="set.relay"></strong><p data-i18n="set.relayHint"></p></div>

@@ -54,6 +54,8 @@ interface Settings {
   /** While this screen is shared: no desktop picture. */
   hide_wallpaper: boolean;
   protect_view: boolean;
+  /** Other PeerDesks on a private network see this device. */
+  lan_visible: boolean;
   upload_limit_mbps: number;
   downloads_dir: string;
   recordings_dir: string;
@@ -338,6 +340,7 @@ function renderPort() {
 
 /** Sidebar and home chips: incognito, name, IP hiding. */
 function renderPrivacy() {
+  renderLan();
   const name = myName();
   const on = incognito !== null;
   input("#q-incognito").checked = on;
@@ -467,6 +470,8 @@ function sortedDevices() {
 }
 
 function renderDevices() {
+  // Known devices go by our name for them there too.
+  renderLan();
   const all = sortedDevices();
   const pinned = all.filter((d) => d.pinned);
   const shown = [...pinned, ...all.filter((d) => !d.pinned).slice(0, RECENT)];
@@ -517,6 +522,55 @@ function renderDevices() {
     side.append(li);
   }
 }
+
+// ----- local network -----
+
+interface LanInfo {
+  devices: { id: string; name: string | null }[];
+  private_network: boolean;
+  visible: boolean;
+}
+let lan: LanInfo = { devices: [], private_network: false, visible: false };
+
+/** Devices that show themselves on this network, and whether we do. */
+function renderLan() {
+  $("#nearby").hidden = lan.devices.length === 0;
+  const grid = $("#nearby-list");
+  grid.replaceChildren();
+  for (const d of lan.devices) {
+    const el = document.createElement("div");
+    el.className = "device";
+    el.innerHTML = `
+      <div class="dev-icon">${icon("monitor", 18)}</div>
+      <div class="dev-text"><strong></strong><small></small></div>`;
+    // Our own name for it wins, but not while incognito: that list is hidden.
+    const name = incognito ? d.name || shortId(d.id) : nameOf(d.id, d.name);
+    el.querySelector("strong")!.textContent = name;
+    el.querySelector("small")!.textContent = shortId(d.id);
+    el.title = `${d.id}\n${t("dev.clickToConnect")}`;
+    el.onclick = () => connectTo(d.id);
+    grid.append(el);
+  }
+
+  const status = $("#s-lan-status");
+  status.hidden = !settings.lan_visible;
+  const why = incognito
+    ? "set.lanOffIncognito"
+    : settings.private_mode || (settingsDlg.open && input("#s-private").checked)
+      ? "set.lanOffPrivate"
+      : lan.visible
+        ? "set.lanOn"
+        : lan.private_network
+          ? "set.lanStarting"
+          : "set.lanOffNetwork";
+  status.textContent = t(why);
+  status.classList.toggle("warn", why !== "set.lanOn" && why !== "set.lanStarting");
+}
+
+listen<LanInfo>("lan", ({ payload }) => {
+  lan = payload;
+  renderLan();
+});
 
 async function setDevice(id: string, change: { name?: string; pinned?: boolean }) {
   try {
@@ -779,6 +833,7 @@ function fillSettings() {
   input("#s-auto-update").checked = settings.auto_update;
   renderUnattendedList();
   input("#s-private").checked = settings.private_mode;
+  input("#s-lan").checked = settings.lan_visible;
   input("#s-relay").value = settings.relay_url;
   input("#s-port").value = settings.port ? String(settings.port) : "";
   renderPort();
@@ -843,7 +898,7 @@ input("#s-unattended").onchange = async () => {
 
 const bindSwitch = (
   sel: string,
-  key: "restricted" | "private_mode" | "prefer_gpu" | "audio" | "close_to_tray" | "auto_update" | "log_to_file",
+  key: "restricted" | "private_mode" | "prefer_gpu" | "audio" | "close_to_tray" | "auto_update" | "log_to_file" | "lan_visible",
 ) => {
   input(sel).onchange = () => saveSettings({ [key]: input(sel).checked });
 };
@@ -851,6 +906,7 @@ bindSwitch("#s-restricted", "restricted");
 bindSwitch("#s-tray", "close_to_tray");
 bindSwitch("#s-auto-update", "auto_update");
 bindSwitch("#s-private", "private_mode");
+bindSwitch("#s-lan", "lan_visible");
 bindSwitch("#s-gpu", "prefer_gpu");
 bindSwitch("#s-audio", "audio");
 bindSwitch("#s-log", "log_to_file");
@@ -2047,6 +2103,7 @@ async function init() {
     closeSide,
     current: () => session,
   });
+  lan = await invoke<LanInfo>("lan_info");
   // Renders the home page and the lists too.
   applyLang();
   node = await invoke<NodeInfo | null>("node_info");

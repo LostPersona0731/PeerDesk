@@ -153,6 +153,7 @@ export const tr = {
   "home.routeHint": "Bağlantı yolunu ayarla",
   "home.routeDirect": "Doğrudan P2P",
   "home.routeHidden": "IP adresi hep gizli",
+  "home.nearby": "Yerel ağdaki cihazlar",
   "home.recent": "Son bağlantılar",
   "home.recentEmpty": "Henüz bağlantı yok. Bağlandığın ya da sana bağlanan cihazlar burada görünür.",
 
@@ -272,6 +273,14 @@ export const tr = {
   "set.private": "IP adresimi hiç gösterme",
   "set.privateHint":
     "Kabul ettiğin kişi bile IP adresini göremez; bağlantı hep sunucu üzerinden geçer. Görüntü biraz daha yavaş olabilir. Kapalıyken de IP adresin sen kabul etmeden kimseye gitmez.",
+  "set.lanVisible": "Yerel ağda görünür ol",
+  "set.lanVisibleHint":
+    "Aynı ağdaki PeerDesk'ler bu bilgisayarı adı ve ID'siyle ana sayfalarında görür. Yalnızca Windows'ta \"Özel ağ\" olarak işaretli ağlarda geçerlidir. Bağlanmak için yine senin onayın gerekir. Açıkken bu ağdakiler yerel IP adresini de öğrenebilir. Kapalıyken görünmezsin ama görünür olan cihazları sen yine görürsün.",
+  "set.lanOn": "Şu an bu ağda görünüyorsun.",
+  "set.lanOffPrivate": "\"IP adresimi hiç gösterme\" açık olduğu için görünmüyorsun.",
+  "set.lanOffIncognito": "Gizli mod açık olduğu için görünmüyorsun.",
+  "set.lanOffNetwork": "Özel bir ağa bağlı olmadığın için görünmüyorsun. Windows Ayarları > Ağ ve İnternet bölümünde ağ profilini \"Özel ağ\" yapabilirsin.",
+  "set.lanStarting": "Birazdan görünür olacaksın.",
   "set.relay": "Kendi sunucun",
   "set.relayHint": "Boş bırakılırsa ücretsiz genel sunucular kullanılır.",
   "set.relayPlaceholder": "https://relay.ornek.com",

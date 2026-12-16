@@ -22,7 +22,7 @@ use tauri::{AppHandle, Emitter, Manager, State, ipc::Channel, ipc::InvokeRespons
 
 use crate::{
     autoupdate::{AutoUpdate, WindowState},
-    core::{ChatMessage, Core, NetError, NodeInfo, SessionInfo},
+    core::{ChatMessage, Core, LanInfo, NetError, NodeInfo, SessionInfo},
     settings::{Device, Settings},
 };
 
@@ -159,6 +159,8 @@ async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Set
     if protect && let Ok(a) = core.active() {
         core.send_protection(&a).await;
     }
+    // Visibility or the name may have changed; also while connected.
+    core.sync_lan().await;
     // Outside the settings lock: the tray and windows work on the main thread.
     if let Some(l) = language {
         i18n::set(&l);
@@ -250,6 +252,12 @@ async fn node_info(core: State<'_, Arc<Core>>) -> R<Option<NodeInfo>> {
 #[tauri::command]
 fn node_error(core: State<'_, Arc<Core>>) -> Option<NetError> {
     core.net_error()
+}
+
+/// Devices on the local network (later changes come as `lan` events).
+#[tauri::command]
+fn lan_info(core: State<'_, Arc<Core>>) -> LanInfo {
+    core.lan_info()
 }
 
 /// Incognito on (a new throwaway ID and name) or off (the usual ones back).
@@ -636,6 +644,7 @@ pub fn run() {
             set_unattended,
             node_info,
             node_error,
+            lan_info,
             start_node,
             regenerate_id,
             set_incognito,

@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime},
@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use peerdesk_net::{
-    IncomingSession, Node, NodeId, NodeOptions, PathKind, PortInUse, Rejected, RelayChoice,
+    IncomingSession, Lan, Node, NodeId, NodeOptions, PathKind, PortInUse, Rejected, RelayChoice,
     SecretKey, Session, identity,
 };
 use peerdesk_proto::{
@@ -126,6 +126,23 @@ impl NetError {
     }
 }
 
+/// A device that shows itself on the local network. The ID is proven, the
+/// name is what it says.
+#[derive(Clone, Serialize)]
+pub struct LanDevice {
+    pub id: String,
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Default, Serialize)]
+pub struct LanInfo {
+    pub devices: Vec<LanDevice>,
+    /// Connected to a network that Windows calls private.
+    pub private_network: bool,
+    /// Others on it can see this device now.
+    pub visible: bool,
+}
+
 /// Who we are while incognito: made up when it is switched on, forgotten when
 /// it is switched off, never written anywhere.
 struct Ghost {
@@ -231,6 +248,8 @@ pub struct Core {
     pub history: Mutex<History>,
     /// Incognito mode: on while `Some`. Always off at start.
     incognito: Mutex<Option<Ghost>>,
+    /// Finds devices on the local network; there once the network started.
+    lan: OnceLock<Mutex<Lan>>,
     /// When the version mismatch notice was last raised.
     last_mismatch: Mutex<Option<Instant>>,
 }
@@ -416,6 +435,7 @@ impl Core {
             cancel_connect: Mutex::new(None),
             history: Mutex::new(History::load()),
             incognito: Mutex::new(None),
+            lan: OnceLock::new(),
             last_mismatch: Mutex::new(None),
         })
     }
@@ -494,6 +514,8 @@ impl Core {
         *self.net_error.lock().unwrap() = error.clone();
         if let Some(error) = error {
             self.emit("node-error", error);
+            // Without a node there is nobody to ask for: not shown either.
+            self.sync_lan().await;
         }
         result
     }
@@ -538,6 +560,7 @@ impl Core {
         let node = Arc::new(Node::bind(key, &data, opts).await?);
         self.apply_restricted(&node);
         *self.node.write().await = Some(node.clone());
+        self.sync_lan().await;
 
         let me = self.clone();
         let accept_node = node.clone();
@@ -602,7 +625,7 @@ impl Core {
 
     /// Stop the node so that it can come back under another ID: nobody may be
     /// connected, connecting or waiting for an answer on the old one.
-    async fn stop_node(&self) -> Result<()> {
+    async fn stop_node(self: &Arc<Self>) -> Result<()> {
         if self.active.lock().unwrap().is_some() {
             bail!("already connected");
         }
@@ -612,10 +635,64 @@ impl Core {
                 incoming.reject(RejectReason::UserDeclined).await;
             });
         }
-        if let Some(old) = self.node.write().await.take() {
+        let old = self.node.write().await.take();
+        self.sync_lan().await;
+        if let Some(old) = old {
             old.close().await;
         }
         Ok(())
+    }
+
+    /// Be visible on the local network exactly when the user wants it, under
+    /// the ID and name of now. To be called whenever one of these changes.
+    pub async fn sync_lan(self: &Arc<Self>) {
+        let mut started = None;
+        let lan = self.lan.get_or_init(|| {
+            let lan = Lan::start();
+            started = Some(lan.watch());
+            Mutex::new(lan)
+        });
+        if let Some(mut state) = started {
+            let me = self.clone();
+            tauri::async_runtime::spawn(async move {
+                while state.changed().await.is_ok() {
+                    state.borrow_and_update();
+                    me.emit("lan", me.lan_info());
+                }
+            });
+        }
+        let node = self.node.read().await;
+        // Everything is read under this lock, so that of two calls at once
+        // the later one, which sees the newest state, has the last word.
+        let lan = lan.lock().unwrap();
+        let wanted = {
+            let s = self.settings.lock().unwrap();
+            s.lan_visible && !s.private_mode
+        };
+        match node.as_deref() {
+            Some(node) if wanted && !self.is_incognito() => lan.show(node, self.my_name()),
+            _ => lan.hide(),
+        }
+    }
+
+    /// Devices on the local network, and whether we are visible there.
+    pub fn lan_info(&self) -> LanInfo {
+        let Some(lan) = self.lan.get() else {
+            return LanInfo::default();
+        };
+        let state = lan.lock().unwrap().watch().borrow().clone();
+        LanInfo {
+            devices: state
+                .devices
+                .into_iter()
+                .map(|(id, name)| LanDevice {
+                    id: id.to_string(),
+                    name,
+                })
+                .collect(),
+            private_network: state.private_network,
+            visible: state.visible,
+        }
     }
 
     /// Throw the ID away and start with a new one. Whoever knew the old ID

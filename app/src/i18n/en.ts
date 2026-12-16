@@ -161,6 +161,7 @@ export const en = {
   "home.routeHint": "Choose the connection route",
   "home.routeDirect": "Direct P2P",
   "home.routeHidden": "IP address always hidden",
+  "home.nearby": "Devices on the local network",
   "home.recent": "Recent connections",
   "home.recentEmpty": 
     "No connections yet. Devices you connect to, or that connect to you, show up here.",
@@ -289,6 +290,14 @@ export const en = {
   "set.private": "Never show my IP address",
   "set.privateHint": 
     "Not even someone you accept can see your IP address; the connection always goes through a server. The picture may be a little slower. Even when this is off, your IP address goes to no one until you accept.",
+  "set.lanVisible": "Be visible on the local network",
+  "set.lanVisibleHint":
+    "PeerDesks on the same network show this computer, by name and ID, on their home page. Only on networks marked as \"Private network\" in Windows. Connecting still needs your approval. While this is on, others on this network can also learn your local IP address. While it is off nobody sees you, but you still see the devices that are visible.",
+  "set.lanOn": "You are visible on this network now.",
+  "set.lanOffPrivate": "You are not visible because \"Never show my IP address\" is on.",
+  "set.lanOffIncognito": "You are not visible because incognito mode is on.",
+  "set.lanOffNetwork": "You are not visible because you are not on a private network. You can set the network profile to \"Private network\" under Windows Settings > Network & internet.",
+  "set.lanStarting": "You will be visible in a moment.",
   "set.relay": "Your own server",
   "set.relayHint": "If left empty, free public servers are used.",
   "set.relayPlaceholder": "https://relay.example.com",
