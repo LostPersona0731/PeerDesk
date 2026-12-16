@@ -6,6 +6,14 @@ başlasın. İngilizce arayüz ve GitHub sürüm sayfaları İngilizce notları
 CHANGELOG.en.md'den alır; iki dosyayı birlikte güncelle (aynı sürümler, aynı
 sayıda madde; bir test bunu denetler).
 
+## 0.8.2
+
+- Onaysız erişim verdiğin cihazlar istersen PeerDesk'i de görüp kullanabilir (Ayarlar > Güvenlik > Gözetimsiz erişim); o cihaz bağlıyken onaysız erişim verilemez ya da genişletilemez.
+- Bağlantı istekleri artık sırayla sorulur; onay penceresi açıkken gelen ikinci istek öncekinin yerine geçmez.
+- Tanımadığın cihazlardan gelen çok sayıda istek, listendeki cihazların bağlanmasını engellemez.
+- Gelen dosyalar teklif edilen adlar ve boyutlarla karşılaştırılır; uymayan dosya kaydedilmez.
+- Bağlantı sırasında değiştirilen ağ ayarları bağlantı bitince uygulanır.
+
 ## 0.8.1
 
 - Ekran paylaşılırken duvar kağıdını gizleme artık herkeste kapalı gelir; önceki sürümden açık kalmışsa kapanır, isteyen Ayarlar > Görüntü ve ses'ten açabilir.

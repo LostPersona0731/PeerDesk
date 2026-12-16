@@ -420,6 +420,8 @@ const MONITOR_REREAD: Duration = Duration::from_secs(1);
 /// helped must stay in charge of PeerDesk itself (permissions, disconnect).
 /// Clicks and wheel over our window and keys while it has focus are dropped,
 /// and a drag cannot be carried onto it (no dropping files to send them away).
+/// The one exception is a viewer the user lets in to use PeerDesk too
+/// ([`Injector::set_reach_own_windows`]).
 pub struct Injector {
     index: usize,
     monitor: MonitorRect,
@@ -428,6 +430,8 @@ pub struct Injector {
     read_at: Instant,
     keys: HashSet<(u16, bool)>,
     buttons: HashSet<MouseButton>,
+    /// Remote input may reach this process's own windows.
+    reach_own: bool,
 }
 
 impl Injector {
@@ -439,7 +443,26 @@ impl Injector {
             read_at: Instant::now(),
             keys: HashSet::new(),
             buttons: HashSet::new(),
+            reach_own: false,
         })
+    }
+
+    /// Let remote input reach PeerDesk's own windows (`true`), or keep it
+    /// away from them as usual.
+    pub fn set_reach_own_windows(&mut self, on: bool) {
+        self.reach_own = on;
+    }
+
+    fn on_own_window(&self, p: POINT) -> bool {
+        !self.reach_own && is_own_window(p)
+    }
+
+    fn cursor_on_own_window(&self) -> bool {
+        !self.reach_own && cursor_on_own_window()
+    }
+
+    fn own_window_has_focus(&self) -> bool {
+        !self.reach_own && own_window_has_focus()
     }
 
     pub fn monitor(&self) -> MonitorRect {
@@ -474,7 +497,7 @@ impl Injector {
         }
         match ev {
             InputEvent::MouseMove { x, y } => {
-                if !self.buttons.is_empty() && is_own_window(self.pixel(x, y)) {
+                if !self.buttons.is_empty() && self.on_own_window(self.pixel(x, y)) {
                     return Ok(());
                 }
                 let (dx, dy) = self.absolute(x, y);
@@ -487,7 +510,7 @@ impl Injector {
             }
             InputEvent::MouseButton { button, down } => {
                 if down {
-                    if cursor_on_own_window() {
+                    if self.cursor_on_own_window() {
                         return Ok(());
                     }
                     self.buttons.insert(button);
@@ -497,7 +520,7 @@ impl Injector {
                 }
                 send(&[button_input(button, down)])
             }
-            InputEvent::Wheel { .. } if cursor_on_own_window() => Ok(()),
+            InputEvent::Wheel { .. } if self.cursor_on_own_window() => Ok(()),
             InputEvent::Wheel { dx, dy } => {
                 let mut inputs = Vec::with_capacity(2);
                 if dy != 0 {
@@ -514,7 +537,7 @@ impl Injector {
                 down,
             } => {
                 if down {
-                    if own_window_has_focus() {
+                    if self.own_window_has_focus() {
                         return Ok(());
                     }
                     self.keys.insert((scancode, extended));

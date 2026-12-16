@@ -40,6 +40,8 @@ interface Settings {
   port: number;
   restricted: boolean;
   unattended: boolean;
+  /** Devices with unattended access may see and use PeerDesk too. */
+  show_to_unattended: boolean;
   close_to_tray: boolean;
   use_system_name: boolean;
   device_name: string;
@@ -206,6 +208,8 @@ let netError: NetError | null = null;
 /** Incognito mode's made-up name; null when it is off. */
 let incognito: string | null = null;
 let session: SessionInfo | null = null;
+/** A device connected here sees and may use PeerDesk (see `set.uaLocked`). */
+let exposed = false;
 let screen: ScreenInfo | null = null;
 let stats: HostStats | null = null;
 const viewer = new Viewer($<HTMLCanvasElement>("#screen"));
@@ -565,14 +569,19 @@ function fillUnattended(p: Permissions | null) {
 }
 function syncUnattendedBox() {
   const on = input("#d-ua").checked;
-  $("#d-ua-perms").classList.toggle("disabled", !on);
-  for (const b of uaBoxes()) b.disabled = !on;
+  $("#d-ua-perms").classList.toggle("disabled", !on || exposed);
+  // While a device that may use PeerDesk is connected, access can only be
+  // taken away (the backend refuses more).
+  input("#d-ua").disabled = exposed && !on;
+  for (const b of uaBoxes()) b.disabled = !on || exposed;
   $("#d-ua-note").textContent = t(
-    !on
-      ? "dev.uaOff"
-      : settings.unattended
-        ? "dev.uaOn"
-        : "dev.uaMasterOff",
+    exposed
+      ? "set.uaLocked"
+      : !on
+        ? "dev.uaOff"
+        : settings.unattended
+          ? "dev.uaOn"
+          : "dev.uaMasterOff",
   );
 }
 input("#d-ua").onchange = syncUnattendedBox;
@@ -610,6 +619,16 @@ function renderUnattendedList() {
   }
 }
 
+function renderExposed() {
+  if (!settings) return;
+  input("#s-unattended").disabled = exposed && !settings.unattended;
+  $("#s-ua-locked").hidden = !exposed;
+  syncUnattendedBox();
+}
+listen<boolean>("exposed", ({ payload }) => {
+  exposed = payload;
+  renderExposed();
+});
 listen<string>("unattended-session", ({ payload }) => {
   toast(t("dev.connectedUnattended", { name: nameOf(payload) }), 6000);
 });
@@ -739,9 +758,11 @@ function fillSettings() {
   input("#s-log").checked = settings.log_to_file;
   input("#s-restricted").checked = settings.restricted;
   input("#s-unattended").checked = settings.unattended;
+  input("#s-show-ua").checked = settings.show_to_unattended;
   input("#s-tray").checked = settings.close_to_tray;
   input("#s-auto-update").checked = settings.auto_update;
   renderUnattendedList();
+  renderExposed();
   input("#s-private").checked = settings.private_mode;
   input("#s-relay").value = settings.relay_url;
   input("#s-port").value = settings.port ? String(settings.port) : "";
@@ -804,11 +825,20 @@ input("#s-unattended").onchange = async () => {
 
 const bindSwitch = (
   sel: string,
-  key: "restricted" | "private_mode" | "prefer_gpu" | "audio" | "close_to_tray" | "auto_update" | "log_to_file",
+  key:
+    | "restricted"
+    | "show_to_unattended"
+    | "private_mode"
+    | "prefer_gpu"
+    | "audio"
+    | "close_to_tray"
+    | "auto_update"
+    | "log_to_file",
 ) => {
   input(sel).onchange = () => saveSettings({ [key]: input(sel).checked });
 };
 bindSwitch("#s-restricted", "restricted");
+bindSwitch("#s-show-ua", "show_to_unattended");
 bindSwitch("#s-tray", "close_to_tray");
 bindSwitch("#s-auto-update", "auto_update");
 bindSwitch("#s-private", "private_mode");
@@ -1864,6 +1894,8 @@ async function init() {
   $("#greeting").textContent = greeting();
   app = await invoke<AppInfo>("app_info");
   settings = await invoke<Settings>("get_settings");
+  // A page loaded again while such a device is connected.
+  exposed = await invoke<boolean>("is_exposed");
   loadHistory();
   initHistory({
     nameOf,

@@ -263,6 +263,11 @@ export const tr = {
     "Bilgisayarın başında kimse yokken de bağlanabilmen için. Sadece aşağıdaki cihazlar, sadece izin verdiğin şeylerle girer; diğer herkes yine onay ister. Cihaz eklemek için ana sayfada cihazın kalemine bas.",
   "set.unattendedEmpty": "Henüz onaysız bağlanabilen cihaz yok.",
   "set.unattendedTurnedOn": "Açıldı. Onaysız bağlanabilecek cihazı ana sayfada cihazın kalemine basarak seç.",
+  "set.showToUnattended": "Bu cihazlar PeerDesk'i de görüp kullanabilsin",
+  "set.showToUnattendedHint":
+    "Kendi bilgisayarların arasında kullanışlı. Aşağıdaki cihazlardan biri bağlıyken PeerDesk penceresi ona da görünür ve tıklanabilir. O bağlıyken onaysız erişim verilemez ya da genişletilemez.",
+  "set.uaLocked":
+    "PeerDesk'i kullanabilen bir cihaz bağlı: bu sırada onaysız erişim verilemez ya da genişletilemez. Bağlantı bitince değiştirebilirsin.",
   "set.network": "Ağ",
   "set.private": "IP adresimi hiç gösterme",
   "set.privateHint":

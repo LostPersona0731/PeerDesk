@@ -279,6 +279,11 @@ export const en = {
   "set.unattendedHint": 
     "So you can connect even when nobody is at the computer. Only the devices below get in, and only with what you allowed; everyone else still needs approval. To add a device, press its pencil button on the home page.",
   "set.unattendedEmpty": "No device can connect without approval yet.",
+  "set.showToUnattended": "These devices may also see and use PeerDesk",
+  "set.showToUnattendedHint":
+    "Handy between your own computers. While one of the devices below is connected, the PeerDesk window shows up for it too and can be clicked. Unattended access cannot be given or widened while it is connected.",
+  "set.uaLocked":
+    "A device that may use PeerDesk is connected: meanwhile unattended access cannot be given or widened. You can change it once the connection ends.",
   "set.unattendedTurnedOn": 
     "Turned on. Pick a device that may connect without approval by pressing its pencil button on the home page.",
   "set.network": "Network",

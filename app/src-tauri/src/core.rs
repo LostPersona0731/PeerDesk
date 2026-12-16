@@ -317,6 +317,9 @@ pub struct Active {
     local_input: Mutex<Option<peerdesk_input::LocalInputWatch>>,
     /// The desktop picture is hidden for this session (wallpaper.rs).
     wallpaper: Mutex<bool>,
+    /// The viewer sees PeerDesk's own windows and may use them
+    /// (`Settings::show_to_unattended`); see `Core::refresh_exposure`.
+    exposed: AtomicBool,
     // Viewer side.
     view_tasks: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
     /// Takes the Windows key and other system shortcuts while we control.
@@ -895,6 +898,7 @@ impl Core {
             #[cfg(windows)]
             local_input: Mutex::new(None),
             wallpaper: Mutex::new(false),
+            exposed: AtomicBool::new(role == Role::Host && self.shows_peerdesk_to(&info.peer)),
             #[cfg(windows)]
             key_grab: Mutex::new(None),
             view_tasks: Mutex::new(Vec::new()),
@@ -925,7 +929,8 @@ impl Core {
         // Those still waiting for an answer cannot get one now.
         self.turn_down_waiting();
         if role == Role::Host {
-            // The other side must not see (or be able to aim at) our windows.
+            // The other side must not see (or be able to aim at) our windows,
+            // unless it is one of the user's own devices let in to use them.
             self.hide_from_capture(true);
             // Before the first frame: a plain desktop streams sharper.
             if info.granted.view && self.settings.lock().unwrap().hide_wallpaper {
@@ -982,6 +987,9 @@ impl Core {
             self.emit("devices", devices);
         }
         self.emit("session-started", info.clone());
+        if active.exposed.load(Ordering::Relaxed) {
+            self.emit("exposed", true);
+        }
 
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
@@ -1035,6 +1043,9 @@ impl Core {
             }
         }
         crate::tray::set_connected(&self.app, None);
+        if active.exposed.load(Ordering::Relaxed) {
+            self.emit("exposed", false);
+        }
         self.emit("session-ended", reason.to_string());
         // So that a disconnect returns with the picture back, mostly; quitting
         // waits for it again (tray::quit).
@@ -1103,11 +1114,46 @@ impl Core {
 
     /// Keep PeerDesk's own window out of every screen capture, including the
     /// one we stream: the viewer then sees what is behind it. Remote clicks on
-    /// it are dropped separately by the input injector.
+    /// it are dropped separately by the input injector. A viewer PeerDesk is
+    /// shown to (`Active::exposed`) sees every window but the pointer drawn
+    /// for it (it has its own).
     fn hide_from_capture(&self, hide: bool) {
-        for w in self.app.webview_windows().values() {
-            exclude_from_capture(w, hide);
+        let exposed = hide && self.exposed();
+        for (label, w) in self.app.webview_windows() {
+            exclude_from_capture(&w, hide && (!exposed || label == POINTER_WINDOW));
         }
+    }
+
+    /// Host: does `peer` see and use PeerDesk itself? Never while incognito,
+    /// where nobody gets in unasked either.
+    fn shows_peerdesk_to(&self, peer: &str) -> bool {
+        !self.is_incognito() && self.settings.lock().unwrap().shows_peerdesk_to(peer)
+    }
+
+    /// The connected device sees and may use PeerDesk here: it must not
+    /// give or widen unattended access meanwhile, so neither may anyone.
+    pub fn exposed(&self) -> bool {
+        self.active()
+            .is_ok_and(|a| a.role == Role::Host && a.exposed.load(Ordering::Relaxed))
+    }
+
+    /// Settings or the device list changed: show PeerDesk to the connected
+    /// device, or hide it again, at once.
+    pub fn refresh_exposure(&self) {
+        let Ok(a) = self.active() else { return };
+        if a.role != Role::Host {
+            return;
+        }
+        let on = self.shows_peerdesk_to(&a.session.peer().to_string());
+        if a.exposed.swap(on, Ordering::Relaxed) == on || !self.is_current(&a) {
+            return;
+        }
+        tracing::info!(
+            "PeerDesk {} the viewer",
+            if on { "shown to" } else { "hidden from" }
+        );
+        self.hide_from_capture(true);
+        self.emit("exposed", on);
     }
 
     /// The small always-on-top bar: who is connected, live permission
@@ -1143,7 +1189,7 @@ impl Core {
             b = b.position(x, y);
         }
         match b.build() {
-            Ok(win) => exclude_from_capture(&win, true),
+            Ok(win) => exclude_from_capture(&win, !self.exposed()),
             Err(e) => tracing::warn!("host bar: {e}"),
         }
     }
@@ -2016,7 +2062,9 @@ impl Active {
                 Err(e) => return tracing::warn!("remote input unavailable: {e:#}"),
             }
         }
-        if let Err(e) = guard.as_mut().expect("set above").apply(ev) {
+        let injector = guard.as_mut().expect("set above");
+        injector.set_reach_own_windows(self.exposed.load(Ordering::Relaxed));
+        if let Err(e) = injector.apply(ev) {
             tracing::debug!("input: {e:#}");
         }
     }
