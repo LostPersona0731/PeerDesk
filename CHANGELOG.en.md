@@ -5,6 +5,10 @@ it speaks English; CHANGELOG.md has the Turkish ones. Keep both files in step:
 same versions, same items (a test checks the count), one sentence per item,
 starting with `- `.
 
+## 0.8.3
+
+- Fixed PeerDesk freezing on the sharing side in 0.8.2 as soon as somebody connected.
+
 ## 0.8.2
 
 - Devices you gave unattended access can now also see and use PeerDesk if you let them (Settings > Security > Unattended access); while such a device is connected, unattended access cannot be given or widened.

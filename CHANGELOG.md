@@ -6,6 +6,10 @@ başlasın. İngilizce arayüz ve GitHub sürüm sayfaları İngilizce notları
 CHANGELOG.en.md'den alır; iki dosyayı birlikte güncelle (aynı sürümler, aynı
 sayıda madde; bir test bunu denetler).
 
+## 0.8.3
+
+- 0.8.2'de biri bağlanınca paylaşan tarafta PeerDesk'in donması düzeltildi.
+
 ## 0.8.2
 
 - Onaysız erişim verdiğin cihazlar istersen PeerDesk'i de görüp kullanabilir (Ayarlar > Güvenlik > Gözetimsiz erişim); o cihaz bağlıyken onaysız erişim verilemez ya da genişletilemez.
