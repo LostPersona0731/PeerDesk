@@ -40,8 +40,6 @@ interface Settings {
   port: number;
   restricted: boolean;
   unattended: boolean;
-  /** Devices with unattended access may see and use PeerDesk too. */
-  show_to_unattended: boolean;
   close_to_tray: boolean;
   use_system_name: boolean;
   device_name: string;
@@ -208,8 +206,6 @@ let netError: NetError | null = null;
 /** Incognito mode's made-up name; null when it is off. */
 let incognito: string | null = null;
 let session: SessionInfo | null = null;
-/** A device connected here sees and may use PeerDesk (see `set.uaLocked`). */
-let exposed = false;
 let screen: ScreenInfo | null = null;
 let stats: HostStats | null = null;
 const viewer = new Viewer($<HTMLCanvasElement>("#screen"));
@@ -569,19 +565,14 @@ function fillUnattended(p: Permissions | null) {
 }
 function syncUnattendedBox() {
   const on = input("#d-ua").checked;
-  $("#d-ua-perms").classList.toggle("disabled", !on || exposed);
-  // While a device that may use PeerDesk is connected, access can only be
-  // taken away (the backend refuses more).
-  input("#d-ua").disabled = exposed && !on;
-  for (const b of uaBoxes()) b.disabled = !on || exposed;
+  $("#d-ua-perms").classList.toggle("disabled", !on);
+  for (const b of uaBoxes()) b.disabled = !on;
   $("#d-ua-note").textContent = t(
-    exposed
-      ? "set.uaLocked"
-      : !on
-        ? "dev.uaOff"
-        : settings.unattended
-          ? "dev.uaOn"
-          : "dev.uaMasterOff",
+    !on
+      ? "dev.uaOff"
+      : settings.unattended
+        ? "dev.uaOn"
+        : "dev.uaMasterOff",
   );
 }
 input("#d-ua").onchange = syncUnattendedBox;
@@ -619,16 +610,6 @@ function renderUnattendedList() {
   }
 }
 
-function renderExposed() {
-  if (!settings) return;
-  input("#s-unattended").disabled = exposed && !settings.unattended;
-  $("#s-ua-locked").hidden = !exposed;
-  syncUnattendedBox();
-}
-listen<boolean>("exposed", ({ payload }) => {
-  exposed = payload;
-  renderExposed();
-});
 listen<string>("unattended-session", ({ payload }) => {
   toast(t("dev.connectedUnattended", { name: nameOf(payload) }), 6000);
 });
@@ -703,12 +684,11 @@ input("#peer-id").onkeydown = (e) => {
 async function saveSettings(change: Partial<Settings>) {
   const next = { ...settings, ...change };
   try {
-    const deferred = await invoke<boolean>("save_settings", { settings: next });
+    await invoke("save_settings", { settings: next });
     settings = next;
     $("#s-error").hidden = true;
     renderPrivacy();
     renderPort();
-    if (deferred) toast(t("set.deferred"));
   } catch (e) {
     $("#s-error").textContent = String(e);
     $("#s-error").hidden = false;
@@ -758,11 +738,9 @@ function fillSettings() {
   input("#s-log").checked = settings.log_to_file;
   input("#s-restricted").checked = settings.restricted;
   input("#s-unattended").checked = settings.unattended;
-  input("#s-show-ua").checked = settings.show_to_unattended;
   input("#s-tray").checked = settings.close_to_tray;
   input("#s-auto-update").checked = settings.auto_update;
   renderUnattendedList();
-  renderExposed();
   input("#s-private").checked = settings.private_mode;
   input("#s-relay").value = settings.relay_url;
   input("#s-port").value = settings.port ? String(settings.port) : "";
@@ -825,20 +803,11 @@ input("#s-unattended").onchange = async () => {
 
 const bindSwitch = (
   sel: string,
-  key:
-    | "restricted"
-    | "show_to_unattended"
-    | "private_mode"
-    | "prefer_gpu"
-    | "audio"
-    | "close_to_tray"
-    | "auto_update"
-    | "log_to_file",
+  key: "restricted" | "private_mode" | "prefer_gpu" | "audio" | "close_to_tray" | "auto_update" | "log_to_file",
 ) => {
   input(sel).onchange = () => saveSettings({ [key]: input(sel).checked });
 };
 bindSwitch("#s-restricted", "restricted");
-bindSwitch("#s-show-ua", "show_to_unattended");
 bindSwitch("#s-tray", "close_to_tray");
 bindSwitch("#s-auto-update", "auto_update");
 bindSwitch("#s-private", "private_mode");
@@ -1069,59 +1038,16 @@ function askName() {
 
 // ----- incoming requests -----
 
-type Incoming = { request_id: number; peer: string; name: string | null; requested: Permissions };
-
-// Requests are asked about one at a time: one that arrives while another is
-// shown waits its turn. (It used to take the dialog over, so "Accept" could
-// let in a device other than the one the person had read about.)
-const requests: Incoming[] = [];
-/** Set during the short pause between two requests. */
-let requestGap: number | undefined;
-
-function renderRequestQueue() {
-  const n = requests.length - 1;
-  const queued = $("#in-queue");
-  queued.hidden = n < 1;
-  queued.textContent = n < 1 ? "" : t("req.queued", { n });
-}
-
-/** Request `id` was answered or withdrawn. */
-function dropRequest(id: number) {
-  const i = requests.findIndex((r) => r.request_id === id);
-  if (i < 0) return;
-  requests.splice(i, 1);
-  // One that waited behind: only the count changes.
-  if (i > 0) return renderRequestQueue();
-  // The one shown: the dialog closes, and the next comes after a short pause,
-  // so that a click meant for this one cannot answer that one.
-  $<HTMLDialogElement>("#incoming-dlg").close();
-  clearTimeout(requestGap);
-  requestGap = window.setTimeout(() => {
-    requestGap = undefined;
-    void showRequest();
-  }, 400);
-}
-
 listen<number>("incoming-cancelled", ({ payload }) => {
-  // Said only about the request the person is looking at. One that waited
-  // behind it, or is turned down because a session began, just leaves.
   const dlg = $<HTMLDialogElement>("#incoming-dlg");
-  const shown = dlg.open && dlg.dataset.id === String(payload);
-  dropRequest(payload);
-  if (shown) toast(t("req.withdrawn"));
+  if (dlg.open && dlg.dataset.id === String(payload)) {
+    dlg.close();
+    toast(t("req.withdrawn"));
+  }
 });
 
-listen<Incoming>("incoming", ({ payload }) => {
-  requests.push(payload);
-  if (requests.length > 1) renderRequestQueue();
-  else void showRequest();
-});
-
-/** Ask about the oldest request (if any, and not during the pause). */
-async function showRequest() {
+listen<{ request_id: number; peer: string; name: string | null; requested: Permissions }>("incoming", async ({ payload }) => {
   const dlg = $<HTMLDialogElement>("#incoming-dlg");
-  const payload = requests[0];
-  if (!payload || requestGap !== undefined) return;
   dlg.dataset.id = String(payload.request_id);
   const known = deviceOf(payload.peer);
   const named = known?.name || payload.name || known?.remote_name;
@@ -1132,7 +1058,6 @@ async function showRequest() {
     known?.last_seen ? "req.known" : known ? "req.onList" : "req.firstTime",
   );
   $("#in-known").classList.toggle("new", !known);
-  renderRequestQueue();
   const tiles = [...dlg.querySelectorAll<HTMLButtonElement>(".tile")];
   for (const t of tiles) {
     const k = t.dataset.perm as keyof Permissions;
@@ -1141,7 +1066,7 @@ async function showRequest() {
     t.onclick = () => t.setAttribute("aria-pressed", String(t.getAttribute("aria-pressed") !== "true"));
   }
   const answer = async (accept: boolean) => {
-    // Read the tiles before the dialog goes away.
+    dlg.close();
     let grant: Permissions | null = null;
     if (accept) {
       // Seeing the screen is the point of connecting: always granted.
@@ -1150,7 +1075,6 @@ async function showRequest() {
         grant[t.dataset.perm as keyof Permissions] = !t.disabled && t.getAttribute("aria-pressed") === "true";
       }
     }
-    dropRequest(payload.request_id);
     try {
       await invoke("respond_incoming", { requestId: payload.request_id, grant });
     } catch (e) {
@@ -1163,7 +1087,7 @@ async function showRequest() {
     e.preventDefault();
     answer(false);
   };
-  if (!dlg.open) dlg.showModal();
+  dlg.showModal();
   $("#in-accept").focus();
   try {
     await win.unminimize();
@@ -1172,7 +1096,7 @@ async function showRequest() {
   } catch {
     /* not fatal */
   }
-}
+});
 
 // ----- session -----
 
@@ -1894,8 +1818,6 @@ async function init() {
   $("#greeting").textContent = greeting();
   app = await invoke<AppInfo>("app_info");
   settings = await invoke<Settings>("get_settings");
-  // A page loaded again while such a device is connected.
-  exposed = await invoke<boolean>("is_exposed");
   loadHistory();
   initHistory({
     nameOf,

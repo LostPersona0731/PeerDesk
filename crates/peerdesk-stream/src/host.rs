@@ -20,11 +20,6 @@ use tokio::sync::mpsc;
 
 use crate::{in_flight_limit, rate::RateController};
 
-/// Highest bitrate a viewer may ask for (kbit/s).
-const MAX_BITRATE_KBPS: u32 = 100_000;
-/// Key-frame requests closer together than this are dropped.
-const KEYFRAME_MIN_GAP: std::time::Duration = std::time::Duration::from_millis(500);
-
 #[derive(Default)]
 struct Flow {
     sent: u64,
@@ -35,48 +30,11 @@ struct Flow {
     rate: Option<RateController>,
 }
 
-/// Spaces out key frames made for a viewer's request.
-#[derive(Default)]
-struct KeyframeGap {
-    last: Option<Instant>,
-}
-
-impl KeyframeGap {
-    /// `true` (and the time is noted) when a key frame may be made now.
-    fn due(&mut self, now: Instant) -> bool {
-        if self
-            .last
-            .is_some_and(|t| now.duration_since(t) < KEYFRAME_MIN_GAP)
-        {
-            return false;
-        }
-        self.last = Some(now);
-        true
-    }
-}
-
-impl Flow {
-    /// Record an acknowledgement. Frame numbers start at 1 and `sent` is the
-    /// number of the last frame handed out, so anything above it was never
-    /// sent: a viewer could otherwise acknowledge `u64::MAX` and switch the
-    /// in-flight limit off. Returns `false` (and changes nothing) for those.
-    fn acknowledge(&mut self, seq: u64) -> bool {
-        if seq > self.sent {
-            return false;
-        }
-        self.acked = self.acked.max(seq);
-        true
-    }
-}
-
 struct Shared {
     flow: Mutex<Flow>,
     flow_cond: Condvar,
     stop: AtomicBool,
     keyframe: AtomicBool,
-    /// A viewer asked for a key frame. Served by the encoder once
-    /// [`KEYFRAME_MIN_GAP`] has passed since the last such one.
-    keyframe_asked: AtomicBool,
     /// Bitrate the adaptive controller wants; the encoder thread applies it.
     target_kbps: AtomicU32,
     /// The running capture; the encoder thread moves it to another monitor
@@ -125,7 +83,6 @@ impl ScreenHost {
             flow_cond: Condvar::new(),
             stop: AtomicBool::new(false),
             keyframe: AtomicBool::new(false),
-            keyframe_asked: AtomicBool::new(false),
             target_kbps: AtomicU32::new(0),
             capture: Mutex::new(Capture {
                 capturer: Some(capturer),
@@ -228,9 +185,7 @@ impl ScreenHost {
     pub fn on_ack(&self, seq: u64) {
         let now = Instant::now();
         let mut flow = self.shared.flow.lock().unwrap();
-        if !flow.acknowledge(seq) {
-            return;
-        }
+        flow.acked = flow.acked.max(seq);
         while flow.pending.front().is_some_and(|p| p.0 <= seq) {
             let (_, sent_at, bytes, keyframe) = flow.pending.pop_front().expect("checked");
             if let Some(rate) = flow.rate.as_mut()
@@ -259,7 +214,7 @@ impl ScreenHost {
     }
 
     pub fn request_keyframe(&self) {
-        self.shared.keyframe_asked.store(true, Ordering::Relaxed);
+        self.shared.keyframe.store(true, Ordering::Relaxed);
     }
 
     pub fn stop(mut self) {
@@ -403,7 +358,6 @@ fn encode_loop(
     let mut encoder: Option<Box<dyn Encoder>> = None;
     let mut info: Option<ScreenInfo> = None;
     let mut watch = Watch::new();
-    let mut kf_gap = KeyframeGap::default();
     let mut tell = false;
     let mut scaler = Scaler::new();
     let started = Instant::now();
@@ -441,7 +395,7 @@ fn encode_loop(
             let bitrate_kbps = if req.bitrate_kbps == 0 {
                 default_bitrate_kbps(w, h, fps)
             } else {
-                req.bitrate_kbps.min(MAX_BITRATE_KBPS)
+                req.bitrate_kbps
             };
             let cfg = EncoderConfig {
                 width: w,
@@ -486,13 +440,7 @@ fn encode_loop(
                 ..info.clone()
             }));
         }
-        // The host's own request is served at once; a viewer's waits out the gap.
-        let viewer_due =
-            shared.keyframe_asked.load(Ordering::Relaxed) && kf_gap.due(Instant::now());
-        if viewer_due {
-            shared.keyframe_asked.store(false, Ordering::Relaxed);
-        }
-        if shared.keyframe.swap(false, Ordering::Relaxed) || viewer_due {
+        if shared.keyframe.swap(false, Ordering::Relaxed) {
             enc.request_keyframe();
         }
         let target = shared.target_kbps.load(Ordering::Relaxed);
@@ -556,34 +504,4 @@ fn create_encoder(
         Box::new(OpenH264Encoder::new(cfg)?),
         "openh264 (CPU)".to_owned(),
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn acks_for_unsent_frames_are_ignored() {
-        let mut flow = Flow {
-            sent: 3,
-            ..Default::default()
-        };
-        assert!(!flow.acknowledge(u64::MAX));
-        assert!(!flow.acknowledge(4));
-        assert_eq!(flow.acked, 0);
-        assert!(flow.acknowledge(3));
-        assert_eq!(flow.acked, 3);
-        // An older acknowledgement never moves the counter back.
-        assert!(flow.acknowledge(1));
-        assert_eq!(flow.acked, 3);
-    }
-
-    #[test]
-    fn keyframe_requests_wait_for_the_gap() {
-        let mut gap = KeyframeGap::default();
-        let t = Instant::now();
-        assert!(gap.due(t));
-        assert!(!gap.due(t + KEYFRAME_MIN_GAP / 2));
-        assert!(gap.due(t + KEYFRAME_MIN_GAP));
-    }
 }

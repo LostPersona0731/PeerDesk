@@ -32,7 +32,6 @@ impl Injector {
     pub fn apply(&mut self, _ev: InputEvent) -> anyhow::Result<()> {
         Ok(())
     }
-    pub fn set_reach_own_windows(&mut self, _on: bool) {}
 }
 
 #[cfg(not(windows))]

@@ -5,17 +5,10 @@ it speaks English; CHANGELOG.md has the Turkish ones. Keep both files in step:
 same versions, same items (a test checks the count), one sentence per item,
 starting with `- `.
 
-## 0.8.3
+## 0.9.0
 
-- Fixed PeerDesk freezing on the sharing side in 0.8.2 as soon as somebody connected.
-
-## 0.8.2
-
-- Devices you gave unattended access can now also see and use PeerDesk if you let them (Settings > Security > Unattended access); while such a device is connected, unattended access cannot be given or widened.
-- Connection requests are now asked about one at a time; a second request no longer replaces the one in an open approval window.
-- A flood of requests from unknown devices no longer keeps the devices on your list from connecting.
-- Received files are checked against the names and sizes that were offered; a file that does not match is not saved.
-- Network settings changed during a connection are applied when it ends.
+- We are sorry for the problems in 0.8.2 and 0.8.3 (including a freeze when someone connected); the changes in those versions were rolled back.
+- PeerDesk is back to how it worked in 0.8.1; we will bring the rolled-back improvements back once they have been tested thoroughly.
 
 ## 0.8.1
 

@@ -69,14 +69,13 @@ Ağ katmanı: **Iroh 1.5** (QUIC, hole punching, Node ID = public key).
 1. **Kapı (doorbell)**: kalıcı kimlik anahtarı, **sadece relay** (IP transport'u yok), ALPN `peerdesk/2`. Bağlantı isteği (`Hello`), izin listesi kontrolü ve onay buradan geçer. Karşı taraf ID'yi bilse bile IP öğrenemez.
 2. **Oturum (session)**: her açılışta yeni anahtar, ALPN `peerdesk-session/2`. Onaydan sonra adresi tek kullanımlık bir `SessionTicket` ile verilir, izleyen `Join` ile bağlanır. Görüntü, kontrol, ses ve dosyalar buradan, mümkünse doğrudan P2P akar. `private_mode` açıkken bu da relay-only.
 
-Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışır. Alınan her aktarım kendi deposuna iner (`blobs-recv/<kök hash>`); dosyalar yazılınca depo silinir, böylece İndirilenler'deki dosya taşınsa ya da silinse de aynı içerik yeniden alınabilir. Yarıda kalan aktarımların en yeni üçü, kaldığı yerden devam edebilmek için bir hafta tutulur (yeniden başlatmadan sonra da). `blobs` deposu yalnızca kendi tekliflerimizi sunar ve her açılışta boş başlar.
+Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışır.
 
 ### Varsayılan altyapı
 
 - n0'ın ücretsiz public relay ve discovery sunucuları. İçeriği göremezler, sadece meta veri (IP, Node ID, zaman).
 - Kendi relay: Ayarlar → Ağ → özel relay adresi (`iroh-relay`). Kod değişmez.
 - Bağlantı portu: Ayarlar → Güvenlik → Ağ → Bağlantı portu (CLI: `--port`). Boşken oturum uç noktası her açılışta rastgele boş bir UDP portu alır. Sabit port (1024–65535) IPv4'te ve olabiliyorsa IPv6'da açılır; modemde yönlendirmek ya da güvenlik duvarına kural yazmak için. Port doluysa PeerDesk çevrimdışı kalır ve nedenini ana ekrandaki durum düğmesinde ve port satırının altında yazar (`PortInUse` → `node-error` olayı / `node_error` komutu). Az önce kapanan kendi düğümümüz portu bir an daha tutar, bu yüzden bağlamadan önce 2 sn beklenir. Ağ aynı anda tek kez başlatılır (`Core::starting`); yoksa art arda kaydedilen iki ayar aynı port için yarışır. Kapının portu yoktur (sadece relay); gizli modda port kullanılmaz.
-- Ağ ayarları (IP gizleme, aktarıcı adresi, bağlantı portu, yükleme sınırı) düğümü yeniden başlatır. Oturum sürerken değişen ayar kaydedilir, düğüm oturum bitince yeniden başlar (`restart_due`); ayarlar sayfası bunu bir bildirimle söyler.
 - n0 relay'leri yavaş (testte ~1 Mbit/s): relay üzerinden görüntü düşük kalitede akar.
 
 ### Bağlantı sırası
@@ -114,7 +113,7 @@ Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışı
 - Kimlik anahtarı Windows'ta **DPAPI** ile şifreli (`%APPDATA%\PeerDesk\identity.key`).
 - **Onay penceresi** her bağlantıda zorunlu. Ekran görme her zaman verilir; fare/klavye, dosya, pano, ses ayrı ayrı seçilir.
 - **Paylaşan taraf her şeyi yönetir**: izinler bağlantı süresince küçük çubuktan değiştirilir ve hemen uygulanır. Kontrol kapanınca injector bırakılır (basılı tuşlar serbest kalır), ses paketleri gönderilmez, pano eşitlemesi durur, dosya teklifleri reddedilir. İzleyen taraf izin değiştiremez, sadece durumu görür.
-- **PeerDesk penceresi korunur**: paylaşan tarafta oturum boyunca `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` ile pencere görüntüden çıkarılır. `peerdesk-input` Injector, bu sürecin penceresi üzerindeki tıklama/tekerleği, odak ondayken tuşları ve basılı düğmeyle pencereye sürüklemeyi (dosya bırakıp dışarı gönderme) atar. İstisna: `show_to_unattended` açıkken gözetimsiz erişimli cihaz (bkz. Yapılacaklar 11).
+- **PeerDesk penceresi korunur**: paylaşan tarafta oturum boyunca `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` ile pencere görüntüden çıkarılır. `peerdesk-input` Injector, bu sürecin penceresi üzerindeki tıklama/tekerleği, odak ondayken tuşları ve basılı düğmeyle pencereye sürüklemeyi (dosya bırakıp dışarı gönderme) atar.
 - **İmleç**: izleyen kontrol ederken WGC imleç çizmez (iki imleç görünmesin); izin değişince yakalama aynı kare yuvasına yeniden başlatılır (`Capturer::restart`). İzleyen kontrolsüzken onun faresi paylaşan tarafta `pointer` penceresiyle çizilir (tıklama geçirir, yakalamadan hariç).
 - **Paylaşanın önceliği**: `peerdesk_input::LocalMouseWatch` (WH_MOUSE_LL kancası, `LLMHF_INJECTED` olmayan olaylar) paylaşanın fare kullanımını izler; son 1,5 sn içinde kullandıysa `Injector` uzaktan girdiyi atar (sadece bırakmalar geçer), izleyene `HostBusy` gider.
 - Paylaşanın bütün PeerDesk pencereleri (ana, `hostbar`, `pointer`) oturum boyunca yakalamadan hariçtir.
@@ -122,12 +121,9 @@ Dosya aktarımı aynı oturum uç noktasında `iroh-blobs` ALPN'i ile çalışı
 - **Gözetimsiz erişim** (0.6.0): `Settings.unattended` ana anahtarı açıksa ve `Device.unattended = Some(izinler)` ise istek onay penceresine gitmeden kabul edilir; verilen izin `intersect(izinler, istenen)`. Kimlik doğrulama iroh anahtarıyla (ID = açık anahtar), parola yok, protokol değişmedi. İzin verilen cihaz sabitlenir (geçmişten düşmez); listeden silinince izin de gider. Bağlantı açılınca `unattended-session` olayı ile bildirim çıkar, host çubuğu her zamanki gibi açılır.
 - **Kısıtlı istek modu** (onaydan önce, isteğe bağlı): sadece `devices` listesindeki ID'ler onay penceresine ulaşır, diğerleri `NotAllowed` ile otomatik reddedilir. Liste değişince (bağlantı, silme, ekleme) izin listesi güncellenir. Parola 0.4.0'da kaldırıldı.
 - **ID yenileme**: `identity::regenerate`, düğüm yeniden başlar; eski anahtar silindiği için eski ID'ye hiçbir yoldan ulaşılamaz.
-- **Deneme sınırı**: aynı ID dakikada 5 istek; listede olmayan cihazlar hep birlikte dakikada 30. `devices` listesindeki cihazlar ortak sınıra sayılmaz, yabancılar onları kilitleyemez (`Security::set_known`).
-- **Bekleyen istekler**: onay penceresi istekleri birer birer sorar; ikinci istek açık pencerenin üstüne yazmaz, sırada bekler. Listede olmayan cihazlardan en çok 8 istek bekler (`MAX_WAITING_STRANGERS`), bir cihazın yeni isteği eskisinin yerini alır, cevaplanmayan istek isteyenin bekleme süresinden 5 sn sonra düşer (`APPROVAL_TIMEOUT` + 5 sn, geçmişe cevapsız olarak yazılır). Oturum başlayınca bekleyen diğer istekler reddedilir.
-- **Dosya teklifleri**: en çok 16 teklif bekler (`MAX_WAITING_OFFERS`). Boş, toplamı tutmayan, bekleyen bir id'yi yineleyen ya da kaydedilmeyecek bir ad taşıyan teklif sorulmadan reddedilir (`check_offer`). Adlarda gizli yön ve sıfır genişlik işaretleri, 255 UTF-16 biriminden uzun parça, 32'den derin yol ve 1024 karakterden uzun ad kabul edilmez (`sanitize_relative`). İndirme teklif edilen boyutu aşınca kesilir (`Transfer::download_limit`); gelen dosyaların adları ve boyutları teklifle birebir aynı değilse hiçbir şey yazılmaz (`check_offered`); dosya izni indirme sırasında kapatıldıysa da yazılmaz.
-- **Akış**: gönderilmemiş karelerin onayı yok sayılır, istenen bit hızı en çok 100 Mbit/sn'dir, izleyenin anahtar kare isteği en sık 500 ms'de bir karşılanır (istek düşmez, bekler).
+- **Deneme sınırı**: aynı ID dakikada 5 istek, herkes birlikte dakikada 30.
 - **IP hiçbir zaman arayüzde gösterilmez**, her yerde sadece ID görünür (kesin kural).
-- Onay varsayılan: her istek onay penceresine gelir. İstisna yalnız gözetimsiz erişim verilen cihazlar (yukarıda).
+- Güvenilir ID listesi yok (karar: herkes her seferinde onaylanır).
 
 ---
 
@@ -324,22 +320,6 @@ cargo build --release -p peerdesk-cli                   # target/release/peerdes
    - **Sonra host:** Wayland'de yakalama `xdg-desktop-portal` ScreenCast + PipeWire (her oturumda portal onayı), X11'de XShm/XComposite. Kodlama: VA-API / NVENC, yoksa openh264. Girdi: Wayland'de portal RemoteDesktop (veya `uinput`, yetki ister), X11'de XTest. Sistem sesi: PipeWire monitor kaynağı.
    - **Dağıtım:** AppImage + `.deb` (tauri-action destekler), Tauri updater AppImage'i günceller. CI'ya `ubuntu-latest` derleme ve sürüm işi.
    - **Riskler:** Wayland/X11 ve masaüstü ortamı (GNOME, KDE) farkları; portal onayı gözetimsiz erişimi zorlaştırır.
-
-11. ~~**Kendi iki bilgisayarı arasında: bağlanan PeerDesk'i görebilsin ve kontrol edebilsin.**~~ 0.8.2'de yapıldı. Kullanıcı geri bildirimi: insanlar PeerDesk'i kendi iki bilgisayarı arasında kullanıyor, bağlanılan cihazdaki PeerDesk penceresinin yayında gizlenmesini ve tıklanamamasını istemiyor.
-   - **Karar:** yalnız gözetimsiz erişim verilmiş cihaz görür ve kullanır; her şeyi yapabilir, tek istisna onaysız erişimi vermek ya da genişletmek.
-   - **Ayar (bağlanılan cihaz):** Ayarlar > Güvenlik > Gözetimsiz erişim altında "Bu cihazlar PeerDesk'i de görüp kullanabilsin" (`Settings::show_to_unattended`, varsayılan kapalı). Protokol değişmedi. Gizli modda hiç uygulanmaz (orada onaysız giriş de yok).
-   - **Nasıl:** `Active::exposed` oturum başında `Settings::shows_peerdesk_to(peer)` ile (ayar açık + gözetimsiz erişim ana anahtarı açık + cihazın erişimi var). Açıkken `hide_from_capture` imleç penceresi dışında hiçbir pencereyi yakalamadan çıkarmaz, host çubuğu da görünür; `Injector::set_reach_own_windows(true)` kendi penceresi kontrollerini atlar. Ayar, ana anahtar ya da cihazın erişimi oturum sırasında değişirse `Core::refresh_exposure` anında gösterir/gizler, arayüze `exposed` olayı gider.
-   - **Koruma:** `exposed` iken `save_settings` ana anahtarı kapalıdan açığa çeviremez, `set_unattended` erişim veremez ya da izin ekleyemez (`Settings::widens_unattended`); almak/kapatmak serbest. Kuralı yerinde olan kişi için de geçerli (hangi tıklamanın uzaktan geldiğini ayırmaya çalışmıyoruz); arayüz bu denetimleri kilitler ve nedenini yazar (`set.uaLocked`). Ana anahtar kapatılırsa ya da cihazın erişimi alınırsa PeerDesk o an yeniden gizlenir, yani uzaktan geri açılamaz.
-   - **Elle doğrulanacak:** ayar kapalıyken eski davranış; açıkken onaysız cihaz PeerDesk'i görür, tıklar, yazar, tepsi menüsünü kullanır; onaylı (onaysız erişimi olmayan) cihaz görmez; oturum içinde ayarı/ana anahtarı kapatınca anında gizlenir; kilitli denetimler ve arka uç reddi.
-
-12. **Parola ile onaysız bağlanma (gözetimsiz erişime ek). Ertelendi (kullanıcı kararı).** Bugün onaysız bağlanma yalnız önceden seçilmiş cihazlara (cihaz anahtarıyla, parolasız); yeni cihazdan ilk bağlantı hep onay ister. Kullanıcı isteği: bağlanılan cihaz ikisinden birini ya da ikisini seçebilsin.
-   - **Ayar (bağlanılan cihaz, Ayarlar > Güvenlik):** "Seçtiğim cihazlar onaysız bağlanabilsin" (bugünkü, parolasız) ve yeni "Parolayı bilen onaysız bağlanabilsin". İkisi de varsayılan kapalı. Parolayla gelenlere verilecek izinler ayrı seçilir (gözetimsiz erişimdeki gibi).
-   - **Parola:** en az 8 karakter; düz metin saklanmaz, Argon2id özeti DPAPI ile şifreli dosyada. Unutulursa yenisi konur. Parola değişince ya da kapatılınca o an bağlı oturum etkilenmez.
-   - **Bağlanan taraf:** host `PasswordRequired` dönerse parola kutusu açılır; "Onay iste" seçeneği de durur (parolasız istek eskisi gibi onaya gider). Yanlışsa `WrongPassword`. Parola geçmişe kaydedilmez.
-   - **Protokol:** `Hello`'ya parola alanı, `PROTOCOL_VERSION` artar. Parola QUIC/TLS içinde, ID'si doğrulanmış host'a gider (araya kimse giremez). `RejectReason::{WrongPassword, PasswordRequired}` zaten duruyor, yeniden kullanılır. Eski host'a parola gönderilmez.
-   - **Tahmin koruması:** bugünkü sınır (aynı ID dakikada 5, toplam 30) yetmez, saldırgan sınırsız yeni ID üretebilir. Ek: toplam 5 yanlış parola = parolayla giriş 5 dk kapalı (her seferinde süre artar), host'a bildirim. Parolayla gelen bağlantıda bildirim + host çubuğu her zamanki gibi.
-   - **Sonra hatırlama:** parolayla bağlanan cihaza host, cihaz düzenleme penceresindeki mevcut "Onaysız bağlanabilsin" ile parolasız erişim verebilir.
-   - **Doğrulama:** doğru/yanlış/boş parola; kilitlenme ve süresi; ayar kapalıyken parola gönderen istek onaya düşer; eski sürümle bağlantı; parola dosyası başka Windows kullanıcısında okunamaz.
 
 ### Bilinen eksikler / sıradaki küçük işler
 

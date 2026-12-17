@@ -119,19 +119,13 @@ fn get_settings(core: State<'_, Arc<Core>>) -> Settings {
     core.settings.lock().unwrap().clone()
 }
 
-/// Save settings; restarts the network when a network option changed. The
-/// answer is true when that restart had to wait for the running session to end.
+/// Save settings; restarts the network when a network option changed.
 #[tauri::command]
-async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Settings) -> R<bool> {
+async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Settings) -> R<()> {
     settings.validate().map_err(err)?;
-    let log = settings.log_to_file;
-    // Asked before the settings lock (it takes the session's).
-    let exposed = core.exposed();
+    logfile::enable(settings.log_to_file);
     let (restart, language, auto_update, wallpaper) = {
         let mut cur = core.settings.lock().unwrap();
-        if exposed && settings.unattended && !cur.unattended {
-            return Err(UNATTENDED_LOCKED.into());
-        }
         let restart = cur.relay_url != settings.relay_url
             || cur.private_mode != settings.private_mode
             || cur.port != settings.port
@@ -149,9 +143,6 @@ async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Set
         cur.save().map_err(err)?;
         (restart, language, auto_update, wallpaper)
     };
-    logfile::enable(log);
-    // Its switch or unattended access may have changed.
-    core.refresh_exposure();
     if auto_update {
         app.state::<Arc<AutoUpdate>>().wake();
     }
@@ -168,12 +159,6 @@ async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Set
         }
         let _ = app.emit("language", i18n::current().code());
     }
-    // Flagged before looking at the session, so that one ending right now
-    // still sees it (start_node clears it again).
-    if restart {
-        core.defer_restart();
-    }
-    let mut deferred = false;
     if restart && core.active().is_err() {
         if let Err(e) = core.start_node().await {
             // Saved all the same: a taken port keeps the network offline, and
@@ -183,10 +168,9 @@ async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Set
             }
         }
     } else {
-        deferred = restart;
         core.sync_restricted().await;
     }
-    Ok(deferred)
+    Ok(())
 }
 
 /// Rename, pin or unpin a device (adds it if unknown).
@@ -216,32 +200,11 @@ fn set_unattended(
     id: String,
     permissions: Option<Permissions>,
 ) -> R<Vec<Device>> {
-    let exposed = core.exposed();
-    let devices = {
-        let mut s = core.settings.lock().unwrap();
-        if exposed && s.widens_unattended(&id, permissions) {
-            return Err(UNATTENDED_LOCKED.into());
-        }
-        s.set_unattended(&id, permissions).map_err(err)?;
-        s.save().map_err(err)?;
-        s.devices.clone()
-    };
-    core.refresh_exposure();
-    Ok(devices)
+    let mut s = core.settings.lock().unwrap();
+    s.set_unattended(&id, permissions).map_err(err)?;
+    s.save().map_err(err)?;
+    Ok(s.devices.clone())
 }
-
-/// The connected device sees and may use PeerDesk here (the `exposed`
-/// event tells when that changes).
-#[tauri::command]
-fn is_exposed(core: State<'_, Arc<Core>>) -> bool {
-    core.exposed()
-}
-
-/// While a device that may use PeerDesk here is connected, nobody gives or
-/// widens unattended access: it could do so for itself or another device of
-/// its owner's, and come back unasked. The UI keeps those controls shut then.
-const UNATTENDED_LOCKED: &str =
-    "unattended access cannot be given or widened while the connected device may use PeerDesk";
 
 #[tauri::command]
 async fn remove_device(core: State<'_, Arc<Core>>, id: String) -> R<Vec<Device>> {
@@ -253,7 +216,6 @@ async fn remove_device(core: State<'_, Arc<Core>>, id: String) -> R<Vec<Device>>
     };
     // Removed from the list = a stranger again in restricted mode.
     core.sync_restricted().await;
-    core.refresh_exposure();
     Ok(devices)
 }
 
@@ -584,7 +546,6 @@ pub fn run() {
             update_device,
             remove_device,
             set_unattended,
-            is_exposed,
             node_info,
             node_error,
             start_node,

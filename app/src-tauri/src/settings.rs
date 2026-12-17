@@ -49,11 +49,6 @@ pub struct Settings {
     pub restricted: bool,
     /// Master switch for unattended access (see `Device::unattended`).
     pub unattended: bool,
-    /// A device with unattended access sees PeerDesk's own windows in the
-    /// stream and may use them (one person between their own computers).
-    /// It still cannot give or widen unattended access while connected.
-    /// Off unless switched on.
-    pub show_to_unattended: bool,
     /// Closing the window keeps PeerDesk running in the notification area.
     pub close_to_tray: bool,
     /// Introduce ourselves with the Windows computer name.
@@ -106,7 +101,6 @@ impl Default for Settings {
             port: 0,
             restricted: false,
             unattended: false,
-            show_to_unattended: false,
             close_to_tray: true,
             use_system_name: true,
             device_name: String::new(),
@@ -284,29 +278,6 @@ impl Settings {
         Ok(())
     }
 
-    /// Would `allowed` give `id` unattended access it does not have now:
-    /// any at all, or a permission more?
-    pub fn widens_unattended(&self, id: &str, allowed: Option<Permissions>) -> bool {
-        let Some(new) = allowed else { return false };
-        let Some(old) = self
-            .devices
-            .iter()
-            .find(|d| d.id == id)
-            .and_then(|d| d.unattended)
-        else {
-            return true;
-        };
-        (new.control && !old.control)
-            || (new.file_transfer && !old.file_transfer)
-            || (new.clipboard && !old.clipboard)
-            || (new.audio && !old.audio)
-    }
-
-    /// Does `peer` see and use PeerDesk itself while connected here?
-    pub fn shows_peerdesk_to(&self, peer: &str) -> bool {
-        self.show_to_unattended && self.unattended_for(peer).is_some()
-    }
-
     /// What `peer` may do without approval, if unattended access is on and
     /// this device has it.
     pub fn unattended_for(&self, peer: &str) -> Option<Permissions> {
@@ -407,53 +378,6 @@ mod tests {
         assert!(s.unattended_for("friend").is_some());
         s.remove_device("friend");
         assert_eq!(s.unattended_for("friend"), None);
-    }
-
-    #[test]
-    fn showing_peerdesk_needs_unattended_access() {
-        let mut s = Settings::default();
-        s.touch_device("friend", None);
-        s.touch_device("other", None);
-        let p = Permissions {
-            control: true,
-            ..Permissions::default()
-        };
-        s.set_unattended("friend", Some(p)).unwrap();
-        s.unattended = true;
-        // Off by default, also in settings written before it.
-        assert!(!s.shows_peerdesk_to("friend"));
-        let old: Settings = serde_json::from_str(r#"{"unattended":true}"#).unwrap();
-        assert!(!old.show_to_unattended);
-        s.show_to_unattended = true;
-        assert!(s.shows_peerdesk_to("friend"));
-        // Only to devices let in unasked, and only while that is on.
-        assert!(!s.shows_peerdesk_to("other"));
-        s.unattended = false;
-        assert!(!s.shows_peerdesk_to("friend"));
-    }
-
-    #[test]
-    fn widening_unattended_access() {
-        let mut s = Settings::default();
-        s.touch_device("friend", None);
-        let control = Permissions {
-            control: true,
-            ..Permissions::default()
-        };
-        let files = Permissions {
-            file_transfer: true,
-            ..control
-        };
-        // Any access for a device without it widens; taking it away never does.
-        assert!(s.widens_unattended("friend", Some(control)));
-        assert!(s.widens_unattended("stranger", Some(control)));
-        assert!(!s.widens_unattended("friend", None));
-        s.set_unattended("friend", Some(files)).unwrap();
-        assert!(!s.widens_unattended("friend", Some(files)));
-        assert!(!s.widens_unattended("friend", Some(control)));
-        assert!(!s.widens_unattended("friend", None));
-        s.set_unattended("friend", Some(control)).unwrap();
-        assert!(s.widens_unattended("friend", Some(files)));
     }
 
     #[test]
