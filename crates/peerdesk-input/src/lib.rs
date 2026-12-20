@@ -13,7 +13,7 @@ pub use peerdesk_proto::{InputEvent, MouseButton};
 #[cfg(windows)]
 pub use windows::{
     Injector, KeyGrab, LOCAL_PRIORITY, LocalInputWatch, MonitorRect, enable_dpi_awareness,
-    local_input_active, monitor_rect,
+    local_input_active, monitor_rect, monitors,
 };
 
 /// Map a normalised `0.0..=1.0` coordinate to a pixel on a `size`-pixel axis.

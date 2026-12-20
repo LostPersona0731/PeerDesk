@@ -1,13 +1,12 @@
-// Small always-on-top bar on the shared side while someone is connected:
-// who it is, what they may do (switch live), chat, disconnect.
+// Small bar on the shared side while someone is connected: who it is, what they
+// may do (switch live), chat, disconnect. Above all windows while pinned.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ChatBox } from "./chat";
-import { initLang, pickLang, setLang, t, type Key } from "./i18n";
+import { initLang, pickLang, setLang, t, type Key, type Lang } from "./i18n";
 import { hydrateIcons } from "./icons";
-import { barName } from "./names";
 import { initTheme } from "./theme";
 
 initTheme();
@@ -25,6 +24,14 @@ interface SessionInfo {
   peer_name: string | null;
   granted: Permissions;
   requested: Permissions;
+  /** The viewer's PeerDesk knows how to swap sides. */
+  can_reverse: boolean;
+  monitor: MonitorPlace | null;
+}
+/** The monitor being watched; number 1 is the main one. */
+interface MonitorPlace {
+  number: number;
+  count: number;
 }
 
 const PERM_NAMES: Record<string, Key> = {
@@ -42,6 +49,23 @@ initLang();
 let session: SessionInfo | null = null;
 let watching = false;
 let local = false;
+/** Stays above other windows. Every connection starts that way (core.rs), so
+ * nobody is watched without seeing it. */
+let pinned = true;
+/** Waiting for the other side to agree to swap sides. */
+let asking = false;
+/** Shown in place of the state for a few seconds. */
+let notice = "";
+let noticeTimer = 0;
+function say(text: string) {
+  notice = text;
+  clearTimeout(noticeTimer);
+  noticeTimer = window.setTimeout(() => {
+    notice = "";
+    render();
+  }, 6000);
+  render();
+}
 
 function render() {
   if (!session) return;
@@ -61,17 +85,57 @@ function render() {
         : t("bar.off", { perm });
   }
   $("#hb-dot").classList.toggle("on", watching);
-  // Only the name is shown; the state is in the dot's tooltip.
-  $("#hb-dot").title = t(
-    local
-      ? "bar.youAreUsing"
-      : !watching
-        ? "bar.connected"
-        : session.granted.control
-          ? "bar.seesAndControls"
-          : "bar.sees",
+  // One short line for the state, the whole of it in the tooltip.
+  const controls = session.granted.control;
+  const status = t(
+    local ? "bar.sLocal" : !watching ? "bar.sConnected" : controls ? "bar.sControls" : "bar.sSees",
   );
+  $("#hb-status").textContent = notice || (asking ? t("home.waiting") : status);
+  $(".host-bar").dataset.state = local ? "local" : watching ? "watching" : "idle";
+  const full = t(
+    local ? "bar.youAreUsing" : !watching ? "bar.connected" : controls ? "bar.seesAndControls" : "bar.sees",
+  );
+  $("#hb-handle").title = [`${name || t("req.unnamed")}: ${full}`, notice, session.peer, t("bar.drag")]
+    .filter(Boolean)
+    .join("\n");
+  // Which monitor only matters when there is more than one.
+  const m = session.monitor;
+  const mon = $("#hb-monitor");
+  mon.hidden = !m || m.count < 2 || !!notice || asking;
+  mon.textContent = !m ? "" : m.number === 1 ? t("sess.mainScreen") : t("sess.screenN", { i: m.number });
+
+  const pin = $("#hb-pin");
+  pin.classList.toggle("active", pinned);
+  pin.setAttribute("aria-pressed", String(pinned));
+  pin.title = t(pinned ? "bar.pinned" : "bar.unpinned");
+
+  const rev = $("#hb-reverse") as HTMLButtonElement;
+  rev.classList.toggle("waiting", asking);
+  rev.classList.toggle("dim", !session.can_reverse);
+  rev.title = t(asking ? "home.waiting" : session.can_reverse ? "rev.button" : "rev.unsupported");
 }
+let name = "";
+
+$("#hb-reverse").onclick = async () => {
+  if (!session || asking) return;
+  if (!session.can_reverse) return say(t("rev.unsupported"));
+  asking = true;
+  render();
+  try {
+    await invoke("request_reverse");
+  } catch (e) {
+    asking = false;
+    say(t("rev.failed", { e: String(e) }));
+  }
+};
+listen("reverse-declined", () => {
+  asking = false;
+  say(t("rev.declined"));
+});
+listen<MonitorPlace>("host-monitor", ({ payload }) => {
+  if (session) session.monitor = payload;
+  render();
+});
 
 for (const el of document.querySelectorAll<HTMLButtonElement>("[data-hperm]")) {
   el.onclick = async () => {
@@ -87,6 +151,18 @@ for (const el of document.querySelectorAll<HTMLButtonElement>("[data-hperm]")) {
   };
 }
 $("#hb-disconnect").onclick = () => invoke("disconnect").catch(() => {});
+
+// Unpinned, other windows can cover the bar like any other one.
+$("#hb-pin").onclick = async () => {
+  const want = !pinned;
+  try {
+    await getCurrentWindow().setAlwaysOnTop(want);
+    pinned = want;
+  } catch (e) {
+    console.warn(e);
+  }
+  render();
+};
 
 // Like any app: down to its own taskbar button, back with a click there.
 $("#hb-hide").onclick = () => getCurrentWindow().minimize().catch((e) => console.warn(e));
@@ -133,7 +209,7 @@ listen<boolean>("local-priority", ({ payload }) => {
 });
 // Chosen in the main window's settings.
 listen<string>("language", ({ payload }) => {
-  setLang(payload === "en" ? "en" : "tr");
+  setLang(payload as Lang);
   render();
 });
 
@@ -146,10 +222,8 @@ async function init() {
   ]);
   setLang(pickLang(settings.language, app.system_lang));
   const d = settings.devices.find((d) => d.id === session!.peer);
-  const name = d?.name || session.peer_name || d?.remote_name || "";
-  $("#hb-peer").textContent = name ? barName(name) : session.peer.slice(0, 5) + "…";
-  $("#hb-peer").title = name ? `${name}
-${session.peer}` : session.peer;
+  name = d?.name || session.peer_name || d?.remote_name || "";
+  $("#hb-peer").textContent = name || session.peer.slice(0, 8) + "…";
   render();
   // Messages may have come before this window was listening.
   await chat.load();

@@ -1,6 +1,6 @@
 // PeerDesk site: small enhancements; the page works without them.
 (() => {
-  const RELEASES = "shadow-lo/PeerDesk-releases";
+  const RELEASES = "shadow-lo/PeerDesk";
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   // Sticky nav border once scrolled.
@@ -53,7 +53,7 @@
   loop(step);
   setTimeout(() => loop(mock, { placeholder: "Remote device ID", speed: 55 }), 1200);
 
-  // Latest version, date and size from the releases repository.
+  // Latest version, date and size from GitHub.
   const ver = document.getElementById("ver");
   fetch(`https://api.github.com/repos/${RELEASES}/releases/latest`, { headers: { Accept: "application/vnd.github+json" } })
     .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))

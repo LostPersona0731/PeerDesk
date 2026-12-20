@@ -173,6 +173,16 @@ impl Drop for Capturer {
     }
 }
 
+/// Index of the main screen among [`monitors`].
+pub fn primary_index() -> Option<usize> {
+    let main = Monitor::primary().ok()?.device_name().ok()?;
+    let list = Monitor::enumerate().ok()?;
+    let at = list
+        .iter()
+        .position(|m| m.device_name().is_ok_and(|d| d == main))?;
+    Some(at + 1)
+}
+
 pub fn monitors() -> Result<Vec<MonitorInfo>> {
     let list = Monitor::enumerate().map_err(|e| anyhow!("listing monitors: {e}"))?;
     Ok(list

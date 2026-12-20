@@ -104,12 +104,19 @@
               <p class="wait" id="connect-wait" hidden data-i18n="home.waiting"></p>
               <p class="error" id="connect-error" hidden></p>
               <div class="chips">
-                <button type="button" class="chip" id="chip-status"><i data-icon="globe" data-size="13"></i><span data-i18n="net.starting"></span></button>
-                <button type="button" class="chip" id="chip-e2e" data-i18n-title="home.whatIsIt"><i data-icon="shield" data-size="13"></i><span data-i18n="e2e.title"></span></button>
-                <button type="button" class="chip" id="chip-mode" data-i18n-title="home.routeHint"><i data-icon="zap" data-size="13"></i><span data-i18n="home.routeDirect"></span></button>
+                <button type="button" class="chip" id="chip-status"><i data-icon="globe" data-size="16"></i><span data-i18n="net.starting"></span></button>
+                <button type="button" class="chip trust" id="chip-e2e" data-i18n-title="home.whatIsIt"><i data-icon="shield" data-size="16"></i><span data-i18n="e2e.title"></span></button>
+                <button type="button" class="chip trust route" id="chip-mode" data-i18n-title="home.routeHint"><i data-icon="zap" data-size="16"></i><span data-i18n="home.routeDirect"></span></button>
               </div>
             </section>
 
+
+            <div class="no-ghost" id="lan-section" hidden>
+              <div class="section-head">
+                <h2 data-i18n="home.lan"></h2>
+              </div>
+              <div class="devices" id="lan-devices"></div>
+            </div>
 
             <div class="no-ghost">
               <div class="section-head">
@@ -139,9 +146,11 @@
             <span class="pill-rtt" id="v-rtt"></span>
           </div>
           <span class="pill-sep"></span>
-          <span class="pb status" id="v-control"><i data-icon="mouse" data-size="17"></i></span>
-          <span class="pb status" id="v-audio"><i data-icon="volume" data-size="17"></i></span>
-          <select class="pill-select" id="v-monitor" data-i18n-title="sess.screen"></select>
+          <div class="pill-lights">
+            <span class="pb status" id="v-control"><i data-icon="mouse" data-size="17"></i></span>
+            <span class="pb status" id="v-audio"><i data-icon="volume" data-size="17"></i></span>
+          </div>
+          <select class="pill-select which" id="v-monitor" data-i18n-title="sess.screen" hidden></select>
           <select class="pill-select" id="v-fit" data-i18n-title="sess.fit">
             <option value="fit" data-i18n="sess.fitFit"></option>
             <option value="stretch" data-i18n="sess.fitStretch"></option>
@@ -159,7 +168,7 @@
           <button class="pb" id="v-files" data-i18n-title="sess.files"><i data-icon="transfer" data-size="17"></i></button>
           <button class="pb" id="v-full" data-i18n-title="sess.fullScreen"><i data-icon="expand" data-size="17"></i></button>
           <button class="pb" id="v-hide" data-i18n-title="sess.hideBar"><i data-icon="hide-down" data-size="17"></i></button>
-          <button class="pb red" id="v-disconnect" data-i18n-title="common.disconnect"><i data-icon="power" data-size="17"></i></button>
+          <button class="pb end" id="v-disconnect" data-i18n-title="common.disconnect"><i data-icon="power" data-size="17"></i></button>
           <span class="pill-sep"></span>
           <button class="pb wc-min" data-i18n-title="win.minimize"><i data-icon="win-min" data-size="15"></i></button>
           <button class="pb wc-max" data-i18n-title="win.maximize"><i data-icon="win-max" data-size="13"></i></button>
@@ -224,8 +233,6 @@
               <div class="set-text"><strong data-i18n="set.uiLanguage"></strong><p data-i18n="set.uiLanguageHint"></p></div>
               <select id="s-lang">
                 <option value="auto" data-i18n="set.langAuto"></option>
-                <option value="tr" data-i18n="set.langTr"></option>
-                <option value="en" data-i18n="set.langEn"></option>
               </select>
             </div>
           </div>
@@ -295,6 +302,10 @@
             <div class="set-row">
               <div class="set-text"><strong data-i18n="set.private"></strong><p data-i18n="set.privateHint"></p></div>
               <label class="switch"><input type="checkbox" id="s-private" /><span></span></label>
+            </div>
+            <div class="set-row">
+              <div class="set-text"><strong data-i18n="set.lan"></strong><p data-i18n="set.lanHint"></p></div>
+              <label class="switch"><input type="checkbox" id="s-lan" /><span></span></label>
             </div>
             <div class="set-row column">
               <div class="set-text"><strong data-i18n="set.relay"></strong><p data-i18n="set.relayHint"></p></div>
@@ -452,7 +463,7 @@
           <span class="req-meta"><span class="req-known" id="in-known"></span><code id="in-id"></code></span>
         </div>
       </div>
-      <p class="req-text" data-i18n="req.text"></p>
+      <p class="req-text" id="in-text" data-i18n="req.text"></p>
       <div class="tiles">
         <button class="tile" data-perm="control">
           <span class="tile-icons"><i data-icon="mouse" data-size="20"></i><i data-icon="keyboard" data-size="20"></i></span>

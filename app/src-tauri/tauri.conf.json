@@ -45,7 +45,20 @@
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico",
         "installerHooks": "./installer-hooks.nsh",
-        "languages": ["English", "Turkish"]
+        "languages": [
+          "English",
+          "Turkish",
+          "Spanish",
+          "French",
+          "German",
+          "Italian",
+          "PortugueseBR",
+          "Russian",
+          "SimpChinese",
+          "Japanese",
+          "Korean",
+          "Arabic"
+        ]
       }
     },
     "createUpdaterArtifacts": true

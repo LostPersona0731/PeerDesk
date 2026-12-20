@@ -55,6 +55,7 @@ pub struct Session {
     granted: std::sync::Mutex<Permissions>,
     peer: NodeId,
     peer_name: Option<String>,
+    peer_version: Option<String>,
 }
 
 /// Viewer side: knock on the doorbell, then move to the host's session endpoint.
@@ -123,6 +124,7 @@ pub(crate) async fn client_handshake(
         granted: std::sync::Mutex::new(granted),
         peer,
         peer_name,
+        peer_version: None,
     })
 }
 
@@ -175,6 +177,11 @@ impl Session {
     /// The device name the peer introduced itself with (already cleaned).
     pub fn peer_name(&self) -> Option<&str> {
         self.peer_name.as_deref()
+    }
+
+    /// The viewer's PeerDesk version, on the host side; a host does not tell.
+    pub fn peer_version(&self) -> Option<&str> {
+        self.peer_version.as_deref()
     }
 
     /// The peer's session endpoint ID: what file transfers are keyed on.
@@ -412,6 +419,7 @@ impl IncomingSession {
             granted: std::sync::Mutex::new(granted),
             peer,
             peer_name: self.name.take(),
+            peer_version: Some(std::mem::take(&mut self.app_version)),
         })
     }
 

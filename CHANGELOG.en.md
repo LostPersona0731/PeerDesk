@@ -5,6 +5,17 @@ it speaks English; CHANGELOG.md has the Turkish ones. Keep both files in step:
 same versions, same items (a test checks the count), one sentence per item,
 starting with `- `.
 
+## 0.9.1
+
+- Mouse control passes properly between the two sides: when the person at the shared computer moves the mouse they get control at once, and it goes back after 2.5 seconds without a touch or when the other side clicks.
+- You can swap sides: while someone is connected to you, ask from the bar at the top to connect to their screen instead; the other side approves (both sides need 0.9.1).
+- 12 new languages: Spanish, French, German, Italian, Portuguese, Russian, Chinese, Japanese, Korean, Arabic, Hindi and Indonesian.
+- The bars at the top during a connection are new on both sides; whoever shares their screen sees at a glance who is connected and who has control.
+- Monitors are now called "Main monitor", "Monitor 2" and so on, and when the other side switches monitors the bar on your screen moves to that one too.
+- PeerDesk devices on your local network are listed on the home page by themselves with a LOCAL mark; you can turn this off under Settings > Security.
+- Unpin the bar shown while you share your screen and it no longer stays on top: other windows can cover it.
+- The "Ready to connect", "End-to-end encrypted" and "Direct P2P" marks on the home page stand out more.
+
 ## 0.9.0
 
 - We are sorry for the problems in 0.8.2 and 0.8.3 (including a freeze when someone connected); the changes in those versions were rolled back.

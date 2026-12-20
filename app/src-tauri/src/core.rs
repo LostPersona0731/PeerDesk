@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -18,7 +18,7 @@ use peerdesk_net::{
 };
 use peerdesk_proto::{
     ControlMessage, EncoderPreference, FileEntry, FileOffer, InputEvent, Permissions, RejectReason,
-    ScreenRequest, clean_chat, stop_reason,
+    ScreenRequest, can_reverse, clean_chat, stop_reason,
 };
 use peerdesk_stream::{audio::AudioReceiver, host::ScreenHost, viewer::VideoReceiver};
 use peerdesk_transfer::Hash;
@@ -136,6 +136,25 @@ pub struct SessionInfo {
     pub granted: Permissions,
     /// What the viewer asked for: the most the host can switch on.
     pub requested: Permissions,
+    /// The host may ask to swap sides ([`Core::request_reverse`]).
+    pub can_reverse: bool,
+    /// Host: the monitor being watched.
+    pub monitor: Option<MonitorPlace>,
+}
+
+/// Which monitor, the way people count them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct MonitorPlace {
+    /// 1 = the main monitor, the others from 2 on.
+    number: usize,
+    count: usize,
+}
+
+/// A device found on the local network.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LanDevice {
+    id: String,
+    name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -168,10 +187,12 @@ pub struct Core {
     pub history: Mutex<History>,
     /// Incognito mode: on while `Some`. Always off at start.
     incognito: Mutex<Option<Ghost>>,
+    /// PeerDesk devices on the local network right now.
+    lan: Mutex<Vec<LanDevice>>,
 }
 
 /// Host bar size (logical pixels).
-const BAR_SIZE: (f64, f64) = (376.0, 52.0);
+const BAR_SIZE: (f64, f64) = (500.0, 50.0);
 
 /// Height the host bar grows by to show the chat under it (logical pixels).
 const BAR_CHAT_HEIGHT: f64 = 300.0;
@@ -294,6 +315,11 @@ pub struct Active {
     requested: Permissions,
     /// Its entry in the history; 0 = not recorded (incognito).
     history: AtomicU64,
+    /// The peer knows how to swap sides.
+    can_reverse: bool,
+    /// Swapping sides was asked for and not answered yet: by us (host), or
+    /// by the peer (viewer).
+    reverse_asked: AtomicBool,
 }
 
 #[derive(Default)]
@@ -323,6 +349,7 @@ impl Core {
             cancel_connect: Mutex::new(None),
             history: Mutex::new(History::load()),
             incognito: Mutex::new(None),
+            lan: Mutex::new(Vec::new()),
         })
     }
 
@@ -442,6 +469,7 @@ impl Core {
         let node = Arc::new(Node::bind(key, &data, opts).await?);
         self.apply_restricted(&node);
         *self.node.write().await = Some(node.clone());
+        self.spawn_lan(&node);
 
         let me = self.clone();
         let accept_node = node.clone();
@@ -456,6 +484,99 @@ impl Core {
         tracing::info!("node {} up, online: {online}", short(&info.id));
         self.emit("node", info.clone());
         Ok(info)
+    }
+
+    // ----- local network -----
+
+    /// The devices on the local network, for a page that opens later.
+    pub fn lan_devices(&self) -> Vec<LanDevice> {
+        self.lan.lock().unwrap().clone()
+    }
+
+    fn set_lan(&self, found: Vec<peerdesk_net::lan::LanDevice>) {
+        let found: Vec<_> = found
+            .into_iter()
+            .map(|d| LanDevice {
+                id: d.id.to_string(),
+                name: d.name,
+            })
+            .collect();
+        *self.lan.lock().unwrap() = found.clone();
+        self.emit("lan-devices", found);
+    }
+
+    /// Look for devices on the local network, and let them find this one,
+    /// for as long as `node` is the one running and the setting is on.
+    fn spawn_lan(self: &Arc<Self>, node: &Arc<Node>) {
+        use peerdesk_net::lan::{ANNOUNCE_EVERY, Lan};
+        self.set_lan(Vec::new());
+        let me = self.clone();
+        let id = node.id();
+        // Weak: a fixed port is only free again once the last handle is gone.
+        let node = Arc::downgrade(node);
+        tauri::async_runtime::spawn(async move {
+            let mut lan: Option<Lan> = None;
+            let mut tick = tokio::time::interval(ANNOUNCE_EVERY);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                let heard = async {
+                    match lan.as_mut() {
+                        Some(l) => l.changed().await,
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    found = heard => {
+                        if let Some(found) = found {
+                            me.set_lan(found);
+                        }
+                        continue;
+                    }
+                    _ = tick.tick() => {}
+                }
+                let Some(node) = node.upgrade() else { break };
+                let current = me.node.read().await.clone();
+                if !current.is_some_and(|n| Arc::ptr_eq(&n, &node)) {
+                    break;
+                }
+                let (on, hidden) = {
+                    let s = me.settings.lock().unwrap();
+                    (s.lan_discovery, s.private_mode)
+                };
+                if !on {
+                    if lan.take().is_some() {
+                        me.set_lan(Vec::new());
+                    }
+                    continue;
+                }
+                if lan.is_none() {
+                    match Lan::bind(id) {
+                        Ok(l) => lan = Some(l),
+                        Err(e) => {
+                            tracing::debug!("local network discovery: {e:#}");
+                            continue;
+                        }
+                    }
+                }
+                let l = lan.as_mut().expect("bound above");
+                let mut ours = node.lan_addrs();
+                if ours.is_empty() {
+                    // Whichever network Windows prefers.
+                    ours.push(std::net::Ipv4Addr::UNSPECIFIED);
+                }
+                l.listen_on(&ours);
+                if let Some(left) = l.expire() {
+                    me.set_lan(left);
+                }
+                // An announcement shows our IP address next to our ID.
+                if !hidden && !me.is_incognito() {
+                    let name = me.my_name();
+                    if let Err(e) = l.announce(node.secret_key(), name.as_deref()).await {
+                        tracing::debug!("local network announcement: {e:#}");
+                    }
+                }
+            }
+        });
     }
 
     fn node_info_of(&self, node: &Node, online: bool) -> NodeInfo {
@@ -757,37 +878,16 @@ impl Core {
     ) -> Result<SessionInfo> {
         let node = self.node().await.expect("node exists while sessions run");
         let session = Arc::new(session);
-        let info = SessionInfo {
-            role,
-            peer: session.peer().to_string(),
-            peer_name: session.peer_name().map(str::to_string),
-            granted: session.granted(),
-            requested,
-        };
-        let active = Arc::new(Active {
-            session: session.clone(),
+        let can_reverse = session.peer_version().is_some_and(can_reverse);
+        let downloads = self.settings.lock().unwrap().downloads();
+        let active = Arc::new(Active::new(
+            session.clone(),
             role,
             node,
-            downloads: self.settings.lock().unwrap().downloads(),
-            screen: Mutex::new(None),
-            monitor: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-            #[cfg(windows)]
-            input: Mutex::new(None),
-            #[cfg(windows)]
-            local_input: Mutex::new(None),
-            wallpaper: Mutex::new(false),
-            #[cfg(windows)]
-            key_grab: Mutex::new(None),
-            view_tasks: Mutex::new(Vec::new()),
-            outgoing: Mutex::new(HashMap::new()),
-            incoming: Mutex::new(HashMap::new()),
-            downloading: Mutex::new(HashMap::new()),
-            next_offer: AtomicU64::new(0),
-            clipboard: Mutex::new(ClipboardState::default()),
-            chat: Mutex::new(Chat::default()),
+            downloads,
             requested,
-            history: AtomicU64::new(0),
-        });
+            can_reverse,
+        ));
         // One session at a time, claimed in one step: a second session that
         // got in alongside would run on unseen, outside the bar and the
         // disconnect button.
@@ -803,6 +903,46 @@ impl Core {
             session.close();
             bail!("already connected");
         }
+        let info = self.open_session(&active, unattended);
+
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let reason = loop {
+                let msg = session.recv().await;
+                // Swapping sides puts another `Active` around this session.
+                let Some(active) = me.active_of(&session) else {
+                    return; // ended here already
+                };
+                match msg {
+                    Ok(Some(msg)) => {
+                        if let Err(e) = me.handle(&active, msg).await {
+                            tracing::warn!("message handling: {e:#}");
+                        }
+                    }
+                    Ok(None) => break "peer disconnected".to_string(),
+                    Err(e) => break format!("{e:#}"),
+                }
+            };
+            if let Some(active) = me.active_of(&session) {
+                me.end_session(&active, &reason).await;
+            }
+        });
+        // Runs all session long; sends only while the clipboard permission is on.
+        self.spawn_clipboard_sync();
+        Ok(info)
+    }
+
+    /// The running session, if it is this one.
+    fn active_of(&self, session: &Arc<Session>) -> Option<Arc<Active>> {
+        let a = self.active.lock().unwrap().clone()?;
+        Arc::ptr_eq(&a.session, session).then_some(a)
+    }
+
+    /// Everything around a session that just took the slot: windows, history,
+    /// device list, the UI.
+    fn open_session(self: &Arc<Self>, active: &Arc<Active>, unattended: bool) -> SessionInfo {
+        let info = active.info();
+        let (role, requested) = (active.role, active.requested);
         if role == Role::Host {
             // The other side must not see (or be able to aim at) our windows.
             self.hide_from_capture(true);
@@ -812,13 +952,13 @@ impl Core {
                 // the flag already), and the flag and the order of the asks
                 // go together.
                 let mut hidden = active.wallpaper.lock().unwrap();
-                if self.is_current(&active) {
+                if self.is_current(active) {
                     *hidden = true;
                     crate::wallpaper::hide();
                 }
             }
             self.open_bar();
-            self.spawn_local_priority(&active);
+            self.spawn_host_watch(active);
         }
         tracing::info!(
             "session with {} as {role:?}, granted {:?}",
@@ -861,25 +1001,90 @@ impl Core {
             self.emit("devices", devices);
         }
         self.emit("session-started", info.clone());
+        info
+    }
 
-        let me = self.clone();
-        tauri::async_runtime::spawn(async move {
-            let reason = loop {
-                match active.session.recv().await {
-                    Ok(Some(msg)) => {
-                        if let Err(e) = me.handle(&active, msg).await {
-                            tracing::warn!("message handling: {e:#}");
-                        }
-                    }
-                    Ok(None) => break "peer disconnected".to_string(),
-                    Err(e) => break format!("{e:#}"),
-                }
-            };
-            me.end_session(&active, &reason).await;
-        });
-        // Runs all session long; sends only while the clipboard permission is on.
-        self.spawn_clipboard_sync();
-        Ok(info)
+    // ----- swapping sides -----
+
+    /// Host: ask the viewer to swap sides, so that we watch it instead. The
+    /// person there decides, and chooses what we may do.
+    pub async fn request_reverse(&self) -> Result<()> {
+        let a = self.active()?;
+        anyhow::ensure!(a.role == Role::Host && a.can_reverse, "cannot swap sides");
+        if a.reverse_asked.swap(true, Ordering::Relaxed) {
+            return Ok(()); // still waiting for the answer
+        }
+        let sent = a.session.send(&ControlMessage::ReverseRequest).await;
+        if sent.is_err() {
+            a.reverse_asked.store(false, Ordering::Relaxed);
+        }
+        sent
+    }
+
+    /// Viewer: answer the host's wish to swap sides. `Some`: what it may do
+    /// on this computer.
+    pub async fn answer_reverse(self: &Arc<Self>, grant: Option<Permissions>) -> Result<()> {
+        let a = self.active()?;
+        // Only an open question can be answered, and once.
+        anyhow::ensure!(
+            a.role == Role::Viewer && a.reverse_asked.swap(false, Ordering::Relaxed),
+            "request expired"
+        );
+        let grant = grant.map(|p| Permissions { view: true, ..p });
+        if let Some(granted) = grant {
+            // First here: what the peer sends as a viewer must find a host.
+            self.swap_sides(&a, granted).await?;
+        }
+        a.session.send(&ControlMessage::ReverseAnswer(grant)).await
+    }
+
+    /// The same session goes on with the roles swapped; `granted` is what the
+    /// new viewer may do. The chat stays, running transfers stop.
+    async fn swap_sides(self: &Arc<Self>, old: &Arc<Active>, granted: Permissions) -> Result<()> {
+        self.cancel_all_files(old).await;
+        let role = match old.role {
+            Role::Host => Role::Viewer,
+            Role::Viewer => Role::Host,
+        };
+        let mut new = Active::new(
+            old.session.clone(),
+            role,
+            old.node.clone(),
+            old.downloads.clone(),
+            Permissions::FULL,
+            true,
+        );
+        new.chat = Mutex::new(std::mem::take(&mut *old.chat.lock().unwrap()));
+        new.clipboard = Mutex::new(std::mem::take(&mut *old.clipboard.lock().unwrap()));
+        let new = Arc::new(new);
+        {
+            let mut slot = self.active.lock().unwrap();
+            if !slot.as_ref().is_some_and(|a| Arc::ptr_eq(a, old)) {
+                bail!("not connected"); // ended meanwhile
+            }
+            old.session.set_granted(granted);
+            *slot = Some(new.clone());
+        }
+        tracing::info!("sides swapped, now {role:?}");
+        self.note(old, |e| e.finish("reversed"));
+        drop(self.close_session(old));
+        self.emit("session-reversed", ());
+        if role == Role::Viewer {
+            // It may have been waiting in the tray.
+            self.show_main();
+        }
+        if role == Role::Host {
+            // Frames still on their way to the viewer we were: read and
+            // dropped, or they would come first if the sides swap back.
+            let session = new.session.clone();
+            let drain = tauri::async_runtime::spawn(async move {
+                let mut rx = VideoReceiver::new(session);
+                while let Ok(Some(_)) = rx.next().await {}
+            });
+            new.view_tasks.lock().unwrap().push(drain);
+        }
+        self.open_session(&new, false);
+        Ok(())
     }
 
     async fn end_session(&self, active: &Arc<Active>, reason: &str) {
@@ -892,6 +1097,19 @@ impl Core {
         }
         tracing::info!("session ended: {reason}");
         self.note(active, |e| e.finish(reason));
+        let wallpaper = self.close_session(active);
+        crate::tray::set_connected(&self.app, None);
+        self.emit("session-ended", reason.to_string());
+        // So that a disconnect returns with the picture back, mostly; quitting
+        // waits for it again (tray::quit).
+        if let Some(back) = wallpaper {
+            let _ = tokio::time::timeout(Duration::from_millis(1500), back).await;
+        }
+    }
+
+    /// Undo [`Self::open_session`] for a session no longer in the slot.
+    /// Returns the wait for the desktop picture, if it was hidden.
+    fn close_session(&self, active: &Active) -> Option<impl Future + Send + use<>> {
         // Asked first, so the picture comes back while the rest closes.
         let wallpaper =
             std::mem::take(&mut *active.wallpaper.lock().unwrap()).then(crate::wallpaper::restore);
@@ -913,13 +1131,7 @@ impl Core {
                 self.show_main();
             }
         }
-        crate::tray::set_connected(&self.app, None);
-        self.emit("session-ended", reason.to_string());
-        // So that a disconnect returns with the picture back, mostly; quitting
-        // waits for it again (tray::quit).
-        if let Some(back) = wallpaper {
-            let _ = tokio::time::timeout(Duration::from_millis(1500), back).await;
-        }
+        wallpaper
     }
 
     /// The wallpaper switch changed: apply it to a session sharing this screen.
@@ -981,6 +1193,7 @@ impl Core {
                 .decorations(false)
                 .transparent(true)
                 .shadow(false)
+                // Until unpinned on the bar (bar.ts).
                 .always_on_top(true)
                 // Its own taskbar button: minimized there, back with a click.
                 .skip_taskbar(false)
@@ -994,6 +1207,65 @@ impl Core {
         match b.build() {
             Ok(win) => exclude_from_capture(&win, true),
             Err(e) => tracing::warn!("host bar: {e}"),
+        }
+    }
+
+    /// Host: the viewer looks at another monitor now; the bar goes there too,
+    /// to the same place on it, so the person here sees which one it is.
+    #[cfg(windows)]
+    fn move_bar(&self, monitor: usize) {
+        let Some(bar) = self.app.get_webview_window(BAR_WINDOW) else {
+            return;
+        };
+        let (Ok(rect), Ok(list)) = (
+            peerdesk_input::monitor_rect(monitor),
+            bar.available_monitors(),
+        ) else {
+            return;
+        };
+        let Some(to) = list
+            .iter()
+            .find(|m| (m.position().x, m.position().y) == (rect.x, rect.y))
+        else {
+            return;
+        };
+        if bar.is_minimized().unwrap_or(false) {
+            show_without_focus(&bar);
+        }
+        let place = |m: &tauri::Monitor| {
+            let area = m.work_area();
+            (
+                (f64::from(area.position.x), f64::from(area.position.y)),
+                (f64::from(area.size.width), f64::from(area.size.height)),
+                m.scale_factor(),
+            )
+        };
+        let (Ok(pos), Ok(size)) = (bar.outer_position(), bar.outer_size()) else {
+            return;
+        };
+        let (to_pos, to_size, to_scale) = place(to);
+        // Middle of the bar as a share of the width, and how far below the top.
+        let (mut across, mut below, mut scale) = (0.5, 10.0, to_scale);
+        if let Ok(Some(from)) = bar.current_monitor() {
+            let (from_pos, from_size, from_scale) = place(&from);
+            across = (f64::from(pos.x) + f64::from(size.width) / 2.0 - from_pos.0) / from_size.0;
+            below = (f64::from(pos.y) - from_pos.1) / from_scale;
+            scale = from_scale;
+        }
+        let w = f64::from(size.width) / scale * to_scale;
+        let h = f64::from(size.height) / scale * to_scale;
+        let x = (across * to_size.0 - w / 2.0).clamp(0.0, (to_size.0 - w).max(0.0));
+        let y = (below * to_scale).clamp(0.0, (to_size.1 - h).max(0.0));
+        let at = tauri::PhysicalPosition::new(
+            (to_pos.0 + x).round() as i32,
+            (to_pos.1 + y).round() as i32,
+        );
+        // Twice: arriving at a monitor with another scale resizes the window,
+        // which can shift it.
+        for _ in 0..2 {
+            if let Err(e) = bar.set_position(at) {
+                tracing::warn!("moving the bar: {e}");
+            }
         }
     }
 
@@ -1057,18 +1329,20 @@ impl Core {
     }
 
     /// Host: pause remote input while the person here uses the mouse, and
-    /// tell the viewer so it knows why nothing happens.
-    fn spawn_local_priority(self: &Arc<Self>, active: &Arc<Active>) {
+    /// tell the viewer so it knows why nothing happens. Also keeps the bar on
+    /// the monitor being watched.
+    fn spawn_host_watch(self: &Arc<Self>, active: &Arc<Active>) {
         #[cfg(windows)]
         {
             match peerdesk_input::LocalInputWatch::start() {
                 Ok(w) => *active.local_input.lock().unwrap() = Some(w),
-                Err(e) => return tracing::warn!("{e:#}"),
+                Err(e) => tracing::warn!("{e:#}"),
             }
             let me = self.clone();
             let active = active.clone();
             tauri::async_runtime::spawn(async move {
                 let mut busy = false;
+                let mut watched = monitor_place(0);
                 loop {
                     tokio::time::sleep(Duration::from_millis(150)).await;
                     let current = me
@@ -1079,6 +1353,15 @@ impl Core {
                         .is_some_and(|a| Arc::ptr_eq(a, &active));
                     if !current {
                         break;
+                    }
+                    let monitor = active.monitor.load(Ordering::Relaxed) as usize;
+                    let place = monitor_place(monitor);
+                    if place != watched && place.is_some() {
+                        if place.map(|p| p.number) != watched.map(|p| p.number) {
+                            me.move_bar(monitor);
+                        }
+                        watched = place;
+                        me.emit("host-monitor", place);
                     }
                     let now =
                         active.session.granted().control && peerdesk_input::local_input_active();
@@ -1111,13 +1394,7 @@ impl Core {
     /// For the host bar, which opens after the session started.
     pub fn session_info(&self) -> Option<SessionInfo> {
         let a = self.active.lock().unwrap().clone()?;
-        Some(SessionInfo {
-            role: a.role,
-            peer: a.session.peer().to_string(),
-            peer_name: a.session.peer_name().map(str::to_string),
-            granted: a.session.granted(),
-            requested: a.requested,
-        })
+        Some(a.info())
     }
 
     /// Something a restart would break: a session, or a connection request
@@ -1324,6 +1601,21 @@ impl Core {
             ControlMessage::ViewerPointer { x, y, visible } if a.role == Role::Host => {
                 self.show_pointer(a, x, y, visible);
             }
+            ControlMessage::ReverseRequest if a.role == Role::Viewer => {
+                if !a.reverse_asked.swap(true, Ordering::Relaxed) {
+                    self.show_main();
+                    self.emit("reverse-request", ());
+                }
+            }
+            // Only an answer to our own question counts.
+            ControlMessage::ReverseAnswer(answer)
+                if a.role == Role::Host && a.reverse_asked.swap(false, Ordering::Relaxed) =>
+            {
+                match answer {
+                    Some(granted) => self.swap_sides(a, granted).await?,
+                    None => self.emit("reverse-declined", ()),
+                }
+            }
             ControlMessage::HostBusy(busy) if a.role == Role::Viewer => {
                 self.emit("host-busy", busy);
             }
@@ -1360,10 +1652,16 @@ impl Core {
         match a.role {
             // The bar opens its chat on the event; it may be on the taskbar.
             Role::Host => {
-                if let Some(bar) = self.app.get_webview_window(BAR_WINDOW)
-                    && bar.is_minimized().unwrap_or(false)
-                {
-                    show_without_focus(&bar);
+                if let Some(bar) = self.app.get_webview_window(BAR_WINDOW) {
+                    if bar.is_minimized().unwrap_or(false) {
+                        show_without_focus(&bar);
+                    }
+                    // Unpinned, it may lie under other windows.
+                    if !bar.is_always_on_top().unwrap_or(true) && !bar.is_focused().unwrap_or(true)
+                    {
+                        let _ = bar
+                            .request_user_attention(Some(tauri::UserAttentionType::Informational));
+                    }
                 }
             }
             Role::Viewer => {
@@ -1820,6 +2118,56 @@ impl Core {
 }
 
 impl Active {
+    fn new(
+        session: Arc<Session>,
+        role: Role,
+        node: Arc<Node>,
+        downloads: PathBuf,
+        requested: Permissions,
+        can_reverse: bool,
+    ) -> Self {
+        Self {
+            session,
+            role,
+            node,
+            downloads,
+            screen: Mutex::new(None),
+            monitor: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            #[cfg(windows)]
+            input: Mutex::new(None),
+            #[cfg(windows)]
+            local_input: Mutex::new(None),
+            wallpaper: Mutex::new(false),
+            #[cfg(windows)]
+            key_grab: Mutex::new(None),
+            view_tasks: Mutex::new(Vec::new()),
+            outgoing: Mutex::new(HashMap::new()),
+            incoming: Mutex::new(HashMap::new()),
+            downloading: Mutex::new(HashMap::new()),
+            next_offer: AtomicU64::new(0),
+            clipboard: Mutex::new(ClipboardState::default()),
+            chat: Mutex::new(Chat::default()),
+            requested,
+            history: AtomicU64::new(0),
+            can_reverse,
+            reverse_asked: AtomicBool::new(false),
+        }
+    }
+
+    fn info(&self) -> SessionInfo {
+        SessionInfo {
+            role: self.role,
+            peer: self.session.peer().to_string(),
+            peer_name: self.session.peer_name().map(str::to_string),
+            granted: self.session.granted(),
+            requested: self.requested,
+            can_reverse: self.can_reverse && self.role == Role::Host,
+            monitor: (self.role == Role::Host)
+                .then(|| monitor_place(self.monitor.load(Ordering::Relaxed) as usize))
+                .flatten(),
+        }
+    }
+
     #[cfg(windows)]
     fn apply_input(&self, ev: InputEvent) {
         // Only the shared side ever applies remote input.
@@ -1926,6 +2274,33 @@ async fn play_audio(session: Arc<Session>) {
     }
 }
 
+/// Monitor `index` (as in [`ScreenRequest::monitor`]) the way people count.
+fn monitor_place(index: usize) -> Option<MonitorPlace> {
+    #[cfg(windows)]
+    {
+        let primary: Vec<bool> = peerdesk_input::monitors().iter().map(|m| m.1).collect();
+        place_among(&primary, index)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = index;
+        None
+    }
+}
+
+/// `primary`: for each monitor in order, whether it is the main one. The
+/// viewer counts the same way (`fillMonitors` in app/src/main.ts).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn place_among(primary: &[bool], index: usize) -> Option<MonitorPlace> {
+    let count = primary.len();
+    let number = if index == 0 || *primary.get(index - 1)? {
+        1
+    } else {
+        2 + primary[..index - 1].iter().filter(|p| !**p).count()
+    };
+    (count > 0).then_some(MonitorPlace { number, count })
+}
+
 /// The person at this computer is using the mouse (remote input paused).
 fn local_priority() -> bool {
     #[cfg(windows)]
@@ -1974,6 +2349,20 @@ pub fn key_event(code: &str, down: bool) -> Option<InputEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitors_are_counted_from_the_main_one() {
+        let number = |list: &[bool], i| place_among(list, i).map(|p| p.number);
+        // Windows may list the main monitor anywhere.
+        let list = [false, true, false];
+        assert_eq!(number(&list, 0), Some(1));
+        assert_eq!(number(&list, 2), Some(1));
+        assert_eq!(number(&list, 1), Some(2));
+        assert_eq!(number(&list, 3), Some(3));
+        assert_eq!(number(&list, 4), None);
+        assert_eq!(number(&[], 0), None);
+        assert_eq!(place_among(&list, 1).unwrap().count, 3);
+    }
 
     #[test]
     fn chat_drops_a_flood_and_keeps_the_latest() {

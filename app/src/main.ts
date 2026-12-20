@@ -3,10 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, PhysicalPosition, UserAttentionType } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ChatBox, preview } from "./chat";
-import { initLang, locale, pickLang, setLang, t, tSaved, type Key } from "./i18n";
+import { initLang, isLang, LANGS, locale, pickLang, setLang, t, tSaved, type Key } from "./i18n";
 import { initHistory, renderHistoryRow } from "./history";
 import { hydrateIcons, icon } from "./icons";
-import { barName } from "./names";
 import { checkForUpdate, checkNow, showWhatsNew } from "./update";
 import { type Fit, Viewer } from "./viewer";
 import { getTheme, initTheme, setTheme, type Theme } from "./theme";
@@ -38,6 +37,8 @@ interface Settings {
   private_mode: boolean;
   /** UDP port for direct connections; 0 = a free one at random. */
   port: number;
+  /** Find devices on the local network and be found there. */
+  lan_discovery: boolean;
   restricted: boolean;
   unattended: boolean;
   close_to_tray: boolean;
@@ -56,7 +57,7 @@ interface Settings {
   upload_limit_mbps: number;
   downloads_dir: string;
   log_to_file: boolean;
-  /** "auto" (the system's language), "tr" or "en". */
+  /** "auto" (the system's language) or a code of `LANGS`. */
   language: string;
   devices: Device[];
 }
@@ -75,7 +76,7 @@ interface AppInfo {
   protocol_version: number;
   first_run: boolean;
   system_name: string;
-  /** "tr" when Windows is in Turkish, otherwise "en". */
+  /** The language Windows is in, "en" if PeerDesk does not speak it. */
   system_lang: string;
   /** This version's notes, in the language in use. */
   notes: string[];
@@ -92,8 +93,14 @@ interface SessionInfo {
   /** What the viewer asked for: the most the host can switch on. */
   requested: Permissions;
 }
+/** A PeerDesk device on the local network. */
+interface LanDevice {
+  id: string;
+  name: string | null;
+}
 interface MonitorDesc {
   index: number;
+  /** "primary" for the main one; a device name otherwise, and from hosts before 0.9.1. */
   name: string;
   width: number;
   height: number;
@@ -208,6 +215,7 @@ let incognito: string | null = null;
 let session: SessionInfo | null = null;
 let screen: ScreenInfo | null = null;
 let stats: HostStats | null = null;
+let lan: LanDevice[] = [];
 const viewer = new Viewer($<HTMLCanvasElement>("#screen"));
 /** Recent unpinned devices shown on the home page. */
 const RECENT = 5;
@@ -267,6 +275,8 @@ function renderNode() {
   side.querySelector(".txt")!.textContent = text;
   const chip = $("#chip-status");
   chip.classList.toggle("ok", online);
+  // Lit like the two next to it once others can reach us.
+  chip.classList.toggle("trust", online);
   chip.classList.toggle("warn", known && !online);
   chip.querySelector("span")!.textContent = text;
   chip.title = !known
@@ -433,44 +443,59 @@ function sortedDevices() {
   return [...settings.devices].sort((a, b) => b.last_seen - a.last_seen);
 }
 
+/** A device card; `local`: on the local network right now. */
+function deviceCard(d: Device, local: boolean, saved = true) {
+  const el = document.createElement("div");
+  el.className = local ? "device local" : "device";
+  // "LOCAL" is a mark like a logo: the same in every language.
+  el.innerHTML = `
+    <div class="dev-icon">${icon("monitor", 18)}</div>
+    <div class="dev-text"><strong></strong><small></small></div>
+    ${d.unattended ? `<span class="ua-badge ${settings.unattended ? "" : "off"}" title="${t(settings.unattended ? "dev.unattended" : "dev.unattendedButOff")}">${icon("shield", 15)}</span>` : ""}
+    ${saved ? `<div class="dev-actions">
+      <button class="icon-btn" data-act="edit" title="${t("dev.edit")}">${icon("pencil", 15)}</button>
+      <button class="icon-btn" data-act="remove" title="${t("dev.remove")}">${icon("x", 15)}</button>
+      <button class="icon-btn pin ${d.pinned ? "on" : ""}" data-act="pin" title="${t(d.pinned ? "dev.unpin" : "dev.pin")}">${icon("pin", 16)}</button>
+    </div>` : ""}
+    ${local ? `<span class="local-badge" title="${t("dev.local")}">LOCAL</span>` : ""}`;
+  const named = d.name || d.remote_name;
+  el.querySelector("strong")!.textContent = named || shortId(d.id);
+  const seen = saved && !local ? ago(d.last_seen) : "";
+  el.querySelector("small")!.textContent = [named && shortId(d.id), seen].filter(Boolean).join(" · ") || t("dev.clickToConnect");
+  el.title = `${d.id}\n${t("dev.clickToConnect")}`;
+  el.onclick = (e) => {
+    const act = (e.target as HTMLElement).closest<HTMLElement>("[data-act]")?.dataset.act;
+    if (act === "pin") setDevice(d.id, { pinned: !d.pinned });
+    else if (act === "edit") editDevice(d);
+    else if (act === "remove") removeDevice(d.id);
+    else connectTo(d.id);
+  };
+  return el;
+}
+
 function renderDevices() {
-  const all = sortedDevices();
+  // On the local network: these stand on their own, above the others.
+  $("#lan-section").hidden = lan.length === 0;
+  $("#lan-devices").replaceChildren(
+    ...lan.map((l) => {
+      const known = deviceOf(l.id);
+      if (known) return deviceCard({ ...known, remote_name: l.name ?? known.remote_name }, true);
+      const found = { id: l.id, name: "", remote_name: l.name ?? "", last_seen: 0, pinned: false, unattended: null };
+      return deviceCard(found, true, false);
+    }),
+  );
+  const all = sortedDevices().filter((d) => !lan.some((l) => l.id === d.id));
   const pinned = all.filter((d) => d.pinned);
   const shown = [...pinned, ...all.filter((d) => !d.pinned).slice(0, RECENT)];
 
-  const grid = $("#devices");
-  grid.replaceChildren();
+  $("#devices").replaceChildren(...shown.map((d) => deviceCard(d, false)));
   $("#devices-empty").hidden = shown.length > 0;
-  for (const d of shown) {
-    const el = document.createElement("div");
-    el.className = "device";
-    el.innerHTML = `
-      <div class="dev-icon">${icon("monitor", 18)}</div>
-      <div class="dev-text"><strong></strong><small></small></div>
-      ${d.unattended ? `<span class="ua-badge ${settings.unattended ? "" : "off"}" title="${t(settings.unattended ? "dev.unattended" : "dev.unattendedButOff")}">${icon("shield", 15)}</span>` : ""}
-      <div class="dev-actions">
-        <button class="icon-btn" data-act="edit" title="${t("dev.edit")}">${icon("pencil", 15)}</button>
-        <button class="icon-btn" data-act="remove" title="${t("dev.remove")}">${icon("x", 15)}</button>
-        <button class="icon-btn pin ${d.pinned ? "on" : ""}" data-act="pin" title="${t(d.pinned ? "dev.unpin" : "dev.pin")}">${icon("pin", 16)}</button>
-      </div>`;
-    const named = d.name || d.remote_name;
-    el.querySelector("strong")!.textContent = named || shortId(d.id);
-    el.querySelector("small")!.textContent = named ? `${shortId(d.id)} · ${ago(d.last_seen)}` : ago(d.last_seen);
-    el.title = d.id;
-    el.onclick = (e) => {
-      const act = (e.target as HTMLElement).closest<HTMLElement>("[data-act]")?.dataset.act;
-      if (act === "pin") setDevice(d.id, { pinned: !d.pinned });
-      else if (act === "edit") editDevice(d);
-      else if (act === "remove") removeDevice(d.id);
-      else connectTo(d.id);
-    };
-    grid.append(el);
-  }
 
   const side = $("#side-pinned");
   side.replaceChildren();
-  $("#side-pinned-empty").hidden = pinned.length > 0;
-  for (const d of pinned) {
+  const sidePinned = sortedDevices().filter((d) => d.pinned);
+  $("#side-pinned-empty").hidden = sidePinned.length > 0;
+  for (const d of sidePinned) {
     const li = document.createElement("li");
     const b = document.createElement("button");
     b.innerHTML = `${icon("monitor", 15)}<span></span>`;
@@ -484,6 +509,12 @@ function renderDevices() {
     side.append(li);
   }
 }
+
+listen<LanDevice[]>("lan-devices", ({ payload }) => {
+  lan = payload;
+  // Before the settings arrive at start-up: `init` draws them.
+  if (settings) renderDevices();
+});
 
 async function setDevice(id: string, change: { name?: string; pinned?: boolean }) {
   try {
@@ -729,7 +760,7 @@ $("#s-open-downloads").onclick = () => invoke("open_downloads").catch((e) => toa
 function fillSettings() {
   input("#s-use-system").checked = settings.use_system_name;
   $("#s-system-name").textContent = app.system_name || t("set.unknown");
-  $<HTMLSelectElement>("#s-lang").value = ["tr", "en"].includes(settings.language) ? settings.language : "auto";
+  $<HTMLSelectElement>("#s-lang").value = isLang(settings.language) ? settings.language : "auto";
   $<HTMLSelectElement>("#s-theme").value = getTheme();
   input("#s-name").value = settings.device_name;
   $("#s-name-row").hidden = settings.use_system_name;
@@ -742,6 +773,7 @@ function fillSettings() {
   input("#s-auto-update").checked = settings.auto_update;
   renderUnattendedList();
   input("#s-private").checked = settings.private_mode;
+  input("#s-lan").checked = settings.lan_discovery;
   input("#s-relay").value = settings.relay_url;
   input("#s-port").value = settings.port ? String(settings.port) : "";
   renderPort();
@@ -770,9 +802,12 @@ function applyLang() {
   void renderHistoryRow();
   syncSystemKeys();
   void syncMaximized();
+  fillMonitors();
   if (settingsDlg.open) fillSettings();
 }
 
+// Language names stay in their own language.
+for (const [code, l] of Object.entries(LANGS)) $("#s-lang").append(new Option(l.name, code));
 $<HTMLSelectElement>("#s-lang").onchange = async () => {
   await saveSettings({ language: $<HTMLSelectElement>("#s-lang").value });
   // For the notes of "what's new" in the new language.
@@ -803,11 +838,12 @@ input("#s-unattended").onchange = async () => {
 
 const bindSwitch = (
   sel: string,
-  key: "restricted" | "private_mode" | "prefer_gpu" | "audio" | "close_to_tray" | "auto_update" | "log_to_file",
+  key: "lan_discovery" | "restricted" | "private_mode" | "prefer_gpu" | "audio" | "close_to_tray" | "auto_update" | "log_to_file",
 ) => {
   input(sel).onchange = () => saveSettings({ [key]: input(sel).checked });
 };
 bindSwitch("#s-restricted", "restricted");
+bindSwitch("#s-lan", "lan_discovery");
 bindSwitch("#s-tray", "close_to_tray");
 bindSwitch("#s-auto-update", "auto_update");
 bindSwitch("#s-private", "private_mode");
@@ -1046,18 +1082,36 @@ listen<number>("incoming-cancelled", ({ payload }) => {
   }
 });
 
-listen<{ request_id: number; peer: string; name: string | null; requested: Permissions }>("incoming", async ({ payload }) => {
+interface Request {
+  peer: string;
+  name: string | null;
+  requested: Permissions;
+}
+
+/**
+ * Ask whether `payload.peer` may see this screen and what else it may do;
+ * `respond` gets the answer, null for no. `id` marks the open question;
+ * `reverse`: it comes from the device being viewed, to swap sides.
+ */
+async function askAccess(
+  id: string,
+  payload: Request,
+  respond: (grant: Permissions | null) => Promise<unknown>,
+  reverse = false,
+) {
   const dlg = $<HTMLDialogElement>("#incoming-dlg");
-  dlg.dataset.id = String(payload.request_id);
+  if (dlg.open) dlg.close();
+  dlg.dataset.id = id;
+  $("#in-text").textContent = t(reverse ? "rev.text" : "req.text");
   const known = deviceOf(payload.peer);
   const named = known?.name || payload.name || known?.remote_name;
   $("#in-peer").textContent = named || t("req.unnamed");
   $("#in-id").textContent = shortId(payload.peer);
   $("#in-id").title = payload.peer;
   $("#in-known").textContent = t(
-    known?.last_seen ? "req.known" : known ? "req.onList" : "req.firstTime",
+    reverse ? "rev.badge" : known?.last_seen ? "req.known" : known ? "req.onList" : "req.firstTime",
   );
-  $("#in-known").classList.toggle("new", !known);
+  $("#in-known").classList.toggle("new", !known && !reverse);
   const tiles = [...dlg.querySelectorAll<HTMLButtonElement>(".tile")];
   for (const t of tiles) {
     const k = t.dataset.perm as keyof Permissions;
@@ -1076,7 +1130,7 @@ listen<{ request_id: number; peer: string; name: string | null; requested: Permi
       }
     }
     try {
-      await invoke("respond_incoming", { requestId: payload.request_id, grant });
+      await respond(grant);
     } catch (e) {
       toast(errorText(String(e)) ?? t("req.failed", { e: String(e) }));
     }
@@ -1096,18 +1150,43 @@ listen<{ request_id: number; peer: string; name: string | null; requested: Permi
   } catch {
     /* not fatal */
   }
+}
+
+listen<Request & { request_id: number }>("incoming", ({ payload }) =>
+  askAccess(String(payload.request_id), payload, (grant) =>
+    invoke("respond_incoming", { requestId: payload.request_id, grant }),
+  ),
+);
+
+// The device being viewed wants to swap sides and see this screen instead.
+const REVERSE = "reverse";
+listen("reverse-request", () => {
+  if (session?.role !== "viewer") return;
+  viewer.releaseAll();
+  const all = { view: true, control: true, file_transfer: true, clipboard: true, audio: true };
+  const { peer, peer_name } = session;
+  void askAccess(REVERSE, { peer, name: peer_name, requested: all }, (grant) => invoke("answer_reverse", { grant }), true);
 });
 
 // ----- session -----
 
+/** The next `session-started` is the same connection with the sides swapped. */
+let reversed = false;
+
 listen<SessionInfo>("session-started", async ({ payload }) => {
   session = payload;
+  if (reversed) {
+    reversed = false;
+    const name = nameOf(payload.peer, payload.peer_name);
+    toast(t(payload.role === "viewer" ? "rev.nowViewing" : "rev.nowShared", { name }), 5000);
+  }
   run = Date.now();
   screen = null;
   stats = null;
   if (payload.role === "viewer") {
     const peerName = nameOf(payload.peer, payload.peer_name);
-    $("#v-peer").textContent = barName(peerName);
+    $("#v-peer").textContent = peerName;
+    $("#v-monitor").hidden = true;
     $("#v-peer").title = peerName;
     $("#v-files").hidden = !payload.granted.file_transfer;
     $("#stage-msg").textContent = t(payload.granted.view ? "sess.waiting" : "sess.noScreen");
@@ -1135,8 +1214,10 @@ listen<SessionInfo>("session-started", async ({ payload }) => {
   }
 });
 
-listen<string>("session-ended", async ({ payload }) => {
+function leaveSession() {
   session = null;
+  const dlg = $<HTMLDialogElement>("#incoming-dlg");
+  if (dlg.open && dlg.dataset.id === REVERSE) dlg.close();
   dropAllOffers();
   viewer.stop();
   setFullscreen(false);
@@ -1145,6 +1226,17 @@ listen<string>("session-ended", async ({ payload }) => {
   $("#stage-busy").hidden = true;
   resetChat();
   renderHome();
+}
+
+// The same connection goes on with the sides swapped: no goodbye.
+listen("session-reversed", () => {
+  reversed = true;
+  leaveSession();
+});
+
+listen<string>("session-ended", ({ payload }) => {
+  reversed = false;
+  leaveSession();
   toast(payload === "disconnected" ? t("sess.closed") : t("sess.ended", { reason: payload }));
 });
 
@@ -1179,17 +1271,31 @@ listen<Permissions>("permissions", ({ payload }) => {
 
 listen<ScreenInfo>("screen-info", ({ payload }) => {
   screen = payload;
-  const sel = $<HTMLSelectElement>("#v-monitor");
-  sel.replaceChildren();
-  if (payload.monitor === 0) sel.append(new Option(t("sess.mainScreen"), "0", true, true));
-  for (const m of payload.monitors) {
-    const label = `${t("sess.screenN", { i: m.index })} · ${m.width}×${m.height}`;
-    sel.append(new Option(label, String(m.index), false, m.index === payload.monitor));
-  }
-  sel.hidden = payload.monitors.length < 2;
+  fillMonitors();
   renderSwitches();
   renderStats();
 });
+
+/**
+ * The other side's monitors the way people count them: the main one, then 2,
+ * 3… (`place_among` in core.rs counts the same way for the bar there).
+ */
+function fillMonitors() {
+  const sel = $<HTMLSelectElement>("#v-monitor");
+  sel.replaceChildren();
+  sel.hidden = !screen || screen.monitors.length < 2;
+  if (!screen) return;
+  const { monitor, monitors } = screen;
+  const main = monitors.find((m) => m.name === "primary");
+  // 0 stands for the main one, whichever that is. hosts before 0.9.1 do not
+  // say, so there it has an entry of its own.
+  sel.append(new Option(t("sess.mainScreen"), "0", true, monitor === 0 || monitor === main?.index));
+  let n = main ? 2 : 1;
+  for (const m of monitors) {
+    if (m === main) continue;
+    sel.append(new Option(t("sess.screenN", { i: n++ }), String(m.index), false, m.index === monitor));
+  }
+}
 
 /** The host's `stop_reason` codes; older hosts send an English sentence. */
 const STOP_REASONS: Record<string, Key> = {
@@ -1818,6 +1924,7 @@ async function init() {
   $("#greeting").textContent = greeting();
   app = await invoke<AppInfo>("app_info");
   settings = await invoke<Settings>("get_settings");
+  lan = await invoke<LanDevice[]>("lan_devices");
   loadHistory();
   initHistory({
     nameOf,

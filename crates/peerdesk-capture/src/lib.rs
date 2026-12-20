@@ -137,11 +137,16 @@ pub fn unix_us() -> u64 {
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{Capturer, monitors};
+pub use windows::{Capturer, monitors, primary_index};
 
 #[cfg(not(windows))]
 pub fn monitors() -> anyhow::Result<Vec<MonitorInfo>> {
     anyhow::bail!("screen capture is only implemented on Windows for now")
+}
+
+#[cfg(not(windows))]
+pub fn primary_index() -> Option<usize> {
+    None
 }
 
 #[cfg(not(windows))]

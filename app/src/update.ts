@@ -14,12 +14,12 @@ const $ = (sel: string) => document.querySelector<HTMLElement>(sel)!;
 /**
  * Release notes as short bullet points. latest.json carries both languages:
  * the Turkish items as "- " lines, the English ones below them as "> " lines,
- * which versions before the languages skip. Turkish if there is no English.
+ * which versions before the languages skip. Other UI languages get the English ones, Turkish if there are none.
  */
 export function noteItems(body: string | undefined): string[] {
   const lines = (body ?? "").split(/\r?\n/).map((l) => l.trim());
   const items = (mark: RegExp) => lines.filter((l) => mark.test(l)).map((l) => l.replace(mark, ""));
-  const en = lang() === "en" ? items(/^>\s+/) : [];
+  const en = lang() !== "tr" ? items(/^>\s+/) : [];
   return (en.length ? en : items(/^[-*•]\s+/))
     .map((l) => l.replace(/\*\*(.+?)\*\*/g, "$1").replace(/`(.+?)`/g, "$1"))
     .slice(0, 12);

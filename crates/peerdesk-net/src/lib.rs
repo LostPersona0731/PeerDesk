@@ -13,17 +13,19 @@
 //!
 //! Modules:
 //! - [`identity`]: persistent node key, DPAPI-encrypted on Windows.
+//! - [`lan`]: finding other devices on the local network.
 //! - [`security`]: restricted mode (allow-list) and rate limits.
 //! - [`Session`]: one approved peer connection with a framed control stream.
 
 mod dpapi;
 pub mod identity;
+pub mod lan;
 pub mod security;
 mod session;
 
 use std::{
     collections::HashMap,
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::Path,
     sync::{Arc, Mutex as StdMutex},
     time::{Duration, Instant},
@@ -317,6 +319,28 @@ impl Node {
     /// This node's permanent ID. Share it with the peer.
     pub fn id(&self) -> NodeId {
         self.door.endpoint().id()
+    }
+
+    /// The permanent identity, to sign local network announcements with.
+    pub fn secret_key(&self) -> &SecretKey {
+        self.door.endpoint().secret_key()
+    }
+
+    /// Our IPv4 addresses inside local networks; empty in private mode.
+    pub fn lan_addrs(&self) -> Vec<Ipv4Addr> {
+        let mut ips: Vec<Ipv4Addr> = self
+            .session_ep()
+            .addr()
+            .ip_addrs()
+            .filter(|a| lan::is_lan(a.ip()))
+            .filter_map(|a| match a.ip() {
+                IpAddr::V4(ip) => Some(ip),
+                IpAddr::V6(_) => None,
+            })
+            .collect();
+        ips.sort();
+        ips.dedup();
+        ips
     }
 
     /// File transfer service.

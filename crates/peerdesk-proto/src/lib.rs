@@ -154,6 +154,21 @@ pub enum ControlMessage {
     /// Host: the person at the shared computer is using its mouse. Remote
     /// input pauses until the mouse has been still for a moment.
     HostBusy(bool),
+    /// Host: let us swap sides, so that the host watches the viewer instead.
+    /// Only sent to a viewer that knows it (see [`can_reverse`]).
+    ReverseRequest,
+    /// The viewer's answer: what the host may do on the viewer's computer, or
+    /// `None` when declined. From here on the roles are swapped.
+    ReverseAnswer(Option<Permissions>),
+}
+
+/// Does PeerDesk `version` know [`ControlMessage::ReverseRequest`]? Older ones
+/// would end the session over a message they cannot read. Asking first keeps
+/// the protocol version, and with it connections to them.
+pub fn can_reverse(version: &str) -> bool {
+    let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    let mut next = || parts.next().unwrap_or(0);
+    (next(), next(), next()) >= (0, 9, 1)
 }
 
 /// What the sharing side reports about itself.
@@ -302,12 +317,14 @@ impl ControlMessage {
             | Self::RequestKeyframe
             | Self::FrameAck { .. }
             | Self::Input(_)
-            | Self::ViewerPointer { .. } => SentBy::Viewer,
+            | Self::ViewerPointer { .. }
+            | Self::ReverseAnswer(_) => SentBy::Viewer,
             Self::ScreenStarted(_)
             | Self::ScreenStopped { .. }
             | Self::HostStats(_)
             | Self::PermissionsChanged(_)
-            | Self::HostBusy(_) => SentBy::Host,
+            | Self::HostBusy(_)
+            | Self::ReverseRequest => SentBy::Host,
             Self::Ping { .. }
             | Self::Pong { .. }
             | Self::Text(_)
@@ -475,6 +492,25 @@ mod tests {
         }
     }
 
+    /// Only a host asks to swap, only a viewer agrees: a viewer cannot make
+    /// the host watch it unasked, nor a host take the viewer's screen.
+    #[test]
+    fn swapping_sides() {
+        assert!(!ControlMessage::ReverseRequest.sent_by().viewer_may_send());
+        let answer = ControlMessage::ReverseAnswer(Some(Permissions::FULL));
+        assert!(!answer.sent_by().host_may_send());
+        for (version, knows) in [
+            ("0.9.0", false),
+            ("0.8.3", false),
+            ("0.9.1", true),
+            ("0.10.0", true),
+            ("1.0.0", true),
+            ("", false),
+        ] {
+            assert_eq!(can_reverse(version), knows, "{version}");
+        }
+    }
+
     #[test]
     fn handshake_messages_are_refused_inside_a_session() {
         for msg in [
@@ -567,10 +603,15 @@ pub struct ScreenInfo {
     pub monitors: Vec<MonitorDesc>,
 }
 
+/// [`MonitorDesc::name`] of the main screen.
+pub const PRIMARY_MONITOR: &str = "primary";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MonitorDesc {
     /// 1-based, as in [`ScreenRequest::monitor`].
     pub index: u32,
+    /// [`PRIMARY_MONITOR`] for the main screen; otherwise its device name,
+    /// as for every monitor from hosts before 0.9.1.
     pub name: String,
     pub width: u32,
     pub height: u32,

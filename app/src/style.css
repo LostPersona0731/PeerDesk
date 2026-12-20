@@ -47,6 +47,9 @@
   --avatar-bg: linear-gradient(135deg, #9b85ff, #5b3bf0);
   --tile-on-bg: linear-gradient(160deg, rgb(139 123 255 / .16), transparent 70%), var(--card);
   --glow: 8px;
+  /* The "direct P2P" chip, and the ink on a filled green or blue disc. */
+  --route: #4aa8ff;
+  --trust-ink: #08120e;
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -121,7 +124,7 @@ button.small { padding: 6px 11px; font-size: 12.5px; border-radius: 8px; }
 /* Compact ID card under the brand. */
 .id-card {
   display: grid; grid-template-columns: 1fr auto; grid-template-rows: auto auto; align-items: center;
-  gap: 2px 8px; width: 100%; padding: 10px 12px; border-radius: 12px; text-align: left;
+  gap: 2px 8px; width: 100%; padding: 10px 12px; border-radius: 12px; text-align: start;
   border: 1px solid var(--border); font-weight: 400;
   background: var(--id-card-bg);
 }
@@ -147,7 +150,7 @@ button.small { padding: 6px 11px; font-size: 12.5px; border-radius: 8px; }
 .q-icon.green { --tint: var(--green); }
 .q-icon.blue { --tint: var(--blue); }
 /* A quick row that opens something instead of switching. */
-.link-row { width: 100%; border: 0; background: transparent; text-align: left; font-weight: 400; justify-content: flex-start; }
+.link-row { width: 100%; border: 0; background: transparent; text-align: start; font-weight: 400; justify-content: flex-start; }
 .link-row:hover { background: var(--card); }
 .link-row > .ic { color: var(--faint); }
 .link-row:hover > .ic { color: var(--text); }
@@ -205,9 +208,12 @@ button.small { padding: 6px 11px; font-size: 12.5px; border-radius: 8px; }
 .hero-sub { color: var(--muted); margin-top: 10px; max-width: 560px; line-height: 1.55; }
 .connect-box {
   display: flex; align-items: center; gap: 10px; margin-top: 22px; max-width: 640px;
-  padding: 6px 6px 6px 14px; border-radius: 13px; border: 1px solid var(--border-hi);
+  padding: 6px; padding-inline-start: 14px; border-radius: 13px; border: 1px solid var(--border-hi);
   background: var(--connect-bg); transition: border-color .15s, box-shadow .15s;
 }
+/* Right to left: arrows point the other way, IDs still read from the left. */
+[dir="rtl"] #connect .ic, [dir="rtl"] .link-row > .ic { transform: scaleX(-1); }
+[dir="rtl"] .device small { unicode-bidi: plaintext; text-align: right; }
 .connect-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
 .connect-box > .ic { color: var(--muted); }
 .connect-box input { border: 0; background: transparent; padding: 10px 4px; font-size: 15px; box-shadow: none !important; }
@@ -230,12 +236,29 @@ button.small { padding: 6px 11px; font-size: 12.5px; border-radius: 8px; }
 }
 .chip.ok { color: var(--green); border-color: color-mix(in srgb, var(--green) 35%, transparent); }
 .chip.warn { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 35%, transparent); }
-.chip.private { color: var(--green); border-color: color-mix(in srgb, var(--green) 35%, transparent); }
+.chip.trust.private { --tint: var(--accent); }
 button.chip { font-weight: 400; transition: border-color .15s, background .15s, color .15s; }
 button.chip:hover { background: rgb(255 255 255 / .06); border-color: var(--muted); color: var(--text); }
-button.chip.ok:hover, button.chip.private:hover { color: var(--green); border-color: color-mix(in srgb, var(--green) 60%, transparent); }
+button.chip.ok:hover { color: var(--green); border-color: color-mix(in srgb, var(--green) 60%, transparent); }
 button.chip.warn:hover { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 60%, transparent); }
 button.chip:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
+/* What every connection has: encrypted, and straight to the other device. */
+.chip.trust {
+  --tint: var(--green);
+  gap: 8px; padding: 6px 13px 6px 7px; font-size: 12.5px; font-weight: 600; color: var(--text);
+  border-color: color-mix(in srgb, var(--tint) 55%, transparent);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--tint) 24%, transparent), color-mix(in srgb, var(--tint) 9%, transparent));
+  box-shadow: 0 0 16px -4px color-mix(in srgb, var(--tint) 55%, transparent);
+}
+.chip.trust.route { --tint: var(--route); }
+.chip.trust .ic {
+  box-sizing: content-box; padding: 4px; border-radius: 50%; color: var(--trust-ink); background: var(--tint); stroke-width: 2.2;
+}
+button.chip.trust:hover {
+  color: var(--text); border-color: var(--tint);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--tint) 34%, transparent), color-mix(in srgb, var(--tint) 16%, transparent));
+}
+button.chip.trust:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--tint) 35%, transparent); }
 /* A setting the home page sent the user to. */
 .set-row.flash { animation: flash 1.6s ease-out; }
 @keyframes flash { from { background: var(--accent-soft); } }
@@ -267,6 +290,17 @@ button.chip:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-so
 .device:hover .dev-actions .pin, .device .dev-actions .pin.on { opacity: 1; }
 .device .dev-actions .pin.on { color: var(--icon-accent); }
 .device .dev-actions .pin.on .ic { fill: currentColor; }
+/* On the local network right now. */
+.device.local {
+  border-color: color-mix(in srgb, var(--green) 32%, transparent);
+  background: linear-gradient(120deg, color-mix(in srgb, var(--green) 9%, transparent), transparent 65%), var(--card);
+}
+.device.local:hover { border-color: color-mix(in srgb, var(--green) 55%, transparent); }
+.device.local .dev-icon { color: var(--green); background: color-mix(in srgb, var(--green) 13%, transparent); }
+.local-badge {
+  flex: none; padding: 3px 7px; border-radius: 6px; font-size: 10px; font-weight: 700; letter-spacing: .07em; color: var(--green);
+  border: 1px solid color-mix(in srgb, var(--green) 40%, transparent); background: color-mix(in srgb, var(--green) 13%, transparent);
+}
 .empty { color: var(--faint); font-size: 13px; }
 
 /* ----- settings modal ----- */
@@ -341,20 +375,50 @@ dialog.name-dlg .set-row input { background: var(--bg); }
 .transfer-list.compact li { padding: 9px 10px; }
 
 
-/* Host bar: its own small, transparent, always-on-top window. The window
+/* Host bar: its own small, transparent window, on top while pinned. The window
    grows to show the chat under the bar. */
 body.bar-window { background: transparent; display: flex; flex-direction: column; gap: 6px; }
 .host-bar {
-  flex: none; height: 52px; display: flex; align-items: center; gap: 2px; padding: 0 6px;
-  background: rgb(var(--overlay) / .97); border: 1px solid var(--border-hi); border-radius: 14px; user-select: none;
+  --state: var(--faint);
+  flex: none; height: 50px; display: flex; align-items: center; gap: 2px; padding: 0 8px 0 7px; user-select: none;
+  border: 1px solid color-mix(in srgb, var(--state) 45%, var(--border-hi)); border-radius: 14px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--state) 15%, transparent), transparent 42%), rgb(var(--overlay) / .98);
+  transition: border-color .25s;
 }
+/* Someone sees the screen; the person here has the mouse. */
+.host-bar[data-state="watching"] { --state: var(--green); }
+.host-bar[data-state="local"] { --state: var(--amber); }
 .bar-chat {
   flex: 1; min-height: 0; padding: 10px;
   background: rgb(var(--overlay) / .97); border: 1px solid var(--border-hi); border-radius: 14px;
 }
-.hb-peer { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; height: 100%; padding-left: 6px; cursor: grab; }
+.hb-peer { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; height: 100%; padding-inline: 1px 6px; cursor: grab; }
 .hb-peer * { pointer-events: none; }
-.hb-name { font-size: 13px; font-weight: 600; white-space: nowrap; margin-top: 2px; }
+.hb-badge {
+  position: relative; width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; flex: none;
+  color: var(--state); background: color-mix(in srgb, var(--state) 16%, transparent);
+}
+.hb-badge .live-dot { position: absolute; right: -2px; bottom: -2px; width: 8px; height: 8px; outline: 2px solid rgb(var(--overlay)); background: var(--state); }
+.hb-text { display: grid; gap: 0; min-width: 0; }
+.hb-text strong { font-size: 12.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hb-text small { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 11px; color: var(--muted); }
+#hb-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-bar[data-state="local"] #hb-status { color: var(--amber); }
+.hb-monitor {
+  flex: none; padding: 0 5px; border-radius: 5px; font-size: 10px; font-weight: 600; white-space: nowrap; color: var(--text);
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+/* Switches of one kind, held together. */
+.hb-perms, .pill-lights { display: flex; gap: 2px; padding: 3px; border-radius: 12px; background: rgb(255 255 255 / .045); }
+.hb-perms { margin-inline-end: 3px; padding: 2px; border-radius: 10px; }
+.host-bar .pb { width: 29px; height: 30px; border-radius: 8px; }
+.host-bar .hb-perms .pb { height: 28px; }
+.host-bar .pb.off::after { left: 7px; right: 7px; }
+#hb-pin .ic { transition: transform .15s; }
+#hb-pin:not(.active) .ic { transform: rotate(45deg); }
+#hb-reverse.dim { opacity: .4; }
+#hb-reverse.waiting { color: var(--accent); background: var(--accent-soft); animation: wait 1.2s ease-in-out infinite alternate; }
+@keyframes wait { to { opacity: .45; } }
 /* The bar tucked away: a small tab at the bottom edge that opens it again. */
 .bar-tab {
   position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 0;
@@ -403,14 +467,21 @@ body.bar-window { background: transparent; display: flex; flex-direction: column
 }
 .pill-wrap.show { transform: translate(-50%, 0); opacity: 1; }
 .pill {
-  display: flex; align-items: center; gap: 2px; padding: 5px; border-radius: 14px;
-  background: rgb(var(--overlay) / .9); border: 1px solid var(--border-hi);
+  display: flex; align-items: center; gap: 3px; padding: 7px; border-radius: 18px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 13%, transparent), transparent 35%), rgb(var(--overlay) / .93);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border-hi));
   backdrop-filter: blur(14px); box-shadow: 0 12px 34px rgb(0 0 0 / .5);
 }
-.pill-peer { display: flex; align-items: center; gap: 8px; padding: 0 10px 0 8px; height: 32px; cursor: grab; font-size: 12.5px; }
+.pill-peer { display: flex; align-items: center; gap: 8px; padding: 0 8px; height: 36px; cursor: grab; font-size: 13px; }
 .pill-peer * { pointer-events: none; }
 .pill-name { font-weight: 600; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pill-rtt { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pill-rtt {
+  color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap;
+  padding: 2px 7px; border-radius: 6px; background: rgb(255 255 255 / .06);
+}
+.pill-rtt:empty { display: none; }
+.pill > .pb { height: 36px; border-radius: 10px; }
+.pill-lights .pb { height: 30px; }
 .ring { width: 12px; height: 12px; border-radius: 50%; background: var(--faint); flex: none; box-shadow: 0 0 0 3px rgb(255 255 255 / .05); }
 .ring.good { background: var(--green); box-shadow: 0 0 var(--glow) color-mix(in srgb, var(--green) 70%, transparent); }
 .ring.fair { background: var(--amber); box-shadow: 0 0 var(--glow) color-mix(in srgb, var(--amber) 60%, transparent); }
@@ -431,11 +502,15 @@ body.bar-window { background: transparent; display: flex; flex-direction: column
 .pb:disabled { opacity: .3; }
 .host-bar .pb.off .ic { color: var(--faint); }
 .pb.red:hover { background: color-mix(in srgb, var(--red) 18%, transparent); color: var(--red-ink); }
+/* Ending the connection: the one button that must be found at once. */
+.pb.end { color: #fff; background: color-mix(in srgb, var(--red) 82%, #000); margin-inline-start: 4px; }
+.pb.end:hover { color: #fff; background: var(--red); }
 .pb.wc-close:hover { background: #c42b1c; color: #fff; }
 .pill-select {
-  width: auto; height: 32px; padding: 0 8px; margin: 0 2px; font-size: 12px; border-radius: 9px;
+  width: auto; height: 34px; padding: 0 8px; margin: 0 2px; font-size: 12px; border-radius: 10px;
   background: transparent; border-color: transparent; color: var(--muted); cursor: pointer;
 }
+.pill-select.which { color: var(--text); font-weight: 600; background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
 .pill-select:hover { background: rgb(255 255 255 / .07); color: var(--text); }
 .pill-stats {
   font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; padding: 4px 10px; border-radius: 8px;
@@ -533,7 +608,7 @@ dialog.req { width: min(500px, 94vw); }
 .tiles { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 14px; }
 .tile {
   position: relative; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 4px;
-  padding: 14px 12px; border-radius: 13px; text-align: left; white-space: normal;
+  padding: 14px 12px; border-radius: 13px; text-align: start; white-space: normal;
   background: var(--card); border: 1px solid var(--border); color: var(--muted);
 }
 .tile strong { color: var(--text); font-size: 13px; font-weight: 600; margin-top: 8px; }
@@ -701,6 +776,7 @@ dialog .ua-perms label { display: flex; align-items: center; gap: 7px; font-size
   --avatar-bg: var(--card-hi);
   --tile-on-bg: var(--card-hi);
   --glow: 0px;
+  --route: #6aa9e0;
 }
 :root[data-theme="graphite"] .q-icon { --tint: var(--muted); --tint-line: 0%; --tint-fill: 0%; }
 :root[data-theme="graphite"] .set-tab.active .q-icon { --tint: var(--text); }

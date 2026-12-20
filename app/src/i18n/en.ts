@@ -123,6 +123,7 @@ export const en = {
   "hist.reason": "How it ended",
   "hist.endedYou": "You disconnected",
   "hist.endedPeer": "The other side disconnected",
+  "hist.endedReversed": "Sides were swapped, went on the other way round",
   "hist.endedLost": "Connection lost ({reason})",
   "hist.seconds": "{n} s",
   "hist.minutes": "{n} min",
@@ -159,6 +160,7 @@ export const en = {
   "home.routeHint": "Choose the connection route",
   "home.routeDirect": "Direct P2P",
   "home.routeHidden": "IP address always hidden",
+  "home.lan": "Devices on your local network",
   "home.recent": "Recent connections",
   "home.recentEmpty": 
     "No connections yet. Devices you connect to, or that connect to you, show up here.",
@@ -178,6 +180,7 @@ export const en = {
   "dev.unpin": "Unpin",
   "dev.pin": "Pin",
   "dev.clickToConnect": "Click to connect",
+  "dev.local": "On the same local network as you right now",
   "dev.settings": "Device settings",
   "dev.name": "Name",
   "dev.namePlaceholder": "E.g. Mum's computer",
@@ -238,11 +241,8 @@ export const en = {
   // Both languages, so it can be found in either.
   "set.language": "Language / Dil",
   "set.uiLanguage": "Interface language",
-  "set.uiLanguageHint": "Automatic: Turkish if Windows is in Turkish, English otherwise.",
+  "set.uiLanguageHint": "Automatic: the language Windows is in, or English if PeerDesk does not speak it.",
   "set.langAuto": "Automatic",
-  // Language names stay in their own language.
-  "set.langTr": "Türkçe",
-  "set.langEn": "English",
   "set.appearance": "Appearance",
   "set.theme": "Theme",
   "set.themeHint": "Only the colours change; layout and sizes stay the same.",
@@ -284,6 +284,9 @@ export const en = {
   "set.private": "Never show my IP address",
   "set.privateHint": 
     "Not even someone you accept can see your IP address; the connection always goes through a server. The picture may be a little slower. Even when this is off, your IP address goes to no one until you accept.",
+  "set.lan": "Find devices on the local network",
+  "set.lanHint":
+    "Devices with PeerDesk open on the same network show up on the home page by themselves, and they see this device's name and ID. Connecting still needs approval. This device stays hidden in incognito mode and while your IP address is hidden.",
   "set.relay": "Your own server",
   "set.relayHint": "If left empty, free public servers are used.",
   "set.relayPlaceholder": "https://relay.example.com",
@@ -383,6 +386,17 @@ export const en = {
   "req.withdrawn": "The other side withdrew the connection request.",
   "req.failed": "Couldn't set up the connection: {e}",
 
+  // ----- Swapping sides during a connection -----
+  "rev.button": "Swap sides: connect to their screen",
+  "rev.unsupported": "The other side's PeerDesk is too old to swap sides.",
+  "rev.declined": "The other side declined the swap.",
+  "rev.failed": "Couldn't swap sides: {e}",
+  "rev.badge": "Wants to swap sides",
+  // Follows the other side's name.
+  "rev.text": "now wants to see this device's screen. If you accept, you stop seeing theirs. Choose what else to allow:",
+  "rev.nowViewing": "Sides swapped: you now see {name}.",
+  "rev.nowShared": "Sides swapped: {name} now sees your screen.",
+
   // ----- Viewing another device -----
   "sess.waiting": "Waiting for the picture…",
   "sess.noScreen": "Permission to see the screen wasn't given.",
@@ -391,8 +405,8 @@ export const en = {
   "sess.ended": "Connection ended: {reason}",
   "sess.peerTurnedOn": "The other side turned on: {perm}",
   "sess.peerTurnedOff": "The other side turned off: {perm}",
-  "sess.mainScreen": "Main screen",
-  "sess.screenN": "Screen {i}",
+  "sess.mainScreen": "Main monitor",
+  "sess.screenN": "Monitor {i}",
   "sess.stopped": "The picture stopped: {reason}",
   // Why the picture stopped (`stop_reason` codes from the host).
   "sess.stopNotPermitted": "no permission to see the screen",
@@ -483,10 +497,17 @@ export const en = {
   // ----- Bar on the shared side -----
   "bar.drag": "Drag to move",
   "bar.minimize": "Minimize to the taskbar",
+  "bar.pinned": "Always on top. Click to let other windows cover it.",
+  "bar.unpinned": "Not kept on top. Click to keep it above other windows.",
   "bar.notRequested": "{perm}: not requested",
   "bar.on": "{perm} on. Click to turn off.",
   "bar.off": "{perm} off. Click to turn on.",
   "bar.youAreUsing": "you're using the mouse or keyboard",
+  // The state in the bar, as short as can be.
+  "bar.sLocal": "You have control",
+  "bar.sConnected": "Connected",
+  "bar.sControls": "Can control",
+  "bar.sSees": "Sees your screen",
   "bar.connected": "connected",
   "bar.seesAndControls": "sees your screen, can control it",
   "bar.sees": "sees your screen",

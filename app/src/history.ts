@@ -130,6 +130,7 @@ function summary(e: Entry) {
 function endReason(e: Entry) {
   if (e.reason === "disconnected") return t("hist.endedYou");
   if (e.reason === "peer disconnected") return t("hist.endedPeer");
+  if (e.reason === "reversed") return t("hist.endedReversed");
   return t("hist.endedLost", { reason: e.reason });
 }
 

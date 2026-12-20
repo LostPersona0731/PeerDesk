@@ -8,19 +8,24 @@
   </head>
   <body class="bar-window">
     <div class="host-bar">
-      <div class="hb-peer" data-tauri-drag-region data-i18n-title="bar.drag">
-        <span class="live-dot" id="hb-dot"></span>
-        <strong class="hb-name" id="hb-peer"></strong>
+      <div class="hb-peer" id="hb-handle" data-tauri-drag-region>
+        <span class="hb-badge"><i data-icon="monitor" data-size="15"></i><span class="live-dot" id="hb-dot"></span></span>
+        <span class="hb-text">
+          <strong id="hb-peer"></strong>
+          <small><span id="hb-status"></span><span class="hb-monitor" id="hb-monitor" hidden></span></small>
+        </span>
       </div>
-      <span class="pill-sep"></span>
+      <div class="hb-perms">
       <button class="pb" data-hperm="control"><i data-icon="mouse" data-size="17"></i></button>
       <button class="pb" data-hperm="file_transfer"><i data-icon="folder" data-size="17"></i></button>
       <button class="pb" data-hperm="clipboard"><i data-icon="clipboard" data-size="17"></i></button>
       <button class="pb" data-hperm="audio"><i data-icon="volume" data-size="17"></i></button>
-      <span class="pill-sep"></span>
+      </div>
+      <button class="pb" id="hb-reverse"><i data-icon="swap" data-size="17"></i></button>
       <button class="pb" id="hb-chat" data-i18n-title="chat.toggle"><i data-icon="chat" data-size="17"></i></button>
+      <button class="pb" id="hb-pin"><i data-icon="pin" data-size="15"></i></button>
       <button class="pb" id="hb-hide" data-i18n-title="bar.minimize"><i data-icon="win-min" data-size="15"></i></button>
-      <button class="pb red" id="hb-disconnect" data-i18n-title="common.disconnect"><i data-icon="power" data-size="17"></i></button>
+      <button class="pb end" id="hb-disconnect" data-i18n-title="common.disconnect"><i data-icon="power" data-size="17"></i></button>
     </div>
     <!-- Chat: the window grows to show it under the bar. -->
     <section class="bar-chat chat-box" id="bar-chat" hidden>

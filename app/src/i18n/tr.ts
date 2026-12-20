@@ -118,6 +118,7 @@ export const tr = {
   "hist.reason": "Nasıl bitti",
   "hist.endedYou": "Bağlantıyı sen kestin",
   "hist.endedPeer": "Karşı taraf bağlantıyı kesti",
+  "hist.endedReversed": "Bağlantı çevrildi, öbür yönde sürdü",
   "hist.endedLost": "Bağlantı koptu ({reason})",
   "hist.seconds": "{n} sn",
   "hist.minutes": "{n} dk",
@@ -151,6 +152,7 @@ export const tr = {
   "home.routeHint": "Bağlantı yolunu ayarla",
   "home.routeDirect": "Doğrudan P2P",
   "home.routeHidden": "IP adresi hep gizli",
+  "home.lan": "Yerel ağındaki cihazlar",
   "home.recent": "Son bağlantılar",
   "home.recentEmpty": "Henüz bağlantı yok. Bağlandığın ya da sana bağlanan cihazlar burada görünür.",
 
@@ -168,6 +170,7 @@ export const tr = {
   "dev.unpin": "Sabitlemeyi kaldır",
   "dev.pin": "Sabitle",
   "dev.clickToConnect": "Bağlanmak için tıkla",
+  "dev.local": "Şu an seninle aynı yerel ağda",
   "dev.settings": "Cihaz ayarları",
   "dev.name": "İsim",
   "dev.namePlaceholder": "Örn. Annemin bilgisayarı",
@@ -219,14 +222,11 @@ export const tr = {
   "set.ownNamePlaceholder": "Cihazının adı",
   "set.incognitoNote":
     "Gizli mod açık: şu an {name} adıyla ve geçici bir ID ile görünüyorsun. Gizli mod kapanınca her zamanki adın ve ID'n geri gelir.",
-  // Both languages, so it can be found in either.
+  // In English too, so it can be found in any language.
   "set.language": "Dil / Language",
   "set.uiLanguage": "Arayüz dili",
-  "set.uiLanguageHint": "Otomatik: Windows Türkçeyse Türkçe, değilse İngilizce.",
+  "set.uiLanguageHint": "Otomatik: Windows'un dili; PeerDesk o dili bilmiyorsa İngilizce.",
   "set.langAuto": "Otomatik",
-  // Language names stay in their own language.
-  "set.langTr": "Türkçe",
-  "set.langEn": "English",
   "set.appearance": "Görünüm",
   "set.theme": "Tema",
   "set.themeHint": "Sadece renkler değişir; düzen ve boyutlar aynı kalır.",
@@ -266,6 +266,9 @@ export const tr = {
   "set.private": "IP adresimi hiç gösterme",
   "set.privateHint":
     "Kabul ettiğin kişi bile IP adresini göremez; bağlantı hep sunucu üzerinden geçer. Görüntü biraz daha yavaş olabilir. Kapalıyken de IP adresin sen kabul etmeden kimseye gitmez.",
+  "set.lan": "Yerel ağdaki cihazları bul",
+  "set.lanHint":
+    "Aynı ağda PeerDesk açık olan cihazlar ana sayfada kendiliğinden görünür; onlar da bu cihazın adını ve ID'sini görür. Bağlanmak yine onay ister. Gizli moddayken ve IP adresin gizliyken bu cihaz görünmez.",
   "set.relay": "Kendi sunucun",
   "set.relayHint": "Boş bırakılırsa ücretsiz genel sunucular kullanılır.",
   "set.relayPlaceholder": "https://relay.ornek.com",
@@ -361,6 +364,17 @@ export const tr = {
   "req.withdrawn": "Karşı taraf bağlantı isteğinden vazgeçti.",
   "req.failed": "Bağlantı kurulamadı: {e}",
 
+  // ----- Swapping sides during a connection -----
+  "rev.button": "Bağlantıyı çevir: sen onun ekranına bağlan",
+  "rev.unsupported": "Karşı tarafın PeerDesk sürümü eski; bağlantı çevrilemiyor.",
+  "rev.declined": "Karşı taraf çevirmeyi kabul etmedi.",
+  "rev.failed": "Bağlantı çevrilemedi: {e}",
+  "rev.badge": "Bağlantıyı çevirmek istiyor",
+  // Follows the other side's name.
+  "rev.text": "şimdi de bu cihazın ekranını görmek istiyor. Kabul edersen sen onun ekranını görmezsin. Başka neye izin vereceğini seç:",
+  "rev.nowViewing": "Bağlantı çevrildi: artık {name} cihazını sen görüyorsun.",
+  "rev.nowShared": "Bağlantı çevrildi: artık {name} senin ekranını görüyor.",
+
   // ----- Viewing another device -----
   "sess.waiting": "Görüntü bekleniyor…",
   "sess.noScreen": "Ekran izni verilmedi.",
@@ -369,8 +383,8 @@ export const tr = {
   "sess.ended": "Bağlantı bitti: {reason}",
   "sess.peerTurnedOn": "Karşı taraf şunu açtı: {perm}",
   "sess.peerTurnedOff": "Karşı taraf şunu kapattı: {perm}",
-  "sess.mainScreen": "Ana ekran",
-  "sess.screenN": "Ekran {i}",
+  "sess.mainScreen": "Ana Monitör",
+  "sess.screenN": "{i}. Monitör",
   "sess.stopped": "Görüntü durdu: {reason}",
   // Why the picture stopped (`stop_reason` codes from the host).
   "sess.stopNotPermitted": "ekranı görme izni yok",
@@ -451,10 +465,17 @@ export const tr = {
   // ----- Bar on the shared side -----
   "bar.drag": "Sürükleyerek taşı",
   "bar.minimize": "Görev çubuğuna küçült",
+  "bar.pinned": "Hep üstte. Diğer pencerelerin altında kalabilmesi için tıkla.",
+  "bar.unpinned": "Üstte tutulmuyor. Hep üstte kalması için tıkla.",
   "bar.notRequested": "{perm}: istenmedi",
   "bar.on": "{perm} açık. Kapatmak için tıkla.",
   "bar.off": "{perm} kapalı. Açmak için tıkla.",
   "bar.youAreUsing": "fareyi veya klavyeyi sen kullanıyorsun",
+  // The state in the bar, as short as can be.
+  "bar.sLocal": "Kontrol sende",
+  "bar.sConnected": "Bağlı",
+  "bar.sControls": "Kontrol edebilir",
+  "bar.sSees": "Ekranını görüyor",
   "bar.connected": "bağlı",
   "bar.seesAndControls": "ekranını görüyor, kontrol edebilir",
   "bar.sees": "ekranını görüyor",

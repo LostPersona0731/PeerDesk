@@ -18,7 +18,7 @@ use tauri::{AppHandle, Emitter, Manager, State, ipc::Channel, ipc::InvokeRespons
 
 use crate::{
     autoupdate::{AutoUpdate, WindowState},
-    core::{ChatMessage, Core, NetError, NodeInfo, SessionInfo},
+    core::{ChatMessage, Core, LanDevice, NetError, NodeInfo, SessionInfo},
     settings::{Device, Settings},
 };
 
@@ -36,8 +36,8 @@ struct AppInfo {
     first_run: bool,
     /// The Windows computer name, offered as the device name.
     system_name: String,
-    /// "tr" when Windows is in Turkish, otherwise "en": what the "auto"
-    /// language is, the same for every window and the tray.
+    /// What the "auto" language is (see `i18n::system`), the same for every
+    /// window and the tray.
     system_lang: &'static str,
     /// This version's items from the changelog of the language in use;
     /// the Turkish ones when that has none.
@@ -66,7 +66,8 @@ fn release_notes(changelog: &str, version: &str) -> Vec<String> {
 fn notes(version: &str) -> Vec<String> {
     let log = match i18n::current() {
         i18n::Lang::Tr => CHANGELOG,
-        i18n::Lang::En => CHANGELOG_EN,
+        // The notes are only written in these two.
+        _ => CHANGELOG_EN,
     };
     let notes = release_notes(log, version);
     if notes.is_empty() {
@@ -309,6 +310,24 @@ async fn connect(core: State<'_, Arc<Core>>, peer: String) -> R<SessionInfo> {
     core.inner().connect(peer.trim()).await.map_err(err)
 }
 
+/// PeerDesk devices on the local network right now (`lan-devices` tells changes).
+#[tauri::command]
+fn lan_devices(core: State<'_, Arc<Core>>) -> Vec<LanDevice> {
+    core.lan_devices()
+}
+
+/// Host: ask the viewer to swap sides.
+#[tauri::command]
+async fn request_reverse(core: State<'_, Arc<Core>>) -> R<()> {
+    core.request_reverse().await.map_err(err)
+}
+
+/// Viewer: let the host watch this computer instead (`None` = no).
+#[tauri::command]
+async fn answer_reverse(core: State<'_, Arc<Core>>, grant: Option<Permissions>) -> R<()> {
+    core.inner().answer_reverse(grant).await.map_err(err)
+}
+
 #[tauri::command]
 fn cancel_connect(core: State<'_, Arc<Core>>) {
     core.cancel_connect();
@@ -462,11 +481,18 @@ pub fn run() {
     #[cfg(windows)]
     peerdesk_input::enable_dpi_awareness();
 
-    let mut builder = tauri::Builder::default();
+    // Windows hands a low-level hook nothing while a window of its own process
+    // is in front and that process reads raw input, which the window library
+    // does by default. With the bar or the main window in front, the person
+    // here could then not take the mouse back (see LocalInputWatch).
+    let mut builder =
+        tauri::Builder::default().device_event_filter(tauri::DeviceEventFilter::Always);
     // One PeerDesk per user: starting it again (e.g. while it waits in the
     // tray) brings the running one forward instead of a second copy with the
-    // same ID. PEERDESK_INSTANCE allows extra copies with their own profile,
-    // for testing two devices on one computer.
+    // same ID. PEERDESK_INSTANCE allows extra copies, for testing
+    // two devices on one computer. It does not separate their files: set
+    // APPDATA, LOCALAPPDATA and WEBVIEW2_USER_DATA_FOLDER too, or the copy
+    // uses (and overwrites) the real settings and ID.
     if std::env::var_os("PEERDESK_INSTANCE").is_none() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             app.state::<Arc<Core>>().show_main();
@@ -557,6 +583,9 @@ pub fn run() {
             respond_incoming,
             connect,
             cancel_connect,
+            lan_devices,
+            request_reverse,
+            answer_reverse,
             session_info,
             show_main,
             send_pointer,

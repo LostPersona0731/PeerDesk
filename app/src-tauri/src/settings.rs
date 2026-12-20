@@ -44,6 +44,9 @@ pub struct Settings {
     /// UDP port for direct connections; 0 = a free one at random on every
     /// start. A fixed one can be forwarded on a router.
     pub port: u16,
+    /// Find devices on the local network and be found there (see
+    /// `peerdesk_net::lan`). Never announced in private mode or incognito.
+    pub lan_discovery: bool,
     /// Only devices from `devices` may send connection requests; everyone
     /// else is turned away without asking.
     pub restricted: bool,
@@ -81,8 +84,8 @@ pub struct Settings {
     pub downloads_dir: String,
     /// Write the troubleshooting log (see `logfile`). Off unless switched on.
     pub log_to_file: bool,
-    /// UI language: "tr", "en", or "auto": Turkish if Windows is in Turkish,
-    /// English otherwise (see `i18n`). Settings from before it are "auto".
+    /// UI language: a code like "tr", or "auto": the one Windows is in, if
+    /// PeerDesk speaks it, English otherwise (see `i18n`). Settings from before it are "auto".
     pub language: String,
     /// Which change of defaults this file has been through (see
     /// `DEFAULTS_REV`). Files from before it read as 0.
@@ -99,6 +102,7 @@ impl Default for Settings {
             relay_url: String::new(),
             private_mode: false,
             port: 0,
+            lan_discovery: true,
             restricted: false,
             unattended: false,
             close_to_tray: true,

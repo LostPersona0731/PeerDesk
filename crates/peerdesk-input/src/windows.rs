@@ -26,11 +26,11 @@ use windows::Win32::{
         },
         WindowsAndMessaging::{
             CallNextHookEx, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetMessageW,
-            GetSystemMetrics, GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN,
-            LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, MONITORINFOF_PRIMARY, MSG,
-            MSLLHOOKSTRUCT, PostThreadMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetWindowsHookExW, UnhookWindowsHookEx,
-            WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT, WindowFromPoint,
+            GetSystemMetrics, GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT, KillTimer,
+            LLKHF_ALTDOWN, LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED,
+            MONITORINFOF_PRIMARY, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SM_CXVIRTUALSCREEN,
+            SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetTimer, SetWindowsHookExW,
+            UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT, WM_TIMER, WindowFromPoint,
         },
     },
 };
@@ -61,8 +61,22 @@ pub struct MonitorRect {
 }
 
 /// Rectangle of monitor `index` (1-based, same order as screen capture; 0 = primary).
-#[allow(unsafe_code)]
 pub fn monitor_rect(index: usize) -> Result<MonitorRect> {
+    let list = monitors();
+    let found = if index == 0 {
+        list.iter().find(|(_, primary)| *primary)
+    } else {
+        list.get(index - 1)
+    };
+    match found {
+        Some((rect, _)) => Ok(*rect),
+        None => bail!("monitor {index} not found"),
+    }
+}
+
+/// Every monitor in the order of screen capture, and whether it is the primary.
+#[allow(unsafe_code)]
+pub fn monitors() -> Vec<(MonitorRect, bool)> {
     struct Found {
         list: Vec<(RECT, bool)>,
     }
@@ -97,20 +111,19 @@ pub fn monitor_rect(index: usize) -> Result<MonitorRect> {
             LPARAM(&mut found as *mut Found as isize),
         );
     }
-    let rect = if index == 0 {
-        found.list.iter().find(|(_, primary)| *primary)
-    } else {
-        found.list.get(index - 1)
-    };
-    let Some((r, _)) = rect else {
-        bail!("monitor {index} not found");
-    };
-    Ok(MonitorRect {
-        x: r.left,
-        y: r.top,
-        width: (r.right - r.left).max(1) as u32,
-        height: (r.bottom - r.top).max(1) as u32,
-    })
+    found
+        .list
+        .into_iter()
+        .map(|(r, primary)| {
+            let rect = MonitorRect {
+                x: r.left,
+                y: r.top,
+                width: (r.right - r.left).max(1) as u32,
+                height: (r.bottom - r.top).max(1) as u32,
+            };
+            (rect, primary)
+        })
+        .collect()
 }
 
 /// Tag on every event this crate injects (`dwExtraInfo`), so our own hooks
@@ -119,8 +132,19 @@ pub fn monitor_rect(index: usize) -> Result<MonitorRect> {
 /// desktop tool, an on-screen keyboard or key remapping software.
 const OUR_INPUT: usize = 0x5044_4B31; // "PDK1"
 
-/// How long the local mouse and keyboard must be idle before remote input resumes.
-pub const LOCAL_PRIORITY: Duration = Duration::from_millis(1500);
+/// How long the local mouse and keyboard must be idle before the viewer's
+/// mouse moves count again. Long enough to stop and read for a moment without
+/// the pointer being pulled away by a viewer that keeps moving.
+pub const LOCAL_PRIORITY: Duration = Duration::from_millis(2500);
+
+/// A click or a key press of the viewer is meant: it takes the control back
+/// after this much shorter pause.
+pub const TAKE_BACK: Duration = Duration::from_millis(800);
+
+/// How often the local input hooks are put in again: Windows quietly drops a
+/// low-level hook that once answered too late (a busy or just woken computer),
+/// and another program's newer hook may swallow events before ours.
+const REHOOK_MS: u32 = 3000;
 
 /// Milliseconds since [`epoch`] of the last mouse or keyboard event made by a
 /// person at this computer (not injected); 0 = none yet.
@@ -139,8 +163,38 @@ fn epoch() -> Instant {
 /// Has the person at this computer used the mouse or keyboard within
 /// [`LOCAL_PRIORITY`]? Only meaningful while a [`LocalInputWatch`] runs.
 pub fn local_input_active() -> bool {
-    let last = LAST_LOCAL_INPUT.load(Ordering::Relaxed);
-    last != 0 && epoch().elapsed().as_millis() as u64 - last < LOCAL_PRIORITY.as_millis() as u64
+    local_idle(LAST_LOCAL_INPUT.load(Ordering::Relaxed)).is_some_and(|i| i < LOCAL_PRIORITY)
+}
+
+/// How long ago `last` (a value of [`LAST_LOCAL_INPUT`]) was.
+fn local_idle(last: u64) -> Option<Duration> {
+    let now = epoch().elapsed().as_millis() as u64;
+    (last != 0).then(|| Duration::from_millis(now.saturating_sub(last)))
+}
+
+/// Who a remote event finds in control of this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// The person here: the event is dropped.
+    Local,
+    /// The viewer, as before.
+    Remote,
+    /// The viewer again, from this event on.
+    TakeBack,
+}
+
+/// Whose turn it is for `ev`, the person here having been idle for `idle`
+/// (`None`: not active since the viewer last had control).
+fn turn(idle: Option<Duration>, ev: &InputEvent) -> Turn {
+    let meant = matches!(
+        ev,
+        InputEvent::MouseButton { down: true, .. } | InputEvent::Key { down: true, .. }
+    );
+    match idle {
+        None => Turn::Remote,
+        Some(i) if i >= LOCAL_PRIORITY || (meant && i >= TAKE_BACK) => Turn::TakeBack,
+        Some(_) => Turn::Local,
+    }
 }
 
 /// Notices mouse and keyboard use by the person at this computer, told apart
@@ -188,15 +242,38 @@ impl LocalInputWatch {
                 unsafe {
                     let module = GetModuleHandleW(None).ok();
                     let hinstance = module.map(Into::into);
-                    let mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), hinstance, 0);
+                    let hook_mouse = || SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), hinstance, 0);
+                    let hook_keys =
+                        || SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), hinstance, 0);
+                    let mouse_hook = hook_mouse();
                     // The keyboard is a bonus: without it, the mouse still counts.
-                    let key_hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), hinstance, 0);
+                    let mut key_hook = hook_keys().ok();
                     let _ = tx.send(mouse_hook.is_ok().then(|| GetCurrentThreadId()));
-                    let Ok(mouse_hook) = mouse_hook else { return };
+                    let Ok(mut mouse_hook) = mouse_hook else {
+                        if let Some(k) = key_hook {
+                            let _ = UnhookWindowsHookEx(k);
+                        }
+                        return;
+                    };
+                    let timer = SetTimer(None, 0, REHOOK_MS, None);
                     let mut msg = MSG::default();
-                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
+                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                        if msg.message != WM_TIMER {
+                            continue;
+                        }
+                        // The new one first, so nothing slips through between.
+                        if let Ok(h) = hook_mouse() {
+                            let _ = UnhookWindowsHookEx(std::mem::replace(&mut mouse_hook, h));
+                        }
+                        if let Ok(h) = hook_keys()
+                            && let Some(old) = key_hook.replace(h)
+                        {
+                            let _ = UnhookWindowsHookEx(old);
+                        }
+                    }
+                    let _ = KillTimer(None, timer);
                     let _ = UnhookWindowsHookEx(mouse_hook);
-                    if let Ok(k) = key_hook {
+                    if let Some(k) = key_hook {
                         let _ = UnhookWindowsHookEx(k);
                     }
                 }
@@ -428,6 +505,8 @@ pub struct Injector {
     read_at: Instant,
     keys: HashSet<(u16, bool)>,
     buttons: HashSet<MouseButton>,
+    /// Where the viewer's pointer went while the person here had the mouse.
+    waiting_at: Option<(f32, f32)>,
 }
 
 impl Injector {
@@ -439,6 +518,7 @@ impl Injector {
             read_at: Instant::now(),
             keys: HashSet::new(),
             buttons: HashSet::new(),
+            waiting_at: None,
         })
     }
 
@@ -460,16 +540,40 @@ impl Injector {
         }
         // The person at this computer comes first: while they use the mouse or
         // keyboard, remote input waits (only releases of what we hold get through).
-        if local_input_active() {
-            let release = matches!(
-                ev,
-                InputEvent::MouseButton { down: false, .. }
-                    | InputEvent::Key { down: false, .. }
-                    | InputEvent::ReleaseAll
-            );
-            if !release {
-                self.release_all();
-                return Ok(());
+        let release = matches!(
+            ev,
+            InputEvent::MouseButton { down: false, .. }
+                | InputEvent::Key { down: false, .. }
+                | InputEvent::ReleaseAll
+        );
+        if !release {
+            let last = LAST_LOCAL_INPUT.load(Ordering::Relaxed);
+            match turn(local_idle(last), &ev) {
+                Turn::Remote => {}
+                Turn::Local => {
+                    if let InputEvent::MouseMove { x, y } = ev {
+                        self.waiting_at = Some((x, y));
+                    }
+                    self.release_all();
+                    return Ok(());
+                }
+                Turn::TakeBack => {
+                    // Unless the person here moved again this very moment.
+                    let _ = LAST_LOCAL_INPUT.compare_exchange(
+                        last,
+                        0,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    );
+                    // The viewer clicks where its own pointer is, not where
+                    // the person here left this one.
+                    if let Some((x, y)) = self.waiting_at.take()
+                        && matches!(ev, InputEvent::MouseButton { .. })
+                    {
+                        let (dx, dy) = self.absolute(x, y);
+                        send(&[move_input(dx, dy)])?;
+                    }
+                }
             }
         }
         match ev {
@@ -478,12 +582,7 @@ impl Injector {
                     return Ok(());
                 }
                 let (dx, dy) = self.absolute(x, y);
-                send(&[mouse(
-                    dx,
-                    dy,
-                    0,
-                    MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-                )])
+                send(&[move_input(dx, dy)])
             }
             InputEvent::MouseButton { button, down } => {
                 if down {
@@ -629,6 +728,15 @@ fn mouse(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     }
 }
 
+fn move_input(dx: i32, dy: i32) -> INPUT {
+    mouse(
+        dx,
+        dy,
+        0,
+        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+    )
+}
+
 fn button_input(button: MouseButton, down: bool) -> INPUT {
     let (flags, data) = match (button, down) {
         (MouseButton::Left, true) => (MOUSEEVENTF_LEFTDOWN, 0),
@@ -689,6 +797,29 @@ mod tests {
     const VK_LEFT: u32 = 0x25;
     const VK_A: u32 = 0x41;
     const VK_MENU: u32 = 0x12;
+
+    #[test]
+    fn the_person_here_keeps_the_mouse_until_idle() {
+        let ms = |n| Some(Duration::from_millis(n));
+        let moved = InputEvent::MouseMove { x: 0.5, y: 0.5 };
+        let click = |down| InputEvent::MouseButton {
+            button: MouseButton::Left,
+            down,
+        };
+        assert_eq!(turn(None, &moved), Turn::Remote);
+        // However much the viewer moves, the mouse stays with the person here.
+        assert_eq!(turn(ms(0), &moved), Turn::Local);
+        assert_eq!(turn(ms(2000), &moved), Turn::Local);
+        assert_eq!(turn(ms(2500), &moved), Turn::TakeBack);
+        // A click asks for the control, but not in the middle of a movement.
+        assert_eq!(turn(ms(300), &click(true)), Turn::Local);
+        assert_eq!(turn(ms(900), &click(true)), Turn::TakeBack);
+        // A wheel turn does not.
+        assert_eq!(
+            turn(ms(900), &InputEvent::Wheel { dx: 0, dy: 120 }),
+            Turn::Local
+        );
+    }
 
     #[test]
     fn windows_key_and_its_shortcuts_are_taken() {

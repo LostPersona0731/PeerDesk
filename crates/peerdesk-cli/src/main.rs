@@ -878,6 +878,14 @@ impl Chat {
                         .unwrap_or_default()
                 );
             }
+            // The command line shares no screen while viewing: answer, so the
+            // host does not wait.
+            ControlMessage::ReverseRequest => {
+                println!("the host asked to swap sides (only the app can)");
+                self.session
+                    .send(&ControlMessage::ReverseAnswer(None))
+                    .await?
+            }
             other => println!("< {other:?}"),
         }
         Ok(())

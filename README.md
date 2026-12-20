@@ -8,7 +8,7 @@
 
 Type the other side's ID, they approve, you're connected. No company server in between, no account, no subscription.
 
-[**Download (Windows)**](https://github.com/shadow-lo/PeerDesk-releases/releases/latest) · [How it works](#how-it-works) · [Security](#security-and-privacy) · [Development](#development)
+[**Download (Windows)**](https://github.com/shadow-lo/PeerDesk/releases/latest) · [How it works](#how-it-works) · [Security](#security-and-privacy) · [Development](#development)
 
 <img src="docs/screenshots/home.png" alt="PeerDesk home screen" width="820" />
 
@@ -42,7 +42,7 @@ Type the other side's ID, they approve, you're connected. No company server in b
   </tr>
   <tr>
     <td><b>While sharing.</b> The home screen shows who is connected; permissions live on the bar at the top of the screen, and whatever you switch off there stops at once.</td>
-    <td><b>Settings.</b> Device name, interface language (Turkish or English), start with Windows, run in the background, unattended access, ID renewal, restricted request mode, IP hiding, your own relay server, video/audio and download folder.</td>
+    <td><b>Settings.</b> Device name, interface language, start with Windows, run in the background, unattended access, ID renewal, restricted request mode, IP hiding, your own relay server, video/audio and download folder.</td>
   </tr>
 </table>
 
@@ -50,7 +50,7 @@ Once a connection is accepted, a small always-on-top bar appears at the top of t
 
 <p align="center"><img src="docs/screenshots/host-bar.png" alt="Control bar on the shared computer" width="440" /></p>
 
-> The app speaks English and Turkish. The desktop in the viewing screenshot is illustrative.
+> The app speaks 14 languages: English, Turkish, Spanish, French, German, Italian, Portuguese (Brazil), Russian, Chinese (Simplified), Japanese, Korean, Arabic, Hindi and Indonesian. The desktop in the viewing screenshot is illustrative.
 
 ## Features
 
@@ -62,6 +62,8 @@ Once a connection is accepted, a small always-on-top bar appears at the top of t
 | **Files** | Drag onto the window and the other side accepts. Downloads land in `Downloads\PeerDesk`. Both directions, cancellable from either side. |
 | **Clipboard** | When allowed, copied text syncs both ways. Nothing copied before the connection is sent. |
 | **Devices** | Recent connections and pinned devices, with names you choose. |
+| **Local network** | PeerDesk devices on the same network show up on the home page by themselves (signed multicast announcements; can be turned off, and never sent in incognito mode or while your IP is hidden). |
+| **Swap sides** | While someone views your screen, ask to view theirs instead over the same connection. They approve and choose the permissions. |
 | **Unattended access** | Devices you pick may connect without anyone approving, with only the permissions you allow. Off by default. |
 | **Background** | Keeps running in the notification area when the window is closed; can start with Windows. |
 | **Updates** | Checks for a new version on start and installs it with one click. Updates are signed. |
@@ -94,7 +96,7 @@ The network layer is [Iroh](https://iroh.computer) (QUIC + TLS 1.3). Iroh's free
 
 ## Installation
 
-1. Download and run `PeerDesk-setup.exe` from the [latest release](https://github.com/shadow-lo/PeerDesk-releases/releases/latest).
+1. Download and run `PeerDesk-setup.exe` from the [latest release](https://github.com/shadow-lo/PeerDesk/releases/latest).
 2. Both computers need PeerDesk installed.
 3. New versions are found automatically when the app starts: just click "Update".
 
@@ -131,9 +133,9 @@ Architecture, protocol and roadmap (in Turkish): [PLAN.md](PLAN.md).
 
 1. Bump the version in the workspace `Cargo.toml` and `app/package.json`, then add the release notes to `CHANGELOG.md` (Turkish, shown inside the app) and `CHANGELOG.en.md` (English, shown on GitHub). Commit.
 2. Push a tag with the same version: `git tag v0.2.1` and `git push origin v0.2.1`.
-3. GitHub Actions (`.github/workflows/release.yml`) tests, builds, signs and publishes the release in this repository (including `latest.json`, which installed apps update from). The installer is also copied to [PeerDesk-releases](https://github.com/shadow-lo/PeerDesk-releases), the download page.
+3. GitHub Actions (`.github/workflows/release.yml`) tests, builds, signs and publishes the release in this repository (including `latest.json`, which installed apps update from). The installer is there twice: under its version, and as `PeerDesk-setup.exe`, so `releases/latest/download/PeerDesk-setup.exe` always gives the newest one.
 
-Required repository secrets: `TAURI_SIGNING_PRIVATE_KEY` and `RELEASES_TOKEN` (a token with contents write access to PeerDesk-releases). If the signing key is lost, installed apps will refuse new versions, so keep a backup.
+Required repository secret: `TAURI_SIGNING_PRIVATE_KEY`. If the signing key is lost, installed apps will refuse new versions, so keep a backup.
 
 ## License
 

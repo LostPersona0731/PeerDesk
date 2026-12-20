@@ -6,6 +6,17 @@ başlasın. İngilizce arayüz ve GitHub sürüm sayfaları İngilizce notları
 CHANGELOG.en.md'den alır; iki dosyayı birlikte güncelle (aynı sürümler, aynı
 sayıda madde; bir test bunu denetler).
 
+## 0.9.1
+
+- Fare kontrolü iki taraf arasında düzgün geçer: ekranı paylaşılan kişi fareyi oynatınca kontrol hemen ona geçer, 2,5 saniye dokunmayınca ya da karşı taraf tıklayınca geri döner.
+- Bağlantıyı çevirebilirsin: biri sana bağlıyken üstteki çubuktan onun ekranına bağlanmayı isteyebilirsin; karşı taraf onaylar (iki tarafta da 0.9.1 gerekir).
+- 12 yeni dil: İspanyolca, Fransızca, Almanca, İtalyanca, Portekizce, Rusça, Çince, Japonca, Korece, Arapça, Hintçe ve Endonezce.
+- Bağlantı sırasındaki üst çubuklar iki tarafta da yenilendi; ekranını paylaşan taraf kimin bağlı olduğunu ve kontrolün kimde olduğunu bir bakışta görür.
+- Monitörler artık "Ana Monitör", "2. Monitör" diye görünür; karşı taraf monitör değiştirince ekranındaki çubuk da o monitöre geçer.
+- Yerel ağındaki PeerDesk cihazları ana sayfada LOCAL işaretiyle kendiliğinden listelenir; Ayarlar > Güvenlik'ten kapatabilirsin.
+- Ekranını paylaşırken çıkan çubuktaki raptiyeyi kapatırsan çubuk hep üstte kalmaz, diğer pencerelerin altında kalabilir.
+- Ana sayfadaki "Bağlantıya hazır", "Uçtan uca şifreli" ve "Doğrudan P2P" göstergeleri daha belirgin.
+
 ## 0.9.0
 
 - 0.8.2 ve 0.8.3 sürümlerinde yaşadığınız sorunlar (bağlanınca donma dahil) için özür dileriz; o sürümlerdeki değişiklikler geri alındı.

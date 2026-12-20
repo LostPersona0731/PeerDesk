@@ -336,12 +336,17 @@ impl Watch {
 
 /// The monitors, as the viewer is told about them.
 fn monitor_list() -> Vec<peerdesk_proto::MonitorDesc> {
+    let primary = peerdesk_capture::primary_index();
     peerdesk_capture::monitors()
         .unwrap_or_default()
         .into_iter()
         .map(|m| peerdesk_proto::MonitorDesc {
             index: m.index as u32,
-            name: m.name,
+            name: if Some(m.index) == primary {
+                peerdesk_proto::PRIMARY_MONITOR.into()
+            } else {
+                m.name
+            },
             width: m.width,
             height: m.height,
         })
