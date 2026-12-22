@@ -141,13 +141,21 @@ async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Set
         let devices = std::mem::take(&mut cur.devices);
         let defaults_rev = cur.defaults_rev;
         let full_access = cur.full_access;
-        *cur = settings;
+        let old = std::mem::replace(&mut *cur, settings);
         // The device list has its own commands; never overwrite it from here.
         cur.devices = devices;
         // Neither full access.
         cur.full_access = full_access;
         cur.defaults_rev = defaults_rev;
-        cur.save().map_err(err)?;
+        if let Err(e) = cur.save() {
+            // Not saved, so not in force either: the page shows the old
+            // values again, and nothing below acts on new ones (a monitor
+            // limit that looks switched on but is not, say).
+            let devices = std::mem::take(&mut cur.devices);
+            *cur = old;
+            cur.devices = devices;
+            return Err(err(e));
+        }
         (restart, language, auto_update, wallpaper, share_monitor)
     };
     if auto_update {
