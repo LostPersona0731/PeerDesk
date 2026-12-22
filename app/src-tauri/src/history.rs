@@ -78,6 +78,10 @@ pub enum What {
     Permissions { granted: Permissions },
     /// Files offered one way or the other, and what became of them.
     Files(Files),
+    /// The viewer took a screenshot, allowed by this side.
+    Screenshot,
+    /// The viewer began to record, allowed by this side.
+    Recording,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -24,6 +24,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 arboard = { version = "3", default-features = false }
 peerdesk-proto.workspace = true
 peerdesk-net.workspace = true
+peerdesk-codec.workspace = true
 peerdesk-stream.workspace = true
 peerdesk-transfer.workspace = true
 peerdesk-input.workspace = true

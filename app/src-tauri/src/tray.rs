@@ -114,6 +114,9 @@ pub fn quit(app: &AppHandle) {
             crate::wallpaper::settle(),
         )
         .await;
+        // A recording can only be played once its file is closed.
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), crate::recorder::settle())
+            .await;
         // A downloaded update goes in on the way out (Windows: ends here).
         app.state::<Arc<AutoUpdate>>().install_on_quit(&app, &core);
         app.exit(0);

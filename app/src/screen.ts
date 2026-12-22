@@ -443,6 +443,104 @@ listen<{ ok: boolean }>("file-clip-recycled", ({ payload }) =>
 );
 listen<{ error: string }>("file-failed", ({ payload }) => toast(t("file.receiveFailed", { e: payload.error })));
 
+// ----- screenshot and recording -----
+
+/** When we asked for the screenshot still waiting for an answer; 0 = none. */
+let shotAsked = 0;
+
+function setShotAsking(on: boolean) {
+  shotAsked = on ? Date.now() : 0;
+  $("#v-shot").classList.toggle("asking", on);
+  renderRecTitles();
+}
+
+$("#v-shot").onclick = async () => {
+  try {
+    // A double click must not take back what it asked for.
+    if (!shotAsked) await invoke("ask_screenshot");
+    else if (Date.now() - shotAsked > 800) await invoke("drop_screenshot");
+  } catch (e) {
+    toast(t("rec.shotFailed", { e: String(e) }));
+  }
+  $<HTMLCanvasElement>("#screen").focus();
+};
+
+// The picture is taken on the yes, never before.
+listen<{ state: "asking" | "allowed" | "off"; reason?: string | null }>("screenshot", async ({ payload }) => {
+  setShotAsking(payload.state === "asking");
+  if (payload.state === "off") {
+    if (payload.reason === "refused") toast(t("rec.shotRefused"), 5000);
+    if (payload.reason === "no_answer") toast(t("rec.shotNoAnswer"), 5000);
+    if (payload.reason === "too_old") toast(t("rec.tooOld"), 5000);
+  }
+  if (payload.state !== "allowed") return;
+  try {
+    const png = await viewer.screenshot();
+    if (!png) return toast(t("rec.noPicture"));
+    await invoke("save_screenshot", png);
+    toast(t("rec.shotSaved"));
+  } catch (e) {
+    toast(t("rec.shotFailed", { e: String(e) }));
+  }
+});
+
+/** "asking": waiting for the other side's permission; nothing is recorded yet. */
+type RecState = "off" | "asking" | "on";
+let recording: RecState = "off";
+let recordTimer = 0;
+
+function setRecording(state: RecState) {
+  recording = state;
+  const b = $("#v-record");
+  b.classList.toggle("asking", state === "asking");
+  b.classList.toggle("on", state === "on");
+  renderRecTitles();
+  const time = $("#v-record-time");
+  time.hidden = state !== "on";
+  clearInterval(recordTimer);
+  if (state !== "on") return;
+  const began = Date.now();
+  const tick = () => {
+    const s = Math.floor((Date.now() - began) / 1000);
+    const two = (n: number) => String(n).padStart(2, "0");
+    const h = Math.floor(s / 3600);
+    time.textContent = (h ? `${h}:` : "") + `${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+  };
+  tick();
+  recordTimer = window.setInterval(tick, 500);
+}
+
+/** The two buttons say what a click does now. */
+function renderRecTitles() {
+  $("#v-shot").title = t(shotAsked ? "rec.asking" : "rec.shot");
+  $("#v-record").title = t(recording === "on" ? "rec.stop" : recording === "asking" ? "rec.asking" : "rec.start");
+}
+
+$("#v-record").onclick = async () => {
+  try {
+    await invoke(recording === "off" ? "start_recording" : "stop_recording");
+  } catch (e) {
+    toast(String(e));
+  }
+  $<HTMLCanvasElement>("#screen").focus();
+};
+
+const REC_OFF: Record<string, Key> = {
+  refused: "rec.refused",
+  no_answer: "rec.noAnswer",
+  withdrawn: "rec.withdrawn",
+  too_old: "rec.tooOld",
+};
+listen<{ state: RecState; reason?: string | null }>("recording", ({ payload }) => {
+  setRecording(payload.state);
+  const why = payload.reason && REC_OFF[payload.reason];
+  if (why) toast(t(why), 5000);
+});
+listen<{ files: number; error: string | null }>("recording-saved", ({ payload }) => {
+  if (payload.error) toast(t("rec.failed", { e: payload.error }), 6000);
+  else toast(t(payload.files ? "rec.saved" : "rec.empty"));
+});
+
 // ----- chat (the shared side has it under its bar) -----
 
 const chat = new ChatBox($("#float-chat"));
@@ -484,6 +582,7 @@ function applyLang() {
   renderSwitches();
   renderTransfers();
   renderStats();
+  renderRecTitles();
 }
 
 // Changed in the main window.

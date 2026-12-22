@@ -23,6 +23,8 @@ interface HFile {
 type FileState = "offered" | "accepted" | "done" | "declined" | "cancelled" | "failed" | "interrupted";
 type HEvent = { at: number } & (
   | { kind: "permissions"; granted: Perms }
+  | { kind: "screenshot" }
+  | { kind: "recording" }
   | {
       kind: "files";
       dir: "in" | "out";
@@ -221,6 +223,8 @@ function details(e: Entry) {
   for (const ev of e.events) {
     if (ev.kind === "permissions") {
       box.append(line(`${stamp(ev.at)} ·`, t("hist.permsChanged", { list: permList(ev.granted) })));
+    } else if (ev.kind === "screenshot" || ev.kind === "recording") {
+      box.append(line(`${stamp(ev.at)} ·`, t(ev.kind === "screenshot" ? "hist.screenshot" : "hist.recording")));
     } else {
       box.append(filesBlock(ev));
     }

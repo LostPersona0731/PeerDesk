@@ -89,10 +89,15 @@ pub struct Settings {
     /// The one monitor others may see (`MonitorInfo::id` in peerdesk-capture),
     /// connected or not; empty = all of them.
     pub share_monitor: String,
+    /// While this screen is shared: the viewer's window is black in other
+    /// programs' screenshots, recordings and screen sharing.
+    pub protect_view: bool,
     /// Upper limit for file uploads in Mbit/s; 0 = unlimited.
     pub upload_limit_mbps: u32,
     /// Where received files go; empty = Downloads\PeerDesk.
     pub downloads_dir: String,
+    /// Where screenshots and recordings go; empty = Videos\PeerDesk.
+    pub recordings_dir: String,
     /// Write the troubleshooting log (see `logfile`). Off unless switched on.
     pub log_to_file: bool,
     /// UI language: a code like "tr", or "auto": the one Windows is in, if
@@ -128,8 +133,10 @@ impl Default for Settings {
             system_keys: "remote".into(),
             hide_wallpaper: false,
             share_monitor: String::new(),
+            protect_view: true,
             upload_limit_mbps: 0,
             downloads_dir: String::new(),
+            recordings_dir: String::new(),
             log_to_file: false,
             language: "auto".into(),
             defaults_rev: DEFAULTS_REV,
@@ -229,6 +236,14 @@ impl Settings {
             peerdesk_net::identity::default_downloads_dir()
         } else {
             PathBuf::from(self.downloads_dir.trim())
+        }
+    }
+
+    pub fn recordings(&self) -> PathBuf {
+        if self.recordings_dir.trim().is_empty() {
+            peerdesk_net::identity::default_recordings_dir()
+        } else {
+            PathBuf::from(self.recordings_dir.trim())
         }
     }
 
@@ -528,6 +543,8 @@ mod tests {
         // From before the setting, or a fresh install.
         assert!(!hide(r#"{"audio":true}"#));
         assert!(!Settings::default().hide_wallpaper);
+        // Files from before it are protected too.
+        assert!(serde_json::from_str::<Settings>("{}").unwrap().protect_view);
         assert!(hide(r#"{"hide_wallpaper":true}"#));
     }
 

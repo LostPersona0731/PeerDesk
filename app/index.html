@@ -300,6 +300,10 @@
               <div class="set-text"><strong data-i18n="set.hideWallpaper"></strong><p data-i18n="set.hideWallpaperHint"></p></div>
               <label class="switch"><input type="checkbox" id="s-wallpaper" /><span></span></label>
             </div>
+            <div class="set-row">
+              <div class="set-text"><strong data-i18n="set.protectView"></strong><p data-i18n="set.protectViewHint"></p></div>
+              <label class="switch"><input type="checkbox" id="s-protect" /><span></span></label>
+            </div>
           </div>
         </section>
 
@@ -312,6 +316,13 @@
               <div class="row">
                 <input id="s-downloads" spellcheck="false" />
                 <button class="ghost" id="s-open-downloads" data-i18n="common.open"></button>
+              </div>
+            </div>
+            <div class="set-row column">
+              <div class="set-text"><strong data-i18n="set.recordings"></strong><p data-i18n="set.recordingsHint"></p></div>
+              <div class="row">
+                <input id="s-recordings" spellcheck="false" />
+                <button class="ghost" id="s-open-recordings" data-i18n="common.open"></button>
               </div>
             </div>
             <div class="set-row">
@@ -485,6 +496,17 @@
       <div class="actions">
         <button class="ghost" id="f-reject" data-i18n="common.decline"></button>
         <button class="primary" id="f-accept" data-i18n="common.accept"></button>
+      </div>
+    </dialog>
+
+    <!-- The viewer wants to record this screen -->
+    <dialog id="record-dlg">
+      <div class="dlg-icon tint-red"><i data-icon="record"></i></div>
+      <h2 id="r-title"></h2>
+      <p class="muted" id="r-text"></p>
+      <div class="actions">
+        <button class="ghost" id="r-reject" data-i18n="common.decline"></button>
+        <button class="primary" id="r-accept" data-i18n="rec.allow"></button>
       </div>
     </dialog>
 

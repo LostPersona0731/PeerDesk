@@ -424,6 +424,19 @@ body.bar-window { background: transparent; display: flex; flex-direction: column
 #hb-pin:not(.active) .ic { transform: rotate(45deg); }
 #hb-reverse.dim { opacity: .4; }
 #hb-reverse.waiting { color: var(--text); background: var(--accent-soft); }
+/* The viewer records this screen. */
+.rec-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--red); animation: rec 1.6s infinite; }
+@keyframes rec { 50% { opacity: .35; } }
+.hb-rec {
+  flex: none; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; margin-right: 2px;
+  border: 0; border-radius: 8px; font-size: 11px; font-weight: 600; white-space: nowrap;
+  background: color-mix(in srgb, var(--red) 18%, transparent); color: var(--red-ink);
+}
+.hb-rec[hidden] { display: none; }
+#v-shot.asking .ic, #v-record.asking .ic { animation: rec 1.2s infinite; }
+#v-record.on { width: auto; padding: 0 8px; display: inline-flex; align-items: center; gap: 6px; color: var(--red-ink); }
+#v-record.on .ic { color: var(--red); }
+#v-record-time { font-size: 12px; font-variant-numeric: tabular-nums; }
 /* The bar tucked away: a small tab at the bottom edge that opens it again. */
 .bar-tab {
   position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 0;

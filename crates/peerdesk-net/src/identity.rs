@@ -56,6 +56,14 @@ pub fn default_downloads_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("PeerDesk-Downloads"))
 }
 
+/// Default folder for screenshots and recordings: `~/Videos/PeerDesk`.
+pub fn default_recordings_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|h| PathBuf::from(h).join("Videos").join("PeerDesk"))
+        .unwrap_or_else(|| PathBuf::from("PeerDesk-Recordings"))
+}
+
 /// Load the key at `path`, creating a new one if it does not exist.
 pub fn load_or_create(path: &Path) -> Result<SecretKey> {
     match fs::read(path) {

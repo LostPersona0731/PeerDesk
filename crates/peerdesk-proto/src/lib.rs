@@ -228,6 +228,40 @@ pub enum ControlMessage {
         height: u32,
         len: u32,
     },
+    /// Viewer → host: may I record your screen? Nothing is recorded until a yes.
+    RecordingRequest {
+        /// Numbers the viewer's requests, so a late answer is not taken for
+        /// the answer to another one.
+        id: u32,
+    },
+    /// Host → viewer: the answer to a [`Self::RecordingRequest`]. A no after a
+    /// yes takes it back: stop recording.
+    RecordingAnswer {
+        id: u32,
+        allowed: bool,
+    },
+    /// Viewer → host: the recording ended, or the request is taken back.
+    RecordingStopped {
+        id: u32,
+    },
+    /// Viewer → host: may I take a screenshot? None is taken until a yes.
+    /// Its ids are numbered together with the recording requests'.
+    ScreenshotRequest {
+        id: u32,
+    },
+    /// Host → viewer: the answer to a [`Self::ScreenshotRequest`]; a yes is
+    /// good for one picture.
+    ScreenshotAnswer {
+        id: u32,
+        allowed: bool,
+    },
+    /// Viewer → host: the request is taken back.
+    ScreenshotDropped {
+        id: u32,
+    },
+    /// Host → viewer: whether the window showing my screen must stay black in
+    /// other programs' captures. It must until told otherwise.
+    ProtectView(bool),
 }
 
 /// First thing on a side stream (a bidirectional stream opened after the
@@ -486,7 +520,11 @@ impl ControlMessage {
             | Self::FrameAck { .. }
             | Self::Input(_)
             | Self::ViewerPointer { .. }
-            | Self::ReverseAnswer(_) => SentBy::Viewer,
+            | Self::ReverseAnswer(_)
+            | Self::RecordingRequest { .. }
+            | Self::RecordingStopped { .. }
+            | Self::ScreenshotRequest { .. }
+            | Self::ScreenshotDropped { .. } => SentBy::Viewer,
             Self::ScreenStarted(_)
             | Self::ScreenStopped { .. }
             | Self::HostStats(_)
@@ -494,7 +532,10 @@ impl ControlMessage {
             | Self::HostBusy(_)
             | Self::Cursor(_)
             | Self::InputBlocked(_)
-            | Self::ReverseRequest => SentBy::Host,
+            | Self::ReverseRequest
+            | Self::RecordingAnswer { .. }
+            | Self::ScreenshotAnswer { .. }
+            | Self::ProtectView(_) => SentBy::Host,
             Self::Ping { .. }
             | Self::Pong { .. }
             | Self::Text(_)
@@ -791,6 +832,8 @@ mod tests {
             len: 0,
         };
         assert_eq!(image.encode().unwrap()[0], last_old + 5);
+        let ask = ControlMessage::RecordingRequest { id: 0 };
+        assert_eq!(ask.encode().unwrap()[0], last_old + 6);
     }
 
     #[test]

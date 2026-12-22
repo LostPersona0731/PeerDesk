@@ -62,8 +62,10 @@ interface Settings {
   hide_wallpaper: boolean;
   /** The one monitor others may see (`ShareMonitor.id`); empty = all. */
   share_monitor: string;
+  protect_view: boolean;
   upload_limit_mbps: number;
   downloads_dir: string;
+  recordings_dir: string;
   log_to_file: boolean;
   /** "auto" (the system's language) or a code of `LANGS`. */
   language: string;
@@ -766,6 +768,7 @@ settingsDlg.addEventListener("click", (e) => {
   if (e.target === settingsDlg) settingsDlg.close();
 });
 $("#s-open-downloads").onclick = () => invoke("open_downloads").catch((e) => toast(String(e)));
+$("#s-open-recordings").onclick = () => invoke("open_recordings").catch((e) => toast(String(e)));
 
 function fillSettings() {
   input("#s-use-system").checked = settings.use_system_name;
@@ -793,7 +796,9 @@ function fillSettings() {
   $<HTMLSelectElement>("#s-keys").value = systemKeysMode(settings);
   input("#s-wallpaper").checked = settings.hide_wallpaper;
   void fillShareMonitors();
+  input("#s-protect").checked = settings.protect_view;
   input("#s-downloads").value = settings.downloads_dir;
+  input("#s-recordings").value = settings.recordings_dir;
   input("#s-upload").value = String(settings.upload_limit_mbps);
   $<HTMLButtonElement>("#s-regen").disabled = !!session;
   $("#s-regen").title = session ? t("set.closeConnectionFirst") : "";
@@ -903,6 +908,7 @@ $("#s-open-logs").onclick = () => invoke("open_logs").catch((e) => toast(String(
 $<HTMLSelectElement>("#s-keys").onchange = async () => {
   await saveSettings({ system_keys: $<HTMLSelectElement>("#s-keys").value });
 };
+input("#s-protect").onchange = () => saveSettings({ protect_view: input("#s-protect").checked });
 input("#s-wallpaper").onchange = () => saveSettings({ hide_wallpaper: input("#s-wallpaper").checked });
 $<HTMLSelectElement>("#s-monitor").onchange = () =>
   saveSettings({ share_monitor: $<HTMLSelectElement>("#s-monitor").value });
@@ -942,6 +948,7 @@ input("#s-port").onchange = async () => {
   renderNode();
 };
 input("#s-downloads").onchange = () => saveSettings({ downloads_dir: input("#s-downloads").value.trim() });
+input("#s-recordings").onchange = () => saveSettings({ recordings_dir: input("#s-recordings").value.trim() });
 input("#s-upload").onchange = () =>
   saveSettings({ upload_limit_mbps: Math.max(0, Math.floor(Number(input("#s-upload").value) || 0)) });
 $("#s-copy-id").onclick = () => copyId();
@@ -1326,6 +1333,7 @@ function leaveSession() {
   session = null;
   dropRequest(REVERSE);
   dropAllOffers();
+  $<HTMLDialogElement>("#record-dlg").close();
   renderHome();
 }
 
@@ -1347,6 +1355,29 @@ listen<Permissions>("permissions", ({ payload }) => {
 
 /** A question was asked and answered here: back to the screen it took the person from. */
 const backToView = () => void invoke("show_view", { afterQuestion: true }).catch(() => {});
+
+// Shared side: the viewer asks to record or for a screenshot, one question at
+// a time; null = answered or taken back.
+listen<{ id: number; shot: boolean } | null>("recording-asked", ({ payload }) => {
+  const dlg = $<HTMLDialogElement>("#record-dlg");
+  if (!payload || !session) return dlg.close();
+  const { id, shot } = payload;
+  $("#r-title").textContent = t(shot ? "rec.askShotTitle" : "rec.askTitle");
+  $("#r-text").textContent = t(shot ? "rec.askShotText" : "rec.askText", { name: nameOf(session.peer, session.peer_name) });
+  const answer = (allow: boolean) => {
+    dlg.close();
+    invoke(shot ? "answer_screenshot" : "answer_recording", { id, allow }).catch((e) => toast(String(e)));
+  };
+  $("#r-accept").onclick = () => answer(true);
+  $("#r-reject").onclick = () => answer(false);
+  dlg.oncancel = (e) => {
+    e.preventDefault();
+    answer(false);
+  };
+  if (!dlg.open) dlg.showModal();
+  // A stray Enter must not say yes.
+  $("#r-reject").focus();
+});
 
 $("#busy-disconnect").onclick = async () => {
   try {
