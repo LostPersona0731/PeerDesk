@@ -284,12 +284,14 @@ impl ScreenHost {
         if cap.cfg.cursor == cursor {
             return Ok(());
         }
-        cap.cfg.cursor = cursor;
-        let cfg = cap.cfg.clone();
-        match cap.capturer.as_mut() {
-            Some(c) => c.restart(cfg),
-            None => Ok(()),
+        let mut cfg = cap.cfg.clone();
+        cfg.cursor = cursor;
+        if let Some(c) = cap.capturer.as_mut() {
+            c.restart(cfg.clone())?;
         }
+        // Only once it worked: a switch that failed is tried again next time.
+        cap.cfg = cfg;
+        Ok(())
     }
 
     /// Change which monitor the viewer may see (`only` of [`Self::start`]),
@@ -338,8 +340,16 @@ impl ScreenHost {
     }
 
     fn shutdown(&mut self) {
-        self.shared.stop.store(true, Ordering::Relaxed);
+        {
+            // Under the lock the encoder waits with: set between its look at
+            // the flag and its wait, the wake-up below would be missed.
+            let _flow = self.shared.flow.lock().unwrap();
+            self.shared.stop.store(true, Ordering::Relaxed);
+        }
         self.shared.flow_cond.notify_all();
+        // Before the encoder is waited for: with a viewer that stopped reading
+        // it sits on a full channel, and only the sender going away frees it.
+        self.sender_task.abort();
         self.audio.take();
         let capturer = self.shared.capture.lock().unwrap().capturer.take();
         if let Some(c) = capturer {
@@ -351,7 +361,6 @@ impl ScreenHost {
         if self.shared.capture.lock().unwrap().cfg.only.is_some() {
             self.shared.monitor.store(NO_MONITOR, Ordering::Relaxed);
         }
-        self.sender_task.abort();
         self.stats_task.abort();
     }
 }
