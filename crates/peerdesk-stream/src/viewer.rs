@@ -49,10 +49,14 @@ impl VideoReceiver {
                 .await?;
 
             let in_order = header.seq == self.last_seq + 1;
-            self.last_seq = self.last_seq.max(header.seq);
             if header.keyframe {
+                // Counting starts over with the stream: after a switch to
+                // another monitor, late frames of the old one come first and
+                // their higher numbers must not outlive them.
+                self.last_seq = header.seq;
                 self.waiting_for_keyframe = false;
             } else if !in_order || self.waiting_for_keyframe {
+                self.last_seq = self.last_seq.max(header.seq);
                 // A P-frame without its reference would corrupt the picture.
                 if !self.waiting_for_keyframe {
                     tracing::debug!("frame {} out of order, asking for keyframe", header.seq);
@@ -60,6 +64,8 @@ impl VideoReceiver {
                 }
                 self.session.send(&ControlMessage::RequestKeyframe).await?;
                 continue;
+            } else {
+                self.last_seq = header.seq;
             }
             return Ok(Some(ReceivedFrame {
                 header,

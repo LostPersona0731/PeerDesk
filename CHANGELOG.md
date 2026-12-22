@@ -6,6 +6,15 @@ başlasın. İngilizce arayüz ve GitHub sürüm sayfaları İngilizce notları
 CHANGELOG.en.md'den alır; iki dosyayı birlikte güncelle (aynı sürümler, aynı
 sayıda madde; bir test bunu denetler).
 
+## 0.9.2
+
+- Paylaşılacak monitörü seçebilirsin: bağlanan kişi yalnızca o monitörü görür, diğerlerine geçemez (Ayarlar > Görüntü ve ses).
+- Karşı bilgisayarı kontrol ederken imlecin artık oradakiyle aynı şekli alır: bağlantının üstünde el, yazının üstünde metin imleci, pencere kenarında boyutlandırma oku (iki tarafta da 0.9.2 gerekir).
+- Bağlantı sırasındaki üst çubuklar sadeleşti: parlama, ışıltı ve renkli çerçeve kalktı.
+- İstek kabul edildiği halde görüntünün nadiren gelmemesine yol açan birkaç neden giderildi.
+- Ekranını paylaşan kişi üstteki çubuğa tıkladıktan sonra karşı tarafın Windows, Ctrl ve diğer tuşları artık çalışmaya devam eder.
+- Tuşların karşıda çalışmıyorsa nedeni ekranda yazar: yönetici olarak açılmış bir pencere ya da PeerDesk'in kendi penceresi önde (iki tarafta da 0.9.2 gerekir).
+
 ## 0.9.1
 
 - Fare kontrolü iki taraf arasında düzgün geçer: ekranı paylaşılan kişi fareyi oynatınca kontrol hemen ona geçer, 2,5 saniye dokunmayınca ya da karşı taraf tıklayınca geri döner.

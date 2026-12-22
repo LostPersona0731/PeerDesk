@@ -18,7 +18,7 @@ use tauri::{AppHandle, Emitter, Manager, State, ipc::Channel, ipc::InvokeRespons
 
 use crate::{
     autoupdate::{AutoUpdate, WindowState},
-    core::{ChatMessage, Core, LanDevice, NetError, NodeInfo, SessionInfo},
+    core::{ChatMessage, Core, LanDevice, NetError, NodeInfo, SessionInfo, ShareMonitor},
     settings::{Device, Settings},
 };
 
@@ -125,7 +125,7 @@ fn get_settings(core: State<'_, Arc<Core>>) -> Settings {
 async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Settings) -> R<()> {
     settings.validate().map_err(err)?;
     logfile::enable(settings.log_to_file);
-    let (restart, language, auto_update, wallpaper) = {
+    let (restart, language, auto_update, wallpaper, share_monitor) = {
         let mut cur = core.settings.lock().unwrap();
         let restart = cur.relay_url != settings.relay_url
             || cur.private_mode != settings.private_mode
@@ -135,6 +135,7 @@ async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Set
         let auto_update = cur.auto_update != settings.auto_update;
         let wallpaper =
             (cur.hide_wallpaper != settings.hide_wallpaper).then_some(settings.hide_wallpaper);
+        let share_monitor = cur.share_monitor != settings.share_monitor;
         let devices = std::mem::take(&mut cur.devices);
         let defaults_rev = cur.defaults_rev;
         *cur = settings;
@@ -142,10 +143,15 @@ async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Set
         cur.devices = devices;
         cur.defaults_rev = defaults_rev;
         cur.save().map_err(err)?;
-        (restart, language, auto_update, wallpaper)
+        (restart, language, auto_update, wallpaper, share_monitor)
     };
     if auto_update {
         app.state::<Arc<AutoUpdate>>().wake();
+    }
+    if share_monitor && let Err(e) = core.apply_share_monitor().await {
+        // Only the viewer could not be told (the connection just ended, say);
+        // the choice itself is saved and in force.
+        tracing::warn!("shared monitor: {e:#}");
     }
     // Turned on or off while this screen is shared: at once.
     if let Some(on) = wallpaper {
@@ -172,6 +178,12 @@ async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Set
         core.sync_restricted().await;
     }
     Ok(())
+}
+
+/// The monitors to choose from for `Settings::share_monitor`.
+#[tauri::command]
+async fn list_monitors() -> Vec<ShareMonitor> {
+    core::share_monitors()
 }
 
 /// Rename, pin or unpin a device (adds it if unknown).
@@ -402,6 +414,19 @@ fn chat_log(core: State<'_, Arc<Core>>) -> Vec<ChatMessage> {
     core.chat_log()
 }
 
+/// Host: returns once the mouse button now held on the bar is up.
+#[tauri::command]
+async fn bar_mouse_up(core: State<'_, Arc<Core>>) -> R<()> {
+    core.bar_mouse_up().await;
+    Ok(())
+}
+
+/// Host: the keyboard goes back to the window before the bar.
+#[tauri::command]
+fn bar_give_focus_back(core: State<'_, Arc<Core>>) {
+    core.bar_give_focus_back();
+}
+
 /// Host: show or hide the chat under the bar.
 #[tauri::command]
 fn bar_chat(core: State<'_, Arc<Core>>, open: bool) -> R<()> {
@@ -569,6 +594,7 @@ pub fn run() {
             app_info,
             get_settings,
             save_settings,
+            list_monitors,
             update_device,
             remove_device,
             set_unattended,
@@ -599,6 +625,8 @@ pub fn run() {
             send_chat,
             chat_log,
             bar_chat,
+            bar_mouse_up,
+            bar_give_focus_back,
             send_files,
             answer_files,
             cancel_file,

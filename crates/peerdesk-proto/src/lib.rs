@@ -28,6 +28,9 @@ pub mod stop_reason {
     pub const START_FAILED: &str = "start_failed";
     /// Capture or encoding broke off.
     pub const FAILED: &str = "failed";
+    /// The only monitor the viewer may see is not connected now; the picture
+    /// comes back with it.
+    pub const MONITOR_AWAY: &str = "monitor_away";
 }
 
 /// What the connecting peer is allowed to do. Granted by the host on approval.
@@ -160,15 +163,65 @@ pub enum ControlMessage {
     /// The viewer's answer: what the host may do on the viewer's computer, or
     /// `None` when declined. From here on the roles are swapped.
     ReverseAnswer(Option<Permissions>),
+    /// Host: its mouse pointer looks like this now. The viewer gives its own
+    /// pointer that shape while it controls the mouse. Only sent to a viewer
+    /// that knows it (see [`knows_cursor`]).
+    Cursor(CursorShape),
+    /// Host: the viewer's keys do nothing here right now, and why; `None`
+    /// when they work again. Only sent to a viewer that knows it (as
+    /// [`Self::Cursor`]).
+    InputBlocked(Option<BlockedBy>),
+}
+
+/// What is in front on the host and keeps remote keys out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BlockedBy {
+    /// One of PeerDesk's own windows: only the person there may use those.
+    PeerDesk,
+    /// A program running as administrator: Windows shields it.
+    Elevated,
+}
+
+/// The standard mouse pointers of Windows; programs' own ones are `Arrow`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CursorShape {
+    #[default]
+    Arrow,
+    /// Over text.
+    Text,
+    /// Over something to click.
+    Hand,
+    Wait,
+    /// Busy, but usable.
+    Progress,
+    Cross,
+    NotAllowed,
+    Help,
+    Move,
+    /// Resizing: up/down, left/right and the two diagonals.
+    ResizeNs,
+    ResizeWe,
+    ResizeNwse,
+    ResizeNesw,
 }
 
 /// Does PeerDesk `version` know [`ControlMessage::ReverseRequest`]? Older ones
 /// would end the session over a message they cannot read. Asking first keeps
 /// the protocol version, and with it connections to them.
 pub fn can_reverse(version: &str) -> bool {
+    at_least(version, (0, 9, 1))
+}
+
+/// Does PeerDesk `version` know [`ControlMessage::Cursor`] and
+/// [`ControlMessage::InputBlocked`]? (As with [`can_reverse`].)
+pub fn knows_cursor(version: &str) -> bool {
+    at_least(version, (0, 9, 2))
+}
+
+fn at_least(version: &str, wanted: (u32, u32, u32)) -> bool {
     let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
     let mut next = || parts.next().unwrap_or(0);
-    (next(), next(), next()) >= (0, 9, 1)
+    (next(), next(), next()) >= wanted
 }
 
 /// What the sharing side reports about itself.
@@ -324,6 +377,8 @@ impl ControlMessage {
             | Self::HostStats(_)
             | Self::PermissionsChanged(_)
             | Self::HostBusy(_)
+            | Self::Cursor(_)
+            | Self::InputBlocked(_)
             | Self::ReverseRequest => SentBy::Host,
             Self::Ping { .. }
             | Self::Pong { .. }
@@ -442,6 +497,9 @@ mod tests {
                 down: true,
             }),
             ControlMessage::Input(InputEvent::MouseMove { x: 0.25, y: 1.0 }),
+            ControlMessage::Cursor(CursorShape::ResizeNesw),
+            ControlMessage::InputBlocked(Some(BlockedBy::Elevated)),
+            ControlMessage::InputBlocked(None),
         ];
         for msg in messages {
             let bytes = msg.encode().unwrap();
@@ -480,6 +538,8 @@ mod tests {
         for msg in [
             ControlMessage::PermissionsChanged(Permissions::FULL),
             ControlMessage::HostBusy(true),
+            ControlMessage::Cursor(CursorShape::Hand),
+            ControlMessage::InputBlocked(None),
             ControlMessage::ScreenStopped { reason: "x".into() },
             ControlMessage::HostStats(HostStats {
                 cpu_percent: 1.0,
@@ -509,6 +569,15 @@ mod tests {
         ] {
             assert_eq!(can_reverse(version), knows, "{version}");
         }
+    }
+
+    /// An older viewer would end the session over the message.
+    #[test]
+    fn cursor_shapes_go_to_viewers_that_know_them() {
+        assert!(!knows_cursor("0.9.1"));
+        assert!(!knows_cursor(""));
+        assert!(knows_cursor("0.9.2"));
+        assert!(knows_cursor("0.10.0"));
     }
 
     #[test]

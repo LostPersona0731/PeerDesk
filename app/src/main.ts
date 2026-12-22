@@ -7,7 +7,7 @@ import { initLang, isLang, LANGS, locale, pickLang, setLang, t, tSaved, type Key
 import { initHistory, renderHistoryRow } from "./history";
 import { hydrateIcons, icon } from "./icons";
 import { checkForUpdate, checkNow, showWhatsNew } from "./update";
-import { type Fit, Viewer } from "./viewer";
+import { type Fit, Viewer, type CursorShape } from "./viewer";
 import { getTheme, initTheme, setTheme, type Theme } from "./theme";
 
 initTheme();
@@ -54,12 +54,22 @@ interface Settings {
   system_keys: string;
   /** While this screen is shared: no desktop picture. */
   hide_wallpaper: boolean;
+  /** The one monitor others may see (`ShareMonitor.id`); empty = all. */
+  share_monitor: string;
   upload_limit_mbps: number;
   downloads_dir: string;
   log_to_file: boolean;
   /** "auto" (the system's language) or a code of `LANGS`. */
   language: string;
   devices: Device[];
+}
+/** A monitor of this computer; number 1 is the main one. */
+interface ShareMonitor {
+  id: string;
+  number: number;
+  name: string;
+  width: number;
+  height: number;
 }
 interface NodeInfo {
   id: string;
@@ -713,16 +723,18 @@ input("#peer-id").onkeydown = (e) => {
 // ----- settings -----
 
 async function saveSettings(change: Partial<Settings>) {
-  const next = { ...settings, ...change };
+  // At once: another change may come before this one is through, and must not
+  // bring the old value back.
+  const next = (settings = { ...settings, ...change });
   try {
     await invoke("save_settings", { settings: next });
-    settings = next;
     $("#s-error").hidden = true;
     renderPrivacy();
     renderPort();
   } catch (e) {
     $("#s-error").textContent = String(e);
     $("#s-error").hidden = false;
+    settings = await invoke<Settings>("get_settings");
     fillSettings();
   }
 }
@@ -781,11 +793,30 @@ function fillSettings() {
   input("#s-audio").checked = settings.audio;
   $<HTMLSelectElement>("#s-keys").value = systemKeysMode();
   input("#s-wallpaper").checked = settings.hide_wallpaper;
+  void fillShareMonitors();
   input("#s-downloads").value = settings.downloads_dir;
   input("#s-upload").value = String(settings.upload_limit_mbps);
   $<HTMLButtonElement>("#s-regen").disabled = !!session;
   $("#s-regen").title = session ? t("set.closeConnectionFirst") : "";
   invoke<boolean>("get_autostart").then((on) => (input("#s-autostart").checked = on));
+}
+
+/** The monitors to choose the shared one from. */
+async function fillShareMonitors() {
+  const list = await invoke<ShareMonitor[]>("list_monitors");
+  const chosen = settings.share_monitor;
+  const options = [new Option(t("set.shareMonitorAll"), "")];
+  for (const m of list) {
+    const place = m.number === 1 ? t("sess.mainScreen") : t("sess.screenN", { i: m.number });
+    // Built-in screens often have no name.
+    const name = [place, m.name].filter(Boolean).join(" · ");
+    options.push(new Option(`${name} (${m.width}×${m.height})`, m.id));
+  }
+  // Not connected now: still the only one others may see.
+  if (chosen && !list.some((m) => m.id === chosen)) options.push(new Option(t("set.shareMonitorAway"), chosen));
+  const sel = $<HTMLSelectElement>("#s-monitor");
+  sel.replaceChildren(...options);
+  sel.value = chosen;
 }
 
 /** The language of the settings (or the system's) on every text shown. */
@@ -856,6 +887,8 @@ $<HTMLSelectElement>("#s-keys").onchange = async () => {
   syncSystemKeys();
 };
 input("#s-wallpaper").onchange = () => saveSettings({ hide_wallpaper: input("#s-wallpaper").checked });
+$<HTMLSelectElement>("#s-monitor").onchange = () =>
+  saveSettings({ share_monitor: $<HTMLSelectElement>("#s-monitor").value });
 input("#s-use-system").onchange = async () => {
   const on = input("#s-use-system").checked;
   // Turning it off without a name of your own keeps the Windows name as a start.
@@ -1194,6 +1227,7 @@ listen<SessionInfo>("session-started", async ({ payload }) => {
     resetChat();
     void chat.load();
     $("#viewer").hidden = false;
+    blockedBy = null;
     renderSwitches();
     viewer.attachInput();
     viewer.setFit(currentFit());
@@ -1302,17 +1336,39 @@ const STOP_REASONS: Record<string, Key> = {
   not_permitted: "sess.stopNotPermitted",
   start_failed: "sess.stopStartFailed",
   failed: "sess.stopFailed",
+  monitor_away: "sess.stopMonitorAway",
 };
 
 listen<string>("screen-stopped", ({ payload }) => {
   const reason = Object.hasOwn(STOP_REASONS, payload) ? t(STOP_REASONS[payload]) : payload;
   $("#stage-msg").textContent = t("sess.stopped", { reason });
   $("#stage-msg").hidden = false;
+  viewer.pictureStopped();
 });
 
 listen<boolean>("host-busy", ({ payload }) => {
   $("#stage-busy").hidden = !payload;
+  viewer.hostBusy = payload;
+  renderBlocked();
 });
+
+/** What keeps our keys out over there (`BlockedBy` in crates/peerdesk-proto). */
+type BlockedBy = "PeerDesk" | "Elevated";
+let blockedBy: BlockedBy | null = null;
+/** Say why keys do nothing over there; the person there using the mouse says enough. */
+function renderBlocked() {
+  const el = $("#stage-blocked");
+  el.hidden = !blockedBy || !viewer.control || !$("#stage-busy").hidden;
+  el.querySelector("span")!.textContent = blockedBy
+    ? t(blockedBy === "Elevated" ? "sess.blockedElevated" : "sess.blockedPeerDesk")
+    : "";
+}
+listen<BlockedBy | null>("input-blocked", ({ payload }) => {
+  blockedBy = payload;
+  renderBlocked();
+});
+
+listen<CursorShape>("host-cursor", ({ payload }) => (viewer.hostCursor = payload));
 
 listen<HostStats>("host-stats", ({ payload }) => {
   stats = payload;
@@ -1358,6 +1414,7 @@ function renderSwitches() {
   );
   if (viewer.control && !g?.control) viewer.releaseAll();
   viewer.control = !!g?.control;
+  renderBlocked();
   // Without the keyboard there are no shortcuts to send.
   $("#v-keys-pick").hidden = !g?.control;
 

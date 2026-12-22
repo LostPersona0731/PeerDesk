@@ -110,9 +110,11 @@ mod imp {
         }
 
         /// Take the keys (`true`) or leave them to this computer for now.
-        pub fn set_active(&mut self, on: bool) {
-            let _ = writeln!(self.stdin, "{}", u8::from(on));
-            let _ = self.stdin.flush();
+        /// `false` when the helper is gone and a new one is needed.
+        pub fn set_active(&mut self, on: bool) -> bool {
+            matches!(self.child.try_wait(), Ok(None))
+                && writeln!(self.stdin, "{}", u8::from(on)).is_ok()
+                && self.stdin.flush().is_ok()
         }
     }
 

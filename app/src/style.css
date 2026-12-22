@@ -338,7 +338,7 @@ dialog.settings-modal[open] { display: grid; }
 .set-row p.port-status { color: var(--text); }
 .set-row p.port-status.warn { color: var(--amber); }
 .set-row input:not([type=checkbox]) { background: var(--bg); }
-.set-row select { width: auto; min-width: 160px; background: var(--bg); cursor: pointer; }
+.set-row select { width: auto; min-width: 160px; max-width: 240px; text-overflow: ellipsis; background: var(--bg); cursor: pointer; }
 .set-note { margin: 10px 4px 0 !important; font-size: 12.5px; color: var(--green); }
 .id-row { display: flex; align-items: center; gap: 8px; }
 .full-id {
@@ -381,10 +381,11 @@ body.bar-window { background: transparent; display: flex; flex-direction: column
 .host-bar {
   --state: var(--faint);
   flex: none; height: 50px; display: flex; align-items: center; gap: 2px; padding: 0 8px 0 7px; user-select: none;
-  border: 1px solid color-mix(in srgb, var(--state) 45%, var(--border-hi)); border-radius: 14px;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--state) 15%, transparent), transparent 42%), rgb(var(--overlay) / .98);
-  transition: border-color .25s;
+  border: 1px solid var(--border); border-radius: 14px; background: rgb(var(--overlay) / .98);
 }
+/* The bars stay on screen for the whole connection: greys only, no glow, no
+   coloured frame, nothing that moves. The state shows as one small dot. */
+.host-bar, .pill { --accent-soft: rgb(255 255 255 / .08); --icon-accent: var(--text); }
 /* Someone sees the screen; the person here has the mouse. */
 .host-bar[data-state="watching"] { --state: var(--green); }
 .host-bar[data-state="local"] { --state: var(--amber); }
@@ -396,17 +397,16 @@ body.bar-window { background: transparent; display: flex; flex-direction: column
 .hb-peer * { pointer-events: none; }
 .hb-badge {
   position: relative; width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; flex: none;
-  color: var(--state); background: color-mix(in srgb, var(--state) 16%, transparent);
+  color: var(--muted); background: rgb(255 255 255 / .05);
 }
-.hb-badge .live-dot { position: absolute; right: -2px; bottom: -2px; width: 8px; height: 8px; outline: 2px solid rgb(var(--overlay)); background: var(--state); }
+.hb-badge .live-dot, .hb-badge .live-dot.on { position: absolute; right: -2px; bottom: -2px; width: 8px; height: 8px; outline: 2px solid rgb(var(--overlay)); background: color-mix(in srgb, var(--state) 70%, var(--faint)); }
 .hb-text { display: grid; gap: 0; min-width: 0; }
 .hb-text strong { font-size: 12.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hb-text small { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 11px; color: var(--muted); }
 #hb-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.host-bar[data-state="local"] #hb-status { color: var(--amber); }
 .hb-monitor {
   flex: none; padding: 0 5px; border-radius: 5px; font-size: 10px; font-weight: 600; white-space: nowrap; color: var(--text);
-  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  background: rgb(255 255 255 / .08);
 }
 /* Switches of one kind, held together. */
 .hb-perms, .pill-lights { display: flex; gap: 2px; padding: 3px; border-radius: 12px; background: rgb(255 255 255 / .045); }
@@ -417,8 +417,7 @@ body.bar-window { background: transparent; display: flex; flex-direction: column
 #hb-pin .ic { transition: transform .15s; }
 #hb-pin:not(.active) .ic { transform: rotate(45deg); }
 #hb-reverse.dim { opacity: .4; }
-#hb-reverse.waiting { color: var(--accent); background: var(--accent-soft); animation: wait 1.2s ease-in-out infinite alternate; }
-@keyframes wait { to { opacity: .45; } }
+#hb-reverse.waiting { color: var(--text); background: var(--accent-soft); }
 /* The bar tucked away: a small tab at the bottom edge that opens it again. */
 .bar-tab {
   position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 0;
@@ -433,8 +432,7 @@ body.bar-window { background: transparent; display: flex; flex-direction: column
 }
 .bar-tab.in-viewer:hover { opacity: 1; }
 .live-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--faint); }
-.live-dot.on { background: var(--green); box-shadow: 0 0 0 0 color-mix(in srgb, var(--green) 50%, transparent); animation: live 1.6s infinite; }
-@keyframes live { 100% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--green) 0%, transparent); } }
+.live-dot.on { background: var(--green); }
 /* Viewer: what the host allows, read only. */
 .pb.status { display: grid; place-items: center; cursor: default; }
 .pb.status:hover { background: transparent; color: var(--muted); }
@@ -468,9 +466,8 @@ body.bar-window { background: transparent; display: flex; flex-direction: column
 .pill-wrap.show { transform: translate(-50%, 0); opacity: 1; }
 .pill {
   display: flex; align-items: center; gap: 3px; padding: 7px; border-radius: 18px;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 13%, transparent), transparent 35%), rgb(var(--overlay) / .93);
-  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border-hi));
-  backdrop-filter: blur(14px); box-shadow: 0 12px 34px rgb(0 0 0 / .5);
+  background: rgb(var(--overlay) / .95); border: 1px solid var(--border);
+  backdrop-filter: blur(14px); box-shadow: 0 6px 18px rgb(0 0 0 / .35);
 }
 .pill-peer { display: flex; align-items: center; gap: 8px; padding: 0 8px; height: 36px; cursor: grab; font-size: 13px; }
 .pill-peer * { pointer-events: none; }
@@ -482,10 +479,10 @@ body.bar-window { background: transparent; display: flex; flex-direction: column
 .pill-rtt:empty { display: none; }
 .pill > .pb { height: 36px; border-radius: 10px; }
 .pill-lights .pb { height: 30px; }
-.ring { width: 12px; height: 12px; border-radius: 50%; background: var(--faint); flex: none; box-shadow: 0 0 0 3px rgb(255 255 255 / .05); }
-.ring.good { background: var(--green); box-shadow: 0 0 var(--glow) color-mix(in srgb, var(--green) 70%, transparent); }
-.ring.fair { background: var(--amber); box-shadow: 0 0 var(--glow) color-mix(in srgb, var(--amber) 60%, transparent); }
-.ring.poor { background: var(--red); box-shadow: 0 0 var(--glow) color-mix(in srgb, var(--red) 60%, transparent); }
+.ring { width: 9px; height: 9px; border-radius: 50%; background: var(--faint); flex: none; }
+.ring.good { background: color-mix(in srgb, var(--green) 70%, var(--faint)); }
+.ring.fair { background: color-mix(in srgb, var(--amber) 70%, var(--faint)); }
+.ring.poor { background: color-mix(in srgb, var(--red) 70%, var(--faint)); }
 .pill-sep { width: 1px; height: 22px; background: var(--border-hi); margin: 0 4px; }
 .pb {
   position: relative; width: 34px; height: 32px; padding: 0; border: 0; border-radius: 9px;
@@ -497,20 +494,20 @@ body.bar-window { background: transparent; display: flex; flex-direction: column
 /* Switched off: crossed out. */
 .pb.off::after {
   content: ""; position: absolute; left: 9px; right: 9px; top: 50%; height: 2px; border-radius: 2px;
-  background: var(--red); transform: rotate(-40deg);
+  background: color-mix(in srgb, var(--red) 55%, var(--faint)); transform: rotate(-40deg);
 }
 .pb:disabled { opacity: .3; }
 .host-bar .pb.off .ic { color: var(--faint); }
 .pb.red:hover { background: color-mix(in srgb, var(--red) 18%, transparent); color: var(--red-ink); }
 /* Ending the connection: the one button that must be found at once. */
-.pb.end { color: #fff; background: color-mix(in srgb, var(--red) 82%, #000); margin-inline-start: 4px; }
+.pb.end { color: var(--red-ink); background: color-mix(in srgb, var(--red) 14%, transparent); margin-inline-start: 4px; }
 .pb.end:hover { color: #fff; background: var(--red); }
 .pb.wc-close:hover { background: #c42b1c; color: #fff; }
 .pill-select {
   width: auto; height: 34px; padding: 0 8px; margin: 0 2px; font-size: 12px; border-radius: 10px;
   background: transparent; border-color: transparent; color: var(--muted); cursor: pointer;
 }
-.pill-select.which { color: var(--text); font-weight: 600; background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+.pill-select.which { color: var(--text); font-weight: 600; background: var(--accent-soft); }
 .pill-select:hover { background: rgb(255 255 255 / .07); color: var(--text); }
 .pill-stats {
   font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; padding: 4px 10px; border-radius: 8px;

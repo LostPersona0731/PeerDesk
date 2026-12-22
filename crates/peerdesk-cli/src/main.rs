@@ -809,6 +809,7 @@ impl Chat {
                         req,
                         !self.session.granted().control,
                         self.screen_monitor.clone(),
+                        None,
                     )
                 } else {
                     Err(anyhow::anyhow!("screen viewing not permitted"))

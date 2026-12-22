@@ -302,6 +302,10 @@ export const en = {
   "set.mediaSub": "Picture, sound and keyboard during a connection.",
   "set.whileViewing": "While you view another device",
   "set.whileShared": "While someone is connected to this device",
+  "set.shareMonitor": "Monitor to share",
+  "set.shareMonitorHint": "Whoever connects sees only the monitor you choose and can't switch to the others. You can change it during a connection too. While the chosen monitor isn't connected, no screen is shown.",
+  "set.shareMonitorAll": "All monitors",
+  "set.shareMonitorAway": "Chosen monitor (not connected)",
   "set.hideWallpaper": "Hide the wallpaper",
   "set.hideWallpaperHint":
     "Your desktop shows a plain background during the connection, and your wallpaper comes back when it ends. The other side sees a sharper picture and less data is sent. A slideshow pauses and comes back as it was; Windows Spotlight or a different wallpaper on each screen is left as it is.",
@@ -411,6 +415,7 @@ export const en = {
   // Why the picture stopped (`stop_reason` codes from the host).
   "sess.stopNotPermitted": "no permission to see the screen",
   "sess.stopStartFailed": "screen sharing didn't start on the other side",
+  "sess.stopMonitorAway": "the shared monitor isn't connected right now",
   "sess.stopFailed": "screen sharing broke off on the other side",
   "sess.local": "local network",
   "sess.direct": "direct",
@@ -426,6 +431,8 @@ export const en = {
   "sess.audioOff": "Sound off: the other side didn't allow it",
   "sess.switching": "Switching screens…",
   "sess.peerBusy": "The other side is using the mouse or keyboard; control is paused…",
+  "sess.blockedPeerDesk": "PeerDesk's own window is in front over there and takes no keys from you. Click elsewhere on the screen first.",
+  "sess.blockedElevated": "A window running as administrator is in front over there; Windows blocks your keys and clicks.",
   "sess.drag": "Drag to move the window",
   "sess.screen": "Screen",
   "sess.fit": "Picture size",

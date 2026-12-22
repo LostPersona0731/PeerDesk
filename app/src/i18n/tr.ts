@@ -284,6 +284,10 @@ export const tr = {
   "set.mediaSub": "Bağlantı sırasında görüntü, ses ve klavye.",
   "set.whileViewing": "Başka bir cihazı izlerken",
   "set.whileShared": "Biri bu cihaza bağlıyken",
+  "set.shareMonitor": "Paylaşılacak monitör",
+  "set.shareMonitorHint": "Bağlanan kişi yalnızca seçtiğin monitörü görür; diğerlerini göremez, onlara geçemez. Bağlantı sürerken de değiştirebilirsin. Seçtiğin monitör takılı değilse hiçbir ekran gösterilmez.",
+  "set.shareMonitorAll": "Tüm monitörler",
+  "set.shareMonitorAway": "Seçili monitör (takılı değil)",
   "set.hideWallpaper": "Duvar kağıdını gizle",
   "set.hideWallpaperHint":
     "Bağlantı boyunca masaüstün düz renk görünür, bağlantı bitince duvar kağıdın geri gelir. Karşı taraf daha net görür, daha az veri gider. Slayt gösterisi durur ve olduğu gibi geri gelir; Windows Spotlight'a ve ekran başına ayrı duvar kağıdına dokunulmaz.",
@@ -389,6 +393,7 @@ export const tr = {
   // Why the picture stopped (`stop_reason` codes from the host).
   "sess.stopNotPermitted": "ekranı görme izni yok",
   "sess.stopStartFailed": "karşı tarafta ekran paylaşımı başlamadı",
+  "sess.stopMonitorAway": "paylaşılan monitör şu an takılı değil",
   "sess.stopFailed": "karşı tarafta ekran paylaşımı kesildi",
   "sess.local": "yerel ağ",
   "sess.direct": "doğrudan",
@@ -403,6 +408,8 @@ export const tr = {
   "sess.audioOff": "Ses kapalı: karşı taraf izin vermedi",
   "sess.switching": "Ekran değiştiriliyor…",
   "sess.peerBusy": "Karşı taraf fareyi veya klavyeyi kullanıyor, kontrol bekliyor…",
+  "sess.blockedPeerDesk": "Karşıda PeerDesk penceresi önde, tuşların ona gitmez. Önce ekranda başka bir yere tıkla.",
+  "sess.blockedElevated": "Karşıda yönetici olarak açılmış bir pencere önde; Windows tuşlarını ve tıklamalarını engelliyor.",
   "sess.drag": "Sürükleyerek pencereyi taşı",
   "sess.screen": "Ekran",
   "sess.fit": "Görüntü boyutu",

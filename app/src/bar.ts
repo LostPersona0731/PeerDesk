@@ -190,10 +190,34 @@ $("#hb-chat").onclick = async () => {
   await showChat(!chatOpen);
   if (chatOpen) chat.focus();
 };
-chat.onEscape = () => void showChat(false);
+chat.onEscape = async () => {
+  await showChat(false);
+  await invoke("bar_give_focus_back").catch((e) => console.warn(e));
+};
 chat.onMessage = (m) => {
   if (!m.mine) void showChat(true);
 };
+
+// A click on the bar, or dragging it, must not keep the keyboard: while one of
+// PeerDesk's windows has it, the viewer's keys are dropped. The window before
+// gets it back, unless the chat is being typed in. Using the bar with the
+// keyboard is left alone.
+const chatHasKeys = () => chatOpen && $("#bar-chat").contains(document.activeElement);
+window.addEventListener(
+  "pointerdown",
+  async (e) => {
+    if ($("#bar-chat").contains(e.target as Node)) return;
+    try {
+      await invoke("bar_mouse_up");
+      // The click itself comes first; one that opens the chat focuses it.
+      await new Promise((r) => setTimeout(r, 150));
+      if (!chatHasKeys()) await invoke("bar_give_focus_back");
+    } catch (err) {
+      console.warn(err);
+    }
+  },
+  { capture: true },
+);
 
 listen<Permissions>("permissions", ({ payload }) => {
   if (session) session.granted = payload;

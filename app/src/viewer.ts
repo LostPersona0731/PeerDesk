@@ -8,9 +8,31 @@ type InputEvent =
   | { Wheel: { dx: number; dy: number } }
   | "ReleaseAll";
 export type Fit = "fit" | "stretch" | "original";
-type MouseButtonName ="Left" | "Right" | "Middle" | "Back" | "Forward";
+type MouseButtonName = "Left" | "Right" | "Middle" | "Back" | "Forward";
+
+/** `CursorShape` in crates/peerdesk-proto as CSS pointers. */
+const CURSORS = {
+  Arrow: "default",
+  Text: "text",
+  Hand: "pointer",
+  Wait: "wait",
+  Progress: "progress",
+  Cross: "crosshair",
+  NotAllowed: "not-allowed",
+  Help: "help",
+  Move: "move",
+  ResizeNs: "ns-resize",
+  ResizeWe: "ew-resize",
+  ResizeNwse: "nwse-resize",
+  ResizeNesw: "nesw-resize",
+};
+export type CursorShape = keyof typeof CURSORS;
 
 const BUTTONS: MouseButtonName[] = ["Left", "Middle", "Right", "Back", "Forward"];
+/** A decoder that keeps falling behind asks for fresh pictures no faster than this. */
+const CATCH_UP_MS = 500;
+/** Without a picture for this long, ask for a fresh one (slow relays need a while). */
+const NO_PICTURE_MS = 4000;
 const HEADER = 17; // [key u8][w u32][h u32][captured_us u64]
 
 /**
@@ -47,6 +69,13 @@ export class Viewer {
   private held = new Set<string>();
   private detach: (() => void)[] = [];
   private gotFrame = false;
+  private watchdog = 0;
+  /** When a decoder that fell behind last asked for a fresh picture. */
+  private caughtUpAt = -CATCH_UP_MS;
+  /** Compressed frames came in since the watchdog last looked. */
+  private received = false;
+  /** The graphics card's decoder did not work out here: decode on the CPU. */
+  private software = false;
   private allowed = false;
   /** Input is attached (a session is on screen). */
   private attached = false;
@@ -57,6 +86,8 @@ export class Viewer {
   /** Ctrl, Shift and Alt presses held back while shortcuts stay here, in order (see keydown). */
   private pendingMods: string[] = [];
   private fit: Fit = "fit";
+  private shape: CursorShape = "Arrow";
+  private busy = false;
 
   /** The other side lets us use its mouse and keyboard. */
   get control() {
@@ -65,6 +96,24 @@ export class Viewer {
   set control(on: boolean) {
     this.allowed = on;
     this.syncGrab();
+    this.syncCursor();
+  }
+
+  /** What the other side's pointer looks like now (a hand over a link ...). */
+  set hostCursor(shape: CursorShape) {
+    this.shape = shape;
+    this.syncCursor();
+  }
+
+  /** The person there has the mouse: the picture shows that pointer itself. */
+  set hostBusy(on: boolean) {
+    this.busy = on;
+    this.syncCursor();
+  }
+
+  /** Our pointer stands in for the other side's while it is ours to move. */
+  private syncCursor() {
+    this.canvas.style.cursor = this.allowed && !this.busy ? CURSORS[this.shape] : "";
   }
 
   /** Whether the Windows key and other system shortcuts go to the other side; off keeps them here. */
@@ -94,6 +143,9 @@ export class Viewer {
       if (channel === this.channel) this.onFrame(buf);
     };
     this.channel = channel;
+    this.received = false;
+    clearInterval(this.watchdog);
+    this.watchdog = window.setInterval(() => this.checkPicture(), NO_PICTURE_MS);
     await invoke("start_view", { monitor, channel });
     if (!this.statsTimer) {
       this.statsTimer = window.setInterval(() => {
@@ -111,7 +163,39 @@ export class Viewer {
     this.decoder = null;
     clearInterval(this.statsTimer);
     this.statsTimer = 0;
+    clearInterval(this.watchdog);
     this.detachInput();
+  }
+
+  /**
+   * The other side stopped the picture; it may come back by itself, and then
+   * starts with a key frame. Frames still on their way are not that: they
+   * would only take the message off again. Nor does the last picture stay.
+   */
+  pictureStopped() {
+    this.gotFrame = false;
+    if (!this.decoder) return;
+    this.resetDecoder();
+    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+  }
+
+  /** Until the first picture shows: frames that never came or never got decoded. */
+  private checkPicture() {
+    if (this.gotFrame || !this.channel) {
+      clearInterval(this.watchdog);
+      return;
+    }
+    // Frames came, but the decoder shows nothing: try the other kind.
+    if (this.received && !this.waitingKey) {
+      this.software = !this.software;
+      this.resetDecoder();
+    }
+    this.received = false;
+    this.requestKeyframe();
+  }
+
+  private requestKeyframe() {
+    invoke("request_keyframe").catch(() => {});
   }
 
   private resetDecoder() {
@@ -121,20 +205,22 @@ export class Viewer {
       output: (frame) => this.draw(frame),
       error: (e) => {
         console.warn("decoder error", e);
+        this.software = true;
         this.resetDecoder();
-        invoke("request_keyframe").catch(() => {});
+        this.requestKeyframe();
       },
     });
     this.decoder.configure({
       // Annex B (no description): SPS/PPS come in-band with every keyframe.
       codec: "avc1.640034",
       optimizeForLatency: true,
-      hardwareAcceleration: "no-preference",
+      hardwareAcceleration: this.software ? "prefer-software" : "no-preference",
     });
   }
 
   private onFrame(buf: ArrayBuffer) {
     if (buf.byteLength <= HEADER || !this.decoder) return;
+    this.received = true;
     const view = new DataView(buf);
     const key = view.getUint8(0) === 1;
     const capturedUs = Number(view.getBigUint64(9, true));
@@ -143,7 +229,14 @@ export class Viewer {
       this.waitingKey = false;
     }
     // Drop frames if the decoder falls behind instead of building latency.
-    if (this.decoder.decodeQueueSize > 3 && !key) return;
+    // What follows builds on the dropped frame, so go on from a fresh one.
+    if (this.decoder.decodeQueueSize > 3 && !key) {
+      this.waitingKey = true;
+      const wait = this.caughtUpAt + CATCH_UP_MS - performance.now();
+      this.caughtUpAt = performance.now() + Math.max(0, wait);
+      setTimeout(() => this.waitingKey && this.requestKeyframe(), Math.max(0, wait));
+      return;
+    }
     this.bytes += buf.byteLength;
     this.decoder.decode(
       new EncodedVideoChunk({
@@ -243,6 +336,9 @@ export class Viewer {
 
   attachInput() {
     this.detachInput();
+    this.shape = "Arrow";
+    this.busy = false;
+    this.syncCursor();
     const c = this.canvas;
     const on = <K extends keyof WindowEventMap>(
       target: Window | HTMLElement,

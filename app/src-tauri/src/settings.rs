@@ -78,6 +78,9 @@ pub struct Settings {
     /// While this screen is shared: no desktop picture (see `wallpaper`).
     /// Off unless switched on.
     pub hide_wallpaper: bool,
+    /// The one monitor others may see (`MonitorInfo::id` in peerdesk-capture),
+    /// connected or not; empty = all of them.
+    pub share_monitor: String,
     /// Upper limit for file uploads in Mbit/s; 0 = unlimited.
     pub upload_limit_mbps: u32,
     /// Where received files go; empty = Downloads\PeerDesk.
@@ -115,6 +118,7 @@ impl Default for Settings {
             audio: true,
             system_keys: "remote".into(),
             hide_wallpaper: false,
+            share_monitor: String::new(),
             upload_limit_mbps: 0,
             downloads_dir: String::new(),
             log_to_file: false,
@@ -204,6 +208,11 @@ impl Settings {
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         std::fs::rename(tmp, p)?;
         Ok(())
+    }
+
+    /// The only monitor others may see, if it is limited to one.
+    pub fn only_monitor(&self) -> Option<String> {
+        (!self.share_monitor.is_empty()).then(|| self.share_monitor.clone())
     }
 
     pub fn downloads(&self) -> PathBuf {
@@ -464,6 +473,19 @@ mod tests {
         assert!(!hide(r#"{"audio":true}"#));
         assert!(!Settings::default().hide_wallpaper);
         assert!(hide(r#"{"hide_wallpaper":true}"#));
+    }
+
+    #[test]
+    fn every_monitor_is_shared_unless_one_is_chosen() {
+        let only = |json: &str| {
+            serde_json::from_str::<Settings>(json)
+                .unwrap()
+                .only_monitor()
+        };
+        // From before the setting, or a fresh install.
+        assert_eq!(only(r#"{"audio":true}"#), None);
+        assert_eq!(Settings::default().only_monitor(), None);
+        assert_eq!(only(r#"{"share_monitor":"X"}"#), Some("X".into()));
     }
 
     #[test]

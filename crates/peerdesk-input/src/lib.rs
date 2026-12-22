@@ -9,11 +9,12 @@ mod keymap;
 mod windows;
 
 pub use keymap::code_to_scancode;
-pub use peerdesk_proto::{InputEvent, MouseButton};
+pub use peerdesk_proto::{BlockedBy, CursorShape, InputEvent, MouseButton};
 #[cfg(windows)]
 pub use windows::{
-    Injector, KeyGrab, LOCAL_PRIORITY, LocalInputWatch, MonitorRect, enable_dpi_awareness,
-    local_input_active, monitor_rect, monitors,
+    Injector, KeyGrab, LOCAL_PRIORITY, LocalInputWatch, MonitorRect, cursor_shape,
+    enable_dpi_awareness, give_focus_back, input_blocked, local_input_active, monitor_rect,
+    monitors, mouse_button_down,
 };
 
 /// Map a normalised `0.0..=1.0` coordinate to a pixel on a `size`-pixel axis.

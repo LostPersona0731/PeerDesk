@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::Result;
-use peerdesk_capture::{CaptureConfig, Capturer, FrameSlot, MonitorInfo};
+use peerdesk_capture::{CaptureConfig, Capturer, Frame, FrameSlot, find_monitor};
 use peerdesk_codec::{
     Encoder, EncoderConfig, OpenH264Encoder, Scaler, default_bitrate_kbps, fit_within,
 };
@@ -19,6 +19,12 @@ use peerdesk_proto::{ControlMessage, HostStats, ScreenInfo, ScreenRequest, Video
 use tokio::sync::mpsc;
 
 use crate::{in_flight_limit, rate::RateController};
+
+pub use peerdesk_capture::{MonitorInfo, monitors};
+
+/// In place of a monitor index: none is shared now, so remote input has
+/// nowhere to go.
+pub const NO_MONITOR: u32 = u32::MAX;
 
 #[derive(Default)]
 struct Flow {
@@ -35,6 +41,8 @@ struct Shared {
     flow_cond: Condvar,
     stop: AtomicBool,
     keyframe: AtomicBool,
+    /// The viewer should hear about the monitors again.
+    tell: AtomicBool,
     /// Bitrate the adaptive controller wants; the encoder thread applies it.
     target_kbps: AtomicU32,
     /// The running capture; the encoder thread moves it to another monitor
@@ -65,24 +73,47 @@ impl ScreenHost {
     /// the mouse, so it sees only its own pointer instead of two. `monitor`
     /// is set to the monitor shared, now and whenever that changes (the
     /// shared one went away: the main screen is shared instead).
+    ///
+    /// `only`: the one monitor ([`MonitorInfo::id`]) the viewer may see. The
+    /// others are never captured, whatever it asks for, and it does not hear
+    /// of them; while that one is away, nothing is shared.
     pub fn start(
         session: Arc<Session>,
         req: ScreenRequest,
         cursor: bool,
         monitor: Arc<AtomicU32>,
+        only: Option<String>,
     ) -> Result<Self> {
         let capture = CaptureConfig {
             monitor: req.monitor as usize,
             max_fps: u32::from(req.max_fps.clamp(1, 240)),
             cursor,
+            only,
         };
-        let (capturer, slot) = Capturer::start(capture)?;
-        monitor.store(req.monitor, Ordering::Relaxed);
+        let limited = capture.only.is_some();
+        // Until the capture runs, input must not reach the other monitors.
+        monitor.store(
+            if limited { NO_MONITOR } else { req.monitor },
+            Ordering::Relaxed,
+        );
+        let away = capture
+            .only
+            .as_deref()
+            .is_some_and(|id| find_monitor(id).is_none());
+        let (capturer, slot) = if away {
+            Capturer::idle() // `Watch` tells the viewer and waits
+        } else {
+            Capturer::start(capture.clone())?
+        };
+        if limited {
+            monitor.store(index_of(&capturer), Ordering::Relaxed);
+        }
         let shared = Arc::new(Shared {
             flow: Mutex::new(Flow::default()),
             flow_cond: Condvar::new(),
             stop: AtomicBool::new(false),
             keyframe: AtomicBool::new(false),
+            tell: AtomicBool::new(false),
             target_kbps: AtomicU32::new(0),
             capture: Mutex::new(Capture {
                 capturer: Some(capturer),
@@ -164,7 +195,8 @@ impl ScreenHost {
             .spawn({
                 let shared = shared.clone();
                 move || {
-                    if let Err(e) = encode_loop(&shared, &slot, req, audio_on, &tx) {
+                    if let Err(e) = encode_loop(&shared, &slot, req, audio_on, &tx, create_encoder)
+                    {
                         tracing::warn!("screen encoder stopped: {e:#}");
                         let reason = peerdesk_proto::stop_reason::FAILED.into();
                         let _ = tx.blocking_send(Outgoing::Stopped(reason));
@@ -206,11 +238,48 @@ impl ScreenHost {
             return Ok(());
         }
         cap.cfg.cursor = cursor;
-        let cfg = cap.cfg;
+        let cfg = cap.cfg.clone();
         match cap.capturer.as_mut() {
             Some(c) => c.restart(cfg),
             None => Ok(()),
         }
+    }
+
+    /// Change which monitor the viewer may see (`only` of [`Self::start`]),
+    /// effective immediately. `None`: the one it sees stays until it picks
+    /// another.
+    pub fn limit(&self, only: Option<String>) {
+        let mut guard = self.shared.capture.lock().unwrap();
+        let cap = &mut *guard;
+        if cap.cfg.only == only {
+            return;
+        }
+        let Some(capturer) = cap.capturer.as_mut() else {
+            return; // stopping
+        };
+        cap.cfg.only = only;
+        match &cap.cfg.only {
+            None => cap.cfg.monitor = capturer.index().unwrap_or(0),
+            Some(id) if capturer.shows(id) => {}
+            Some(_) => {
+                if let Err(e) = capturer.restart(cap.cfg.clone()) {
+                    tracing::info!("sharing paused: {e:#}");
+                    capturer.pause();
+                }
+            }
+        }
+        self.shared
+            .monitor
+            .store(index_of(capturer), Ordering::Relaxed);
+        self.shared.keyframe.store(true, Ordering::Relaxed);
+        self.shared.tell.store(true, Ordering::Relaxed);
+    }
+
+    /// Still sharing, or waiting for the monitor to share; false once it gave up.
+    pub fn is_running(&self) -> bool {
+        self.encoder_thread
+            .as_ref()
+            .is_some_and(|t| !t.is_finished())
     }
 
     pub fn request_keyframe(&self) {
@@ -232,9 +301,17 @@ impl ScreenHost {
         if let Some(t) = self.encoder_thread.take() {
             let _ = t.join();
         }
+        if self.shared.capture.lock().unwrap().cfg.only.is_some() {
+            self.shared.monitor.store(NO_MONITOR, Ordering::Relaxed);
+        }
         self.sender_task.abort();
         self.stats_task.abort();
     }
+}
+
+/// The monitor `capturer` shows, for [`Shared::monitor`].
+fn index_of(capturer: &Capturer) -> u32 {
+    capturer.index().map_or(NO_MONITOR, |i| i as u32)
 }
 
 impl Drop for ScreenHost {
@@ -256,6 +333,16 @@ const WATCH_EVERY: Duration = Duration::from_secs(2);
 /// away and none could be taken instead (every screen off, say).
 const LOST_FOR: Duration = Duration::from_secs(60);
 
+/// What [`Watch::check`] saw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    Nothing,
+    /// The viewer should hear about the monitors again.
+    Changed,
+    /// The only monitor that may be shared just went away; sharing waits.
+    Away,
+}
+
 /// Keeps an eye on the monitors while sharing.
 struct Watch {
     checked: Instant,
@@ -263,6 +350,8 @@ struct Watch {
     told: Vec<MonitorInfo>,
     /// Since when no monitor could be shared.
     lost: Option<Instant>,
+    /// The only monitor that may be shared is away, and the viewer knows.
+    away: bool,
 }
 
 impl Watch {
@@ -271,46 +360,74 @@ impl Watch {
             checked: Instant::now(),
             told: peerdesk_capture::monitors().unwrap_or_default(),
             lost: None,
+            away: false,
         }
     }
 
     /// Look at the monitors when it is time (at once when the capture
-    /// ended). The shared one went away: share the main screen instead.
-    /// True when the viewer should hear about the monitors again.
-    fn check(&mut self, shared: &Shared, slot: &FrameSlot) -> Result<bool> {
+    /// ended). The shared one went away: share the main screen instead, or
+    /// wait for it when no other may be shared.
+    fn check(&mut self, shared: &Shared, slot: &FrameSlot) -> Result<Seen> {
         let ended = slot.is_closed();
         if !ended && self.checked.elapsed() < WATCH_EVERY {
-            return Ok(false);
+            return Ok(Seen::Nothing);
         }
-        if ended && self.lost.is_some() && self.checked.elapsed() < Duration::from_millis(500) {
+        let waiting = self.lost.is_some() || self.away;
+        if ended && waiting && self.checked.elapsed() < Duration::from_millis(500) {
             // Waiting for a monitor: don't spin.
             thread::sleep(Duration::from_millis(200));
-            return Ok(false);
+            return Ok(Seen::Nothing);
         }
         self.checked = Instant::now();
         let mut tell = false;
         let mut cap = shared.capture.lock().unwrap();
-        let cfg = cap.cfg;
+        let cfg = cap.cfg.clone();
         let Some(capturer) = cap.capturer.as_mut() else {
-            return Ok(false); // stopping
+            return Ok(Seen::Nothing); // stopping
         };
-        let gone = !capturer.is_present();
-        if ended || gone {
-            // Still there (the capture ended for another reason): the same
-            // monitor again. Gone: the main screen.
+        let limited = cfg.only.is_some();
+        let (gone, moved) = match cfg.only.as_deref().map(find_monitor) {
+            Some(Some(i)) => (false, shared.monitor.load(Ordering::Relaxed) != i as u32),
+            Some(None) => (true, false),
+            None => (!capturer.is_present(), false),
+        };
+        if gone && limited {
+            let first = !std::mem::replace(&mut self.away, true);
+            // It may stay away for as long as it likes.
+            self.lost = None;
+            capturer.pause();
+            shared.monitor.store(NO_MONITOR, Ordering::Relaxed);
+            return Ok(if first { Seen::Away } else { Seen::Nothing });
+        }
+        self.away = false;
+        if !ended && !gone {
+            self.lost = None; // started again from outside (`ScreenHost::limit`)
+        }
+        if ended || gone || moved {
+            // Still there (the capture ended for another reason, or other
+            // monitors came or went): the same monitor again. Gone: the main
+            // screen.
             let next = CaptureConfig {
                 monitor: if gone { 0 } else { cfg.monitor },
                 ..cfg
             };
-            match capturer.restart(next) {
+            match capturer.restart(next.clone()) {
                 Ok(()) => {
+                    let now = if limited {
+                        index_of(capturer)
+                    } else {
+                        next.monitor as u32
+                    };
                     tracing::info!(
-                        "shared monitor {}; now sharing monitor {}",
-                        if gone { "went away" } else { "stopped" },
-                        next.monitor
+                        "shared monitor {}; now sharing monitor {now}",
+                        if gone {
+                            "went away"
+                        } else {
+                            "stopped or moved"
+                        },
                     );
                     cap.cfg = next;
-                    shared.monitor.store(next.monitor as u32, Ordering::Relaxed);
+                    shared.monitor.store(now, Ordering::Relaxed);
                     shared.keyframe.store(true, Ordering::Relaxed);
                     self.lost = None;
                     tell = true;
@@ -330,16 +447,17 @@ impl Watch {
             self.told = now;
             tell = true;
         }
-        Ok(tell)
+        Ok(if tell { Seen::Changed } else { Seen::Nothing })
     }
 }
 
-/// The monitors, as the viewer is told about them.
-fn monitor_list() -> Vec<peerdesk_proto::MonitorDesc> {
+/// The monitors, as the viewer is told about them: all, or just `only`.
+fn monitor_list(only: Option<&str>) -> Vec<peerdesk_proto::MonitorDesc> {
     let primary = peerdesk_capture::primary_index();
     peerdesk_capture::monitors()
         .unwrap_or_default()
         .into_iter()
+        .filter(|m| only.is_none_or(|id| m.id == id))
         .map(|m| peerdesk_proto::MonitorDesc {
             index: m.index as u32,
             name: if Some(m.index) == primary {
@@ -353,13 +471,28 @@ fn monitor_list() -> Vec<peerdesk_proto::MonitorDesc> {
         .collect()
 }
 
+/// An encoder that delivers nothing for this long is given up on.
+const SILENT_FOR: Duration = Duration::from_secs(2);
+
+/// Captured frames come only when the screen changes, so the newest one is
+/// kept: on a still screen it is encoded again when the viewer needs a key
+/// frame, or when the encoder took it without delivering a picture. Without
+/// that the viewer would see nothing until something moves here.
 fn encode_loop(
     shared: &Shared,
     slot: &FrameSlot,
     req: ScreenRequest,
     audio: bool,
     tx: &mpsc::Sender<Outgoing>,
+    mut create: impl FnMut(EncoderPreference, EncoderConfig) -> Result<(Box<dyn Encoder>, String)>,
 ) -> Result<()> {
+    let mut preference = req.encoder;
+    // The newest frame.
+    let mut last: Option<Frame> = None;
+    // The viewer has not got `last` yet.
+    let mut owed = false;
+    let mut silent_since: Option<Instant> = None;
+    let mut taken_at: Option<Instant> = None;
     let mut encoder: Option<Box<dyn Encoder>> = None;
     let mut info: Option<ScreenInfo> = None;
     let mut watch = Watch::new();
@@ -371,6 +504,8 @@ fn encode_loop(
         .unwrap_or(2);
 
     let fps = u32::from(req.max_fps.clamp(1, 240));
+    let pace =
+        (!peerdesk_capture::limits_rate()).then(|| Duration::from_secs_f64(1.0 / f64::from(fps)));
     loop {
         // Wait until the viewer has room for another frame.
         {
@@ -387,8 +522,40 @@ fn encode_loop(
             return Ok(());
         }
 
-        tell |= watch.check(shared, slot)?;
-        let Some(frame) = slot.take(Duration::from_millis(200)) else {
+        match watch.check(shared, slot)? {
+            Seen::Nothing => {}
+            Seen::Changed => tell = true,
+            Seen::Away => {
+                let reason = peerdesk_proto::stop_reason::MONITOR_AWAY.into();
+                let _ = tx.blocking_send(Outgoing::Stopped(reason));
+            }
+        }
+        tell |= shared.tell.swap(false, Ordering::Relaxed);
+        // Newer frames replace the waiting one meanwhile, so none is missed.
+        if let (Some(pace), Some(at)) = (pace, taken_at) {
+            thread::sleep(pace.saturating_sub(at.elapsed()));
+        }
+        if last.as_ref().is_some_and(|f| f.epoch != slot.epoch()) {
+            last = None; // another screen may be shared now
+        }
+        if let Some(frame) = slot.take(Duration::from_millis(if owed { 50 } else { 200 })) {
+            taken_at = Some(Instant::now());
+            if let Some(old) = last.replace(frame) {
+                slot.recycle(old.data);
+            }
+        } else if (owed || tell || shared.keyframe.load(Ordering::Relaxed))
+            // Not when another capture took over during the wait: that
+            // monitor may no longer be shared.
+            && let Some(frame) = last.as_mut().filter(|f| f.epoch == slot.epoch())
+        {
+            // Still what the screen shows. A time of its own: decoders tell
+            // frames apart by it.
+            frame.captured_at = Instant::now();
+            frame.captured_unix_us = peerdesk_capture::unix_us();
+        } else {
+            continue;
+        }
+        let Some(frame) = last.as_ref() else {
             continue;
         };
 
@@ -412,7 +579,7 @@ fn encode_loop(
             };
             // Drop the old encoder first: a GPU encoder session is a limited resource.
             drop(encoder.take());
-            let (enc, encoder_name) = create_encoder(req.encoder, cfg)?;
+            let (enc, encoder_name) = create(preference, cfg)?;
             encoder = Some(enc);
             info = Some(ScreenInfo {
                 width: w,
@@ -437,11 +604,12 @@ fn encode_loop(
         if std::mem::take(&mut tell)
             && let Some(info) = &info
         {
+            let only = shared.capture.lock().unwrap().cfg.only.clone();
             let _ = tx.blocking_send(Outgoing::Info(ScreenInfo {
                 source_width: frame.width,
                 source_height: frame.height,
                 monitor: shared.monitor.load(Ordering::Relaxed),
-                monitors: monitor_list(),
+                monitors: monitor_list(only.as_deref()),
                 ..info.clone()
             }));
         }
@@ -450,20 +618,46 @@ fn encode_loop(
         }
         let target = shared.target_kbps.load(Ordering::Relaxed);
         if target != 0 && target != enc.config().bitrate_kbps {
-            enc.set_bitrate(target)?;
+            // The picture matters more than its size: go on without.
+            if let Err(e) = enc.set_bitrate(target) {
+                tracing::debug!("changing the bitrate: {e:#}");
+            }
         }
 
         let t0 = Instant::now();
         let scaled = scaler.scale(&frame.data, frame.width, frame.height, w, h)?;
-        let encoded = enc.encode(scaled, started.elapsed().as_millis() as u64)?;
+        let result = enc.encode(scaled, started.elapsed().as_millis() as u64);
         let encode_us = t0.elapsed().as_micros() as u32;
         let host_latency_us = frame.captured_at.elapsed().as_micros() as u32;
         let captured_unix_us = frame.captured_unix_us;
-        slot.recycle(frame.data);
 
-        let Some(encoded) = encoded else {
-            continue;
+        let encoded = match result {
+            Ok(Some(encoded)) => encoded,
+            Ok(None) => {
+                let silent = silent_since.get_or_insert_with(Instant::now).elapsed();
+                owed = silent < SILENT_FOR;
+                if !owed && preference == EncoderPreference::Gpu {
+                    tracing::warn!("GPU encoder delivers no picture, using CPU");
+                    preference = EncoderPreference::Cpu;
+                    encoder = None;
+                    silent_since = None;
+                    owed = true;
+                }
+                continue;
+            }
+            // Graphics drivers fail in many ways; the CPU encoder always works.
+            Err(e) if preference == EncoderPreference::Gpu => {
+                tracing::warn!("GPU encoder failed, using CPU: {e:#}");
+                preference = EncoderPreference::Cpu;
+                encoder = None;
+                silent_since = None;
+                owed = true;
+                continue;
+            }
+            Err(e) => return Err(e),
         };
+        owed = false;
+        silent_since = None;
         let seq = {
             let mut flow = shared.flow.lock().unwrap();
             flow.sent += 1;
@@ -509,4 +703,168 @@ fn create_encoder(
         Box::new(OpenH264Encoder::new(cfg)?),
         "openh264 (CPU)".to_owned(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use peerdesk_codec::EncodedFrame;
+
+    /// Swallows the first `swallow` frames, or fails on every one.
+    struct Fake {
+        cfg: EncoderConfig,
+        swallow: u32,
+        fail: bool,
+        keyframe: bool,
+    }
+
+    impl Encoder for Fake {
+        fn encode(&mut self, _: &[u8], _: u64) -> Result<Option<EncodedFrame>> {
+            anyhow::ensure!(!self.fail, "driver gone");
+            if self.swallow > 0 {
+                self.swallow -= 1;
+                return Ok(None);
+            }
+            Ok(Some(EncodedFrame {
+                data: vec![1],
+                keyframe: std::mem::take(&mut self.keyframe),
+            }))
+        }
+        fn request_keyframe(&mut self) {
+            self.keyframe = true;
+        }
+        fn set_bitrate(&mut self, _: u32) -> Result<()> {
+            Ok(())
+        }
+        fn config(&self) -> EncoderConfig {
+            self.cfg
+        }
+    }
+
+    /// Runs the encoder on a screen that shows one frame and never changes.
+    /// The GPU encoder is `gpu(cfg)`, the CPU one always works.
+    fn still_screen(
+        gpu: impl Fn(EncoderConfig) -> Fake + Send + 'static,
+        test: impl FnOnce(&Shared, &mut dyn FnMut() -> Option<Outgoing>),
+    ) {
+        let shared = Arc::new(Shared {
+            flow: Mutex::new(Flow::default()),
+            flow_cond: Condvar::new(),
+            stop: AtomicBool::new(false),
+            keyframe: AtomicBool::new(false),
+            tell: AtomicBool::new(false),
+            target_kbps: AtomicU32::new(0),
+            capture: Mutex::new(Capture {
+                capturer: None,
+                cfg: CaptureConfig::default(),
+            }),
+            monitor: Arc::new(AtomicU32::new(0)),
+        });
+        let slot = FrameSlot::default();
+        slot.offer(64, 64, vec![0; 64 * 64 * 4]);
+        let (tx, mut rx) = mpsc::channel(4);
+        let req = ScreenRequest {
+            encoder: EncoderPreference::Gpu,
+            ..ScreenRequest::default()
+        };
+        let running = shared.clone();
+        let thread = thread::spawn(move || {
+            encode_loop(&running, &slot, req, false, &tx, |pref, cfg| {
+                let fake = if pref == EncoderPreference::Gpu {
+                    gpu(cfg)
+                } else {
+                    working(cfg)
+                };
+                Ok((Box::new(fake), format!("{pref:?}")))
+            })
+        });
+        let mut next = || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if let Ok(out) = rx.try_recv() {
+                    return Some(out);
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            None
+        };
+        test(&shared, &mut next);
+        shared.stop.store(true, Ordering::Relaxed);
+        shared.flow_cond.notify_all();
+        thread.join().unwrap().unwrap();
+    }
+
+    fn working(cfg: EncoderConfig) -> Fake {
+        Fake {
+            cfg,
+            swallow: 0,
+            fail: false,
+            keyframe: true,
+        }
+    }
+
+    fn encoder_of(out: Option<Outgoing>) -> String {
+        match out {
+            Some(Outgoing::Info(i)) => i.encoder,
+            _ => panic!("expected the screen info"),
+        }
+    }
+
+    fn is_keyframe(out: Option<Outgoing>) -> bool {
+        let Some(Outgoing::Frame { bytes }) = out else {
+            panic!("expected a frame");
+        };
+        VideoFrameHeader::decode_from(&bytes[1..])
+            .unwrap()
+            .0
+            .keyframe
+    }
+
+    #[test]
+    fn a_swallowed_first_frame_is_sent_again() {
+        let slow = |cfg| Fake {
+            swallow: 1,
+            ..working(cfg)
+        };
+        still_screen(slow, |_, next| {
+            assert_eq!(encoder_of(next()), "Gpu");
+            assert!(is_keyframe(next()));
+        });
+    }
+
+    #[test]
+    fn a_still_screen_answers_a_keyframe_request() {
+        still_screen(working, |shared, next| {
+            encoder_of(next());
+            assert!(is_keyframe(next()));
+            shared.keyframe.store(true, Ordering::Relaxed);
+            assert!(is_keyframe(next()));
+        });
+    }
+
+    #[test]
+    fn a_failing_gpu_encoder_gives_way_to_the_cpu() {
+        let broken = |cfg| Fake {
+            fail: true,
+            ..working(cfg)
+        };
+        still_screen(broken, |_, next| {
+            assert_eq!(encoder_of(next()), "Gpu");
+            assert_eq!(encoder_of(next()), "Cpu");
+            assert!(is_keyframe(next()));
+        });
+    }
+
+    #[test]
+    fn a_silent_gpu_encoder_gives_way_to_the_cpu() {
+        let silent = |cfg| Fake {
+            swallow: u32::MAX,
+            ..working(cfg)
+        };
+        still_screen(silent, |_, next| {
+            assert_eq!(encoder_of(next()), "Gpu");
+            assert_eq!(encoder_of(next()), "Cpu");
+            assert!(is_keyframe(next()));
+        });
+    }
 }

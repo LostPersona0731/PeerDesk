@@ -16,11 +16,17 @@ use peerdesk_net::{
     IncomingSession, Node, NodeId, NodeOptions, PathKind, PortInUse, Rejected, RelayChoice,
     SecretKey, Session, identity,
 };
+#[cfg(windows)]
+use peerdesk_proto::BlockedBy;
 use peerdesk_proto::{
     ControlMessage, EncoderPreference, FileEntry, FileOffer, InputEvent, Permissions, RejectReason,
-    ScreenRequest, can_reverse, clean_chat, stop_reason,
+    ScreenRequest, can_reverse, clean_chat, knows_cursor, stop_reason,
 };
-use peerdesk_stream::{audio::AudioReceiver, host::ScreenHost, viewer::VideoReceiver};
+use peerdesk_stream::{
+    audio::AudioReceiver,
+    host::{NO_MONITOR, ScreenHost},
+    viewer::VideoReceiver,
+};
 use peerdesk_transfer::Hash;
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -148,6 +154,36 @@ pub struct MonitorPlace {
     /// 1 = the main monitor, the others from 2 on.
     number: usize,
     count: usize,
+}
+
+/// A monitor of this computer, to choose the one others may see.
+#[derive(Debug, Clone, Serialize)]
+pub struct ShareMonitor {
+    /// For `Settings::share_monitor`.
+    id: String,
+    /// As in [`MonitorPlace`].
+    number: usize,
+    name: String,
+    width: u32,
+    height: u32,
+}
+
+/// The monitors connected now, the main one first.
+pub fn share_monitors() -> Vec<ShareMonitor> {
+    let mut list: Vec<ShareMonitor> = peerdesk_stream::host::monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| !m.id.is_empty())
+        .map(|m| ShareMonitor {
+            number: monitor_place(m.index).map_or(m.index, |p| p.number),
+            id: m.id,
+            name: m.name,
+            width: m.width,
+            height: m.height,
+        })
+        .collect();
+    list.sort_by_key(|m| m.number);
+    list
 }
 
 /// A device found on the local network.
@@ -288,9 +324,11 @@ pub struct Active {
     downloads: PathBuf,
     // Host side.
     screen: Mutex<Option<ScreenHost>>,
-    /// The monitor shared (0 = main screen); the screen host changes it when
-    /// the shared one goes away.
+    /// The monitor shared (0 = main screen, [`NO_MONITOR`] = none now); the
+    /// screen host changes it when the shared one goes away.
     monitor: Arc<std::sync::atomic::AtomicU32>,
+    /// What the viewer last asked to see, until it stops watching.
+    request: Mutex<Option<ScreenRequest>>,
     #[cfg(windows)]
     input: Mutex<Option<peerdesk_input::Injector>>,
     /// Notices the person at this computer using the mouse or keyboard.
@@ -317,6 +355,8 @@ pub struct Active {
     history: AtomicU64,
     /// The peer knows how to swap sides.
     can_reverse: bool,
+    /// The peer knows `ControlMessage::Cursor`.
+    knows_cursor: AtomicBool,
     /// Swapping sides was asked for and not answered yet: by us (host), or
     /// by the peer (viewer).
     reverse_asked: AtomicBool,
@@ -879,15 +919,22 @@ impl Core {
         let node = self.node().await.expect("node exists while sessions run");
         let session = Arc::new(session);
         let can_reverse = session.peer_version().is_some_and(can_reverse);
-        let downloads = self.settings.lock().unwrap().downloads();
-        let active = Arc::new(Active::new(
+        let knows_cursor = session.peer_version().is_some_and(knows_cursor);
+        let (downloads, limited) = {
+            let s = self.settings.lock().unwrap();
+            (s.downloads(), s.only_monitor().is_some())
+        };
+        let mut active = Active::new(
             session.clone(),
             role,
             node,
             downloads,
             requested,
             can_reverse,
-        ));
+            limited,
+        );
+        active.knows_cursor = AtomicBool::new(knows_cursor);
+        let active = Arc::new(active);
         // One session at a time, claimed in one step: a second session that
         // got in alongside would run on unseen, outside the bar and the
         // disconnect button.
@@ -959,6 +1006,7 @@ impl Core {
             }
             self.open_bar();
             self.spawn_host_watch(active);
+            self.spawn_cursor_watch(active);
         }
         tracing::info!(
             "session with {} as {role:?}, granted {:?}",
@@ -1046,6 +1094,7 @@ impl Core {
             Role::Host => Role::Viewer,
             Role::Viewer => Role::Host,
         };
+        let limited = self.settings.lock().unwrap().only_monitor().is_some();
         let mut new = Active::new(
             old.session.clone(),
             role,
@@ -1053,7 +1102,9 @@ impl Core {
             old.downloads.clone(),
             Permissions::FULL,
             true,
+            limited,
         );
+        new.knows_cursor = AtomicBool::new(old.knows_cursor.load(Ordering::Relaxed));
         new.chat = Mutex::new(std::mem::take(&mut *old.chat.lock().unwrap()));
         new.clipboard = Mutex::new(std::mem::take(&mut *old.clipboard.lock().unwrap()));
         let new = Arc::new(new);
@@ -1342,7 +1393,7 @@ impl Core {
             let active = active.clone();
             tauri::async_runtime::spawn(async move {
                 let mut busy = false;
-                let mut watched = monitor_place(0);
+                let mut watched = monitor_place(active.monitor.load(Ordering::Relaxed) as usize);
                 loop {
                     tokio::time::sleep(Duration::from_millis(150)).await;
                     let current = me
@@ -1389,6 +1440,127 @@ impl Core {
         }
         #[cfg(not(windows))]
         let _ = (self, active);
+    }
+
+    /// Host: tell the viewer what the mouse pointer looks like while it moves
+    /// it: the pointer is not in the picture then, the viewer sees its own.
+    fn spawn_cursor_watch(self: &Arc<Self>, active: &Arc<Active>) {
+        #[cfg(windows)]
+        {
+            if !active.knows_cursor.load(Ordering::Relaxed) {
+                return;
+            }
+            let me = self.clone();
+            let active = active.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut sent = None;
+                let mut blocked = BlockWatch::default();
+                loop {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    if !me.is_current(&active) {
+                        break;
+                    }
+                    // Right after swapping sides the peer is not a viewer yet.
+                    if active.screen.lock().unwrap().is_none() {
+                        continue;
+                    }
+                    let control = active.session.granted().control;
+                    if let Some(by) =
+                        blocked.changed(|| control.then(peerdesk_input::input_blocked).flatten())
+                    {
+                        let _ = active.session.send(&ControlMessage::InputBlocked(by)).await;
+                    }
+                    // Once in any case: it tells the viewer that this side
+                    // knows the message, should they swap.
+                    let now = if active.session.granted().control {
+                        peerdesk_input::cursor_shape()
+                    } else if sent.is_none() {
+                        Default::default()
+                    } else {
+                        continue;
+                    };
+                    if sent != Some(now)
+                        && active
+                            .session
+                            .send(&ControlMessage::Cursor(now))
+                            .await
+                            .is_ok()
+                    {
+                        sent = Some(now);
+                    }
+                }
+            });
+        }
+        #[cfg(not(windows))]
+        let _ = (self, active);
+    }
+
+    /// Host: start sharing the screen the way the viewer asked for, but never
+    /// another monitor than the one chosen in Settings.
+    async fn start_screen(&self, a: &Active, req: ScreenRequest) -> Result<()> {
+        let s = &a.session;
+        *a.request.lock().unwrap() = Some(req);
+        a.screen.lock().unwrap().take();
+        #[cfg(windows)]
+        a.input.lock().unwrap().take();
+        let only = || self.settings.lock().unwrap().only_monitor();
+        let res = if s.granted().view {
+            ScreenHost::start(
+                s.clone(),
+                req,
+                !s.granted().control,
+                a.monitor.clone(),
+                only(),
+            )
+            .map_err(|e| {
+                tracing::warn!("screen sharing did not start: {e:#}");
+                stop_reason::START_FAILED
+            })
+        } else {
+            Err(stop_reason::NOT_PERMITTED)
+        };
+        match res {
+            Ok(h) => {
+                let mut screen = a.screen.lock().unwrap();
+                // Chosen anew while it started.
+                screen.insert(h).limit(only());
+                drop(screen);
+                self.emit("host-watching", true);
+            }
+            Err(reason) => {
+                s.send(&ControlMessage::ScreenStopped {
+                    reason: reason.into(),
+                })
+                .await?
+            }
+        }
+        Ok(())
+    }
+
+    /// The monitor others may see was chosen anew: apply it to a session
+    /// sharing this screen.
+    pub async fn apply_share_monitor(&self) -> Result<()> {
+        let Ok(a) = self.active() else { return Ok(()) };
+        if a.role != Role::Host {
+            return Ok(());
+        }
+        let only = self.settings.lock().unwrap().only_monitor();
+        {
+            let screen = a.screen.lock().unwrap();
+            if let Some(h) = screen.as_ref().filter(|h| h.is_running()) {
+                h.limit(only);
+                return Ok(());
+            }
+            if only.is_some() {
+                a.monitor.store(NO_MONITOR, Ordering::Relaxed);
+            }
+        }
+        // Sharing had failed: this may be the way out.
+        let req = *a.request.lock().unwrap();
+        match req {
+            Some(req) => self.start_screen(&a, req).await,
+            None => Ok(()),
+        }
     }
 
     /// For the host bar, which opens after the session started.
@@ -1446,34 +1618,9 @@ impl Core {
         match msg {
             ControlMessage::Ping { nonce } => s.send(&ControlMessage::Pong { nonce }).await?,
             // Host side.
-            ControlMessage::StartScreen(req) => {
-                a.monitor.store(req.monitor, Ordering::Relaxed);
-                a.screen.lock().unwrap().take();
-                #[cfg(windows)]
-                a.input.lock().unwrap().take();
-                let res = if s.granted().view {
-                    ScreenHost::start(s.clone(), req, !s.granted().control, a.monitor.clone())
-                        .map_err(|e| {
-                            tracing::warn!("screen sharing did not start: {e:#}");
-                            stop_reason::START_FAILED
-                        })
-                } else {
-                    Err(stop_reason::NOT_PERMITTED)
-                };
-                match res {
-                    Ok(h) => {
-                        *a.screen.lock().unwrap() = Some(h);
-                        self.emit("host-watching", true);
-                    }
-                    Err(reason) => {
-                        s.send(&ControlMessage::ScreenStopped {
-                            reason: reason.into(),
-                        })
-                        .await?
-                    }
-                }
-            }
+            ControlMessage::StartScreen(req) => self.start_screen(a, req).await?,
             ControlMessage::StopScreen => {
+                a.request.lock().unwrap().take();
                 a.screen.lock().unwrap().take();
                 self.emit("host-watching", false);
             }
@@ -1619,6 +1766,13 @@ impl Core {
             ControlMessage::HostBusy(busy) if a.role == Role::Viewer => {
                 self.emit("host-busy", busy);
             }
+            ControlMessage::InputBlocked(by) if a.role == Role::Viewer => {
+                self.emit("input-blocked", by);
+            }
+            ControlMessage::Cursor(shape) if a.role == Role::Viewer => {
+                a.knows_cursor.store(true, Ordering::Relaxed);
+                self.emit("host-cursor", shape);
+            }
             _ => {}
         }
         Ok(())
@@ -1674,6 +1828,25 @@ impl Core {
             }
         }
         self.emit("chat", m);
+    }
+
+    /// Host: wait until the click or drag that is on the bar now has ended.
+    pub async fn bar_mouse_up(&self) {
+        #[cfg(windows)]
+        while peerdesk_input::mouse_button_down() {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+
+    /// Host: the bar was only clicked, nobody types in it: the keyboard goes
+    /// back to the window before it, and with it the viewer's keys.
+    pub fn bar_give_focus_back(&self) {
+        #[cfg(windows)]
+        if let Some(bar) = self.app.get_webview_window(BAR_WINDOW)
+            && let Ok(hwnd) = bar.hwnd()
+        {
+            peerdesk_input::give_focus_back(hwnd.0 as isize);
+        }
     }
 
     /// Host: grow the bar to show the chat under it, or shrink it back. A bar
@@ -1824,12 +1997,15 @@ impl Core {
         {
             let mut grab = a.key_grab.lock().unwrap();
             if let Some(helper) = grab.as_mut() {
-                helper.set_active(on);
-                tracing::info!(
-                    "system keys: {}",
-                    if on { "to the other side" } else { "here" }
-                );
-                return Ok(());
+                if helper.set_active(on) {
+                    tracing::info!(
+                        "system keys: {}",
+                        if on { "to the other side" } else { "here" }
+                    );
+                    return Ok(());
+                }
+                tracing::warn!("system keys: the helper ended, starting it again");
+                grab.take();
             }
             if !on {
                 return Ok(());
@@ -2125,14 +2301,19 @@ impl Active {
         downloads: PathBuf,
         requested: Permissions,
         can_reverse: bool,
+        limited: bool,
     ) -> Self {
+        // Which one is shared is known once sharing starts; until then, input
+        // must not reach a monitor the viewer may not see.
+        let monitor = if limited { NO_MONITOR } else { 0 };
         Self {
             session,
             role,
             node,
             downloads,
             screen: Mutex::new(None),
-            monitor: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            monitor: Arc::new(std::sync::atomic::AtomicU32::new(monitor)),
+            request: Mutex::new(None),
             #[cfg(windows)]
             input: Mutex::new(None),
             #[cfg(windows)]
@@ -2150,6 +2331,7 @@ impl Active {
             requested,
             history: AtomicU64::new(0),
             can_reverse,
+            knows_cursor: AtomicBool::new(false),
             reverse_asked: AtomicBool::new(false),
         }
     }
@@ -2175,7 +2357,12 @@ impl Active {
             return;
         }
         let mut guard = self.input.lock().unwrap();
-        let monitor = self.monitor.load(Ordering::Relaxed) as usize;
+        let monitor = self.monitor.load(Ordering::Relaxed);
+        if monitor == NO_MONITOR {
+            guard.take(); // releases what is still held
+            return;
+        }
+        let monitor = monitor as usize;
         // The screen host moved to another monitor: input follows.
         if guard.as_ref().is_some_and(|i| i.index() != monitor) {
             guard.take();
@@ -2336,6 +2523,37 @@ fn cursor_base_size() -> u32 {
     if ok { value.clamp(16, 256) } else { 32 }
 }
 
+/// Host: tells the viewer when its keys stop or start working, but not about
+/// a window that is in front for a moment only (a click on the bar).
+#[cfg(windows)]
+#[derive(Default)]
+struct BlockWatch {
+    ticks: u32,
+    seen: Option<BlockedBy>,
+    told: Option<BlockedBy>,
+}
+
+#[cfg(windows)]
+impl BlockWatch {
+    /// Look every this many calls.
+    const EVERY: u32 = 10;
+
+    /// What to tell the viewer now, if anything: a state seen twice in a row.
+    fn changed(&mut self, look: impl FnOnce() -> Option<BlockedBy>) -> Option<Option<BlockedBy>> {
+        self.ticks += 1;
+        if !self.ticks.is_multiple_of(Self::EVERY) {
+            return None;
+        }
+        let now = look();
+        let steady = now == self.seen;
+        self.seen = now;
+        (steady && now != self.told).then(|| {
+            self.told = now;
+            now
+        })
+    }
+}
+
 /// `KeyboardEvent.code` to an input event.
 pub fn key_event(code: &str, down: bool) -> Option<InputEvent> {
     let (scancode, extended) = peerdesk_input::code_to_scancode(code)?;
@@ -2362,6 +2580,28 @@ mod tests {
         assert_eq!(number(&list, 4), None);
         assert_eq!(number(&[], 0), None);
         assert_eq!(place_among(&list, 1).unwrap().count, 3);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_blocked_keyboard_is_told_once_and_not_for_a_moment() {
+        let mut w = BlockWatch::default();
+        let mut look = |by| {
+            for _ in 1..BlockWatch::EVERY {
+                assert_eq!(w.changed(|| unreachable!()), None);
+            }
+            w.changed(|| by)
+        };
+        let bar = Some(BlockedBy::PeerDesk);
+        assert_eq!(look(None), None);
+        // A click on the bar: over by the next look.
+        assert_eq!(look(bar), None);
+        assert_eq!(look(None), None);
+        assert_eq!(look(bar), None);
+        assert_eq!(look(bar), Some(bar));
+        assert_eq!(look(bar), None);
+        assert_eq!(look(None), None);
+        assert_eq!(look(None), Some(None));
     }
 
     #[test]

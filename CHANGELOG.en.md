@@ -5,6 +5,15 @@ it speaks English; CHANGELOG.md has the Turkish ones. Keep both files in step:
 same versions, same items (a test checks the count), one sentence per item,
 starting with `- `.
 
+## 0.9.2
+
+- You can choose the monitor to share: whoever connects sees only that one and can't switch to the others (Settings > Video and audio).
+- While you control the other computer, your pointer now takes the same shape as over there: a hand over links, a text cursor over text, resize arrows at window edges (both sides need 0.9.2).
+- The bars at the top during a connection are plainer: no more glow, shine or coloured frame.
+- Fixed several causes of the picture rarely not arriving even though the request was accepted.
+- After the person sharing their screen clicks the bar at the top, the other side's Windows, Ctrl and other keys now keep working.
+- When your keys do nothing on the other computer, the screen says why: a window running as administrator, or PeerDesk's own window, is in front there (both sides need 0.9.2).
+
 ## 0.9.1
 
 - Mouse control passes properly between the two sides: when the person at the shared computer moves the mouse they get control at once, and it goes back after 2.5 seconds without a touch or when the other side clicks.

@@ -137,6 +137,7 @@
         <canvas id="screen" tabindex="0"></canvas>
         <div class="stage-msg" id="stage-msg" data-i18n="sess.waiting"></div>
         <div class="stage-busy" id="stage-busy" hidden><i data-icon="mouse" data-size="15"></i><span data-i18n="sess.peerBusy"></span></div>
+        <div class="stage-busy" id="stage-blocked" hidden><i data-icon="mouse" data-size="15"></i><span></span></div>
       </div>
       <div class="pill-wrap" id="pill-wrap">
         <div class="pill" id="pill">
@@ -342,6 +343,10 @@
           </div>
           <div class="set-title" data-i18n="set.whileShared"></div>
           <div class="set-group">
+            <div class="set-row">
+              <div class="set-text"><strong data-i18n="set.shareMonitor"></strong><p data-i18n="set.shareMonitorHint"></p></div>
+              <select id="s-monitor"></select>
+            </div>
             <div class="set-row">
               <div class="set-text"><strong data-i18n="set.hideWallpaper"></strong><p data-i18n="set.hideWallpaperHint"></p></div>
               <label class="switch"><input type="checkbox" id="s-wallpaper" /><span></span></label>

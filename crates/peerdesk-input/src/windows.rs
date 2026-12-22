@@ -9,11 +9,21 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use peerdesk_proto::{InputEvent, MouseButton};
+use peerdesk_proto::{BlockedBy, CursorShape, InputEvent, MouseButton};
 use windows::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
-    System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+    Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+        TOKEN_QUERY, TokenIntegrityLevel,
+    },
+    System::{
+        LibraryLoader::GetModuleHandleW,
+        Threading::{
+            GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        },
+    },
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
         Input::KeyboardAndMouse::{
@@ -22,15 +32,20 @@ use windows::Win32::{
             MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
             MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
             MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-            MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+            MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_LBUTTON,
+            VK_RBUTTON,
         },
         WindowsAndMessaging::{
-            CallNextHookEx, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetMessageW,
-            GetSystemMetrics, GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT, KillTimer,
-            LLKHF_ALTDOWN, LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED,
+            CURSORINFO, CallNextHookEx, GA_ROOT, GetAncestor, GetCursorInfo, GetCursorPos,
+            GetForegroundWindow, GetMessageW, GetShellWindow, GetSystemMetrics,
+            GetWindowThreadProcessId, HC_ACTION, IDC_APPSTARTING, IDC_CROSS, IDC_HAND, IDC_HELP,
+            IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
+            IDC_WAIT, IsIconic, IsWindowVisible, KBDLLHOOKSTRUCT, KillTimer, LLKHF_ALTDOWN,
+            LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, LoadCursorW,
             MONITORINFOF_PRIMARY, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SM_CXVIRTUALSCREEN,
-            SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetTimer, SetWindowsHookExW,
-            UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT, WM_TIMER, WindowFromPoint,
+            SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetForegroundWindow,
+            SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
+            WM_MOUSEMOVE, WM_QUIT, WM_TIMER, WindowFromPoint,
         },
     },
 };
@@ -126,6 +141,52 @@ pub fn monitors() -> Vec<(MonitorRect, bool)> {
         .collect()
 }
 
+/// What this computer's mouse pointer looks like now. A program's own pointer
+/// counts as the arrow, and so does a hidden one: Windows hides it on a
+/// computer without a mouse, and the viewer must still see where it points.
+#[allow(unsafe_code)]
+pub fn cursor_shape() -> CursorShape {
+    /// The handles of the standard pointers: the same in every process, for
+    /// as long as Windows runs.
+    static SHAPES: OnceLock<Vec<(isize, CursorShape)>> = OnceLock::new();
+    let shapes = SHAPES.get_or_init(|| {
+        [
+            (IDC_IBEAM, CursorShape::Text),
+            (IDC_HAND, CursorShape::Hand),
+            (IDC_WAIT, CursorShape::Wait),
+            (IDC_APPSTARTING, CursorShape::Progress),
+            (IDC_CROSS, CursorShape::Cross),
+            (IDC_NO, CursorShape::NotAllowed),
+            (IDC_HELP, CursorShape::Help),
+            (IDC_SIZEALL, CursorShape::Move),
+            (IDC_SIZENS, CursorShape::ResizeNs),
+            (IDC_SIZEWE, CursorShape::ResizeWe),
+            (IDC_SIZENWSE, CursorShape::ResizeNwse),
+            (IDC_SIZENESW, CursorShape::ResizeNesw),
+        ]
+        .into_iter()
+        // SAFETY: loads a system pointer by its predefined name; shared, so
+        // there is nothing to free.
+        .filter_map(|(name, shape)| {
+            Some((unsafe { LoadCursorW(None, name) }.ok()?.0 as isize, shape))
+        })
+        .collect()
+    });
+    let mut info = CURSORINFO {
+        cbSize: size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: fills a properly sized local struct.
+    if unsafe { GetCursorInfo(&mut info) }.is_err() {
+        return CursorShape::Arrow; // the lock screen, say
+    }
+    let now = info.hCursor.0 as isize;
+    shapes
+        .iter()
+        .find(|(handle, _)| *handle == now)
+        .map_or(CursorShape::Arrow, |(_, shape)| *shape)
+}
+
 /// Tag on every event this crate injects (`dwExtraInfo`), so our own hooks
 /// can tell it apart from keys injected by other software. Keys can arrive
 /// marked as injected even when a person types them: through another remote
@@ -172,6 +233,132 @@ fn local_idle(last: u64) -> Option<Duration> {
     (last != 0).then(|| Duration::from_millis(now.saturating_sub(last)))
 }
 
+/// The window of another program that was last in front when the person here
+/// clicked or turned the wheel; 0 = none yet.
+static LAST_FRONT: AtomicIsize = AtomicIsize::new(0);
+
+/// Called before Windows acts on a click, so a click on one of our own windows
+/// still finds the one the person was in.
+#[allow(unsafe_code)]
+fn note_front() {
+    // SAFETY: plain window query.
+    let front = unsafe { GetForegroundWindow() };
+    if !front.is_invalid() && !is_ours(front) {
+        LAST_FRONT.store(front.0 as isize, Ordering::Relaxed);
+    }
+}
+
+/// Our window `window` (the bar) is done with: the window the person here was
+/// in before gets the keyboard back, or the desktop if that one is gone.
+/// Otherwise the viewer's keys would go on being dropped (see [`Injector`]).
+/// Does nothing when `window` is not in front.
+#[allow(unsafe_code)]
+pub fn give_focus_back(window: isize) {
+    // SAFETY: window queries and a request to change the front window; a stale
+    // handle makes them fail, nothing more.
+    unsafe {
+        let front = GetForegroundWindow();
+        if front.is_invalid() || GetAncestor(front, GA_ROOT).0 as isize != window {
+            return;
+        }
+        let last = HWND(LAST_FRONT.load(Ordering::Relaxed) as *mut _);
+        let usable = !last.is_invalid()
+            && IsWindowVisible(last).as_bool()
+            && !IsIconic(last).as_bool()
+            && !is_ours(last);
+        if !(usable && SetForegroundWindow(last).as_bool()) {
+            let _ = SetForegroundWindow(GetShellWindow());
+        }
+    }
+}
+
+/// Is a mouse button held right now?
+#[allow(unsafe_code)]
+pub fn mouse_button_down() -> bool {
+    // SAFETY: plain key state queries.
+    unsafe {
+        GetAsyncKeyState(i32::from(VK_LBUTTON.0)) < 0
+            || GetAsyncKeyState(i32::from(VK_RBUTTON.0)) < 0
+    }
+}
+
+/// Why the viewer's keys do nothing here right now, if so.
+#[allow(unsafe_code)]
+pub fn input_blocked() -> Option<BlockedBy> {
+    // SAFETY: plain window queries.
+    let front = unsafe { GetForegroundWindow() };
+    if front.is_invalid() {
+        return None;
+    }
+    if is_ours(front) {
+        return Some(BlockedBy::PeerDesk);
+    }
+    let mut pid = 0;
+    // SAFETY: writes into a local.
+    unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
+    outranks_us(pid).then_some(BlockedBy::Elevated)
+}
+
+/// Does process `pid` run with more rights than we do (as administrator)?
+/// Windows then ignores what we inject into it, without an error.
+#[allow(unsafe_code)]
+fn outranks_us(pid: u32) -> bool {
+    /// What programs started as administrator run at.
+    const HIGH: u32 = 0x3000;
+    static OURS: OnceLock<u32> = OnceLock::new();
+    let ours = *OURS.get_or_init(|| {
+        // SAFETY: a pseudo handle, always valid and never closed.
+        integrity(unsafe { GetCurrentProcess() })
+            .ok()
+            .flatten()
+            .unwrap_or(HIGH)
+    });
+    // SAFETY: opens a process for a query; closed below.
+    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+    else {
+        return false; // gone, or hides itself: unknown
+    };
+    let theirs = integrity(process);
+    // SAFETY: opened above.
+    let _ = unsafe { CloseHandle(process) };
+    match theirs {
+        Ok(level) => level.is_some_and(|l| l > ours),
+        // Only administrators may look into an administrator's token.
+        Err(e) => e.code() == E_ACCESSDENIED && ours < HIGH,
+    }
+}
+
+/// The integrity level of a process.
+#[allow(unsafe_code)]
+fn integrity(process: HANDLE) -> windows::core::Result<Option<u32>> {
+    let mut token = HANDLE::default();
+    // SAFETY: writes the handle into a local; closed below.
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }?;
+    // Room for the label and its SID, aligned for the pointer in it.
+    let mut buf = [0u64; 16];
+    let mut len = 0;
+    // SAFETY: the buffer is as long as stated. The SID the label points to
+    // lies in that same buffer, alive until the end of this function.
+    let level = unsafe {
+        GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            Some(buf.as_mut_ptr().cast()),
+            size_of_val(&buf) as u32,
+            &mut len,
+        )
+        .ok()
+        .and_then(|()| {
+            let sid = (*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+            let last = (*GetSidSubAuthorityCount(sid)).checked_sub(1)?;
+            Some(*GetSidSubAuthority(sid, u32::from(last)))
+        })
+    };
+    // SAFETY: opened above.
+    let _ = unsafe { CloseHandle(token) };
+    Ok(level)
+}
+
 /// Who a remote event finds in control of this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Turn {
@@ -214,6 +401,9 @@ impl LocalInputWatch {
                 let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
                 if info.flags & LLMHF_INJECTED == 0 {
                     note_local_input();
+                    if wparam.0 as u32 != WM_MOUSEMOVE {
+                        note_front();
+                    }
                 }
             }
             // SAFETY: passing the event on, as every hook must.
@@ -433,16 +623,24 @@ impl KeyGrab {
                 // (required for low-level hooks) until WM_QUIT, then unhooks.
                 unsafe {
                     let module = GetModuleHandleW(None).ok();
-                    let hook = SetWindowsHookExW(
-                        WH_KEYBOARD_LL,
-                        Some(keyboard),
-                        module.map(Into::into),
-                        0,
-                    );
+                    let hinstance = module.map(Into::into);
+                    let put_in = || SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), hinstance, 0);
+                    let hook = put_in();
                     let _ = tx.send(hook.is_ok().then(|| GetCurrentThreadId()));
-                    let Ok(hook) = hook else { return };
+                    let Ok(mut hook) = hook else { return };
+                    // Again and again, as in LocalInputWatch: a hook Windows
+                    // dropped would leave the Windows key here for good.
+                    let timer = SetTimer(None, 0, REHOOK_MS, None);
                     let mut msg = MSG::default();
-                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
+                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                        // The new one first, so nothing slips through between.
+                        if msg.message == WM_TIMER
+                            && let Ok(h) = put_in()
+                        {
+                            let _ = UnhookWindowsHookEx(std::mem::replace(&mut hook, h));
+                        }
+                    }
+                    let _ = KillTimer(None, timer);
                     let _ = UnhookWindowsHookEx(hook);
                 }
             });
@@ -819,6 +1017,13 @@ mod tests {
             turn(ms(900), &InputEvent::Wheel { dx: 0, dy: 120 }),
             Turn::Local
         );
+    }
+
+    #[test]
+    fn a_program_with_our_rights_does_not_outrank_us() {
+        assert!(!outranks_us(std::process::id()));
+        // No such process: unknown, so nothing to warn about.
+        assert!(!outranks_us(u32::MAX));
     }
 
     #[test]
