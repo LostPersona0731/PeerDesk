@@ -364,6 +364,14 @@ pub const BAR_WINDOW: &str = "hostbar";
 pub const VIEW_WINDOW: &str = "screen";
 const POINTER_WINDOW: &str = "pointer";
 
+/// After this many "no" to swapping sides the other side's further requests
+/// are turned down without asking the person again.
+const REVERSE_DECLINES: u32 = 2;
+/// A request to swap sides nobody answered counts as a "no" after this.
+const REVERSE_WAIT: Duration = Duration::from_secs(60);
+/// After a "no", the next request to swap sides is only shown this much later.
+const REVERSE_GAP: Duration = Duration::from_secs(10);
+
 /// The bar's name on its taskbar button.
 pub fn bar_title() -> &'static str {
     crate::i18n::t(crate::i18n::Text::BarTitle)
@@ -425,6 +433,14 @@ pub struct Active {
     /// Swapping sides was asked for and not answered yet: by us (host), or
     /// by the peer (viewer).
     reverse_asked: AtomicBool,
+    /// Viewer: counts the peer's requests to swap sides, so that the wait for
+    /// an answer ends the request it began with and no later one.
+    reverse_seq: AtomicU64,
+    /// Viewer: how often the person said no to swapping sides, and when last.
+    reverse_refused: Mutex<(u32, Option<Instant>)>,
+    /// This side of the session is over: it ended, or the sides were swapped
+    /// and another `Active` carries the session on. See [`Active::granted`].
+    over: AtomicBool,
 }
 
 #[derive(Default)]
@@ -1207,6 +1223,16 @@ impl Core {
             self.emit("devices", devices);
         }
         self.emit("session-started", info.clone());
+        // Ended while this ran (the other side left in the middle of a swap,
+        // say): end_session cleaned up before the windows and the history
+        // entry above came to be, so once more for those.
+        if active.over.load(Ordering::SeqCst) && self.active.lock().unwrap().is_none() {
+            tracing::info!("the session ended while it was being opened");
+            self.note(active, |e| e.finish("peer disconnected"));
+            drop(self.close_session(active));
+            crate::tray::set_connected(&self.app, None);
+            self.emit("session-ended", "peer disconnected".to_string());
+        }
         info
     }
 
@@ -1237,11 +1263,33 @@ impl Core {
             "request expired"
         );
         let grant = grant.map(|p| Permissions { view: true, ..p });
+        if grant.is_none() {
+            a.swap_refused();
+        }
         if let Some(granted) = grant {
             // First here: what the peer sends as a viewer must find a host.
             self.swap_sides(&a, granted).await?;
         }
         a.session.send(&ControlMessage::ReverseAnswer(grant)).await
+    }
+
+    /// A request to swap sides the person never answered is a "no" after a
+    /// while: the other side stops waiting, and the question closes here.
+    fn spawn_reverse_wait(self: &Arc<Self>, a: &Arc<Active>, seq: u64) {
+        let (me, a) = (self.clone(), a.clone());
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(REVERSE_WAIT).await;
+            // Answered meanwhile, or a later request is open by now.
+            if a.reverse_seq.load(Ordering::Relaxed) != seq
+                || !me.is_current(&a)
+                || !a.reverse_asked.swap(false, Ordering::Relaxed)
+            {
+                return;
+            }
+            a.swap_refused();
+            me.emit("reverse-expired", ());
+            let _ = a.session.send(&ControlMessage::ReverseAnswer(None)).await;
+        });
     }
 
     /// The same session goes on with the roles swapped; `granted` is what the
@@ -1272,6 +1320,8 @@ impl Core {
             if !slot.as_ref().is_some_and(|a| Arc::ptr_eq(a, old)) {
                 bail!("not connected"); // ended meanwhile
             }
+            // In this order: see `Active::granted`.
+            old.over.store(true, Ordering::SeqCst);
             old.session.set_granted(granted);
             *slot = Some(new.clone());
         }
@@ -1299,6 +1349,7 @@ impl Core {
             if !slot.as_ref().is_some_and(|a| Arc::ptr_eq(a, active)) {
                 return; // already ended
             }
+            active.over.store(true, Ordering::SeqCst);
             *slot = None;
         }
         tracing::info!("session ended: {reason}");
@@ -1496,7 +1547,7 @@ impl Core {
     /// The wallpaper switch changed: apply it to a session sharing this screen.
     pub fn set_hide_wallpaper(&self, on: bool) {
         let Ok(a) = self.active() else { return };
-        if a.role != Role::Host || !a.session.granted().view {
+        if a.role != Role::Host || !a.granted().view {
             return;
         }
         let mut hidden = a.wallpaper.lock().unwrap();
@@ -1510,6 +1561,18 @@ impl Core {
         } else {
             drop(crate::wallpaper::restore());
         }
+    }
+
+    /// Change what the viewer may do in `a`'s session, unless `a` is over.
+    /// In one step with the check: after a swap the session carries the
+    /// permissions of the other direction, which only the person here sets.
+    fn set_granted(&self, a: &Arc<Active>, granted: Permissions) -> bool {
+        let slot = self.active.lock().unwrap();
+        let current = slot.as_ref().is_some_and(|x| Arc::ptr_eq(x, a));
+        if current {
+            a.session.set_granted(granted);
+        }
+        current
     }
 
     /// `a` is still the session in the slot (end_session clears it first).
@@ -1689,7 +1752,7 @@ impl Core {
     /// does not move the real cursor: no control, or the person here has the
     /// mouse for now.
     fn show_pointer(&self, a: &Active, x: f32, y: f32, visible: bool) {
-        let visible = visible && (!a.session.granted().control || local_priority());
+        let visible = visible && (!a.granted().control || local_priority());
         let existing = self.app.get_webview_window(POINTER_WINDOW);
         if !visible {
             if let Some(w) = existing {
@@ -1779,8 +1842,7 @@ impl Core {
                         watched = place;
                         me.emit("host-monitor", place);
                     }
-                    let now =
-                        active.session.granted().control && peerdesk_input::local_input_active();
+                    let now = active.granted().control && peerdesk_input::local_input_active();
                     if now != busy {
                         busy = now;
                         if busy && let Some(i) = active.input.lock().unwrap().as_mut() {
@@ -1793,7 +1855,7 @@ impl Core {
                         // While the person here has the mouse, the viewer
                         // must see where it is: draw it into the stream.
                         if let Some(h) = active.screen.lock().unwrap().as_mut()
-                            && let Err(e) = h.set_cursor(busy || !active.session.granted().control)
+                            && let Err(e) = h.set_cursor(busy || !active.granted().control)
                         {
                             tracing::warn!("switching the pointer in the stream: {e:#}");
                         }
@@ -1829,7 +1891,7 @@ impl Core {
                     if active.screen.lock().unwrap().is_none() {
                         continue;
                     }
-                    let control = active.session.granted().control;
+                    let control = active.granted().control;
                     let full = active.full_access.load(Ordering::Relaxed);
                     if let Some(by) = blocked.changed(|| {
                         control
@@ -1840,7 +1902,7 @@ impl Core {
                     }
                     // Once in any case: it tells the viewer that this side
                     // knows the message, should they swap.
-                    let now = if active.session.granted().control {
+                    let now = if active.granted().control {
                         peerdesk_input::cursor_shape()
                     } else if sent.is_none() {
                         Default::default()
@@ -1872,11 +1934,11 @@ impl Core {
         #[cfg(windows)]
         a.input.lock().unwrap().take();
         let only = || self.settings.lock().unwrap().only_monitor();
-        let res = if s.granted().view {
+        let res = if a.granted().view {
             ScreenHost::start(
                 s.clone(),
                 req,
-                !s.granted().control,
+                !a.granted().control,
                 a.monitor.clone(),
                 only(),
             )
@@ -2036,7 +2098,7 @@ impl Core {
             }
             // Both sides.
             ControlMessage::Clipboard(text) => {
-                if s.granted().clipboard {
+                if a.granted().clipboard {
                     a.clipboard.lock().unwrap().last = text.clone();
                     tauri::async_runtime::spawn_blocking(move || {
                         if let Ok(mut cb) = arboard::Clipboard::new() {
@@ -2048,7 +2110,7 @@ impl Core {
             ControlMessage::FileOffer(offer) => {
                 // Checked and stored under one lock so two offers cannot both
                 // take the last place.
-                let refused = if s.granted().file_transfer {
+                let refused = if a.granted().file_transfer {
                     let mut waiting = a.incoming.lock().unwrap();
                     let verdict =
                         check_offer(&offer, waiting.len(), waiting.contains_key(&offer.id));
@@ -2113,9 +2175,13 @@ impl Core {
             }
             ControlMessage::Text(text) => self.on_chat(a, &text),
             ControlMessage::PermissionsChanged(p) if a.role == Role::Viewer => {
+                // Not once the sides were swapped: a message from before would
+                // set what the other side may do on this computer.
+                if p == a.granted() || !self.set_granted(a, p) {
+                    return Ok(());
+                }
                 tracing::info!("permissions now {p:?}");
                 self.note(a, |e| e.push(What::Permissions { granted: p }));
-                s.set_granted(p);
                 if !p.control {
                     #[cfg(windows)]
                     a.key_grab.lock().unwrap().take();
@@ -2129,9 +2195,16 @@ impl Core {
                 self.show_pointer(a, x, y, visible);
             }
             ControlMessage::ReverseRequest if a.role == Role::Viewer => {
-                if !a.reverse_asked.swap(true, Ordering::Relaxed) {
+                if a.reverse_asked.load(Ordering::Relaxed) {
+                    // The person is looking at this question already.
+                } else if !a.may_ask_to_swap() {
+                    // Asked again and again: no, without another window.
+                    s.send(&ControlMessage::ReverseAnswer(None)).await?;
+                } else if !a.reverse_asked.swap(true, Ordering::Relaxed) {
+                    let seq = a.reverse_seq.fetch_add(1, Ordering::Relaxed) + 1;
                     self.show_question(a);
                     self.emit("reverse-request", ());
+                    self.spawn_reverse_wait(a, seq);
                 }
             }
             // Only an answer to our own question counts.
@@ -2324,12 +2397,13 @@ impl Core {
             "only the shared side changes permissions"
         );
         let mut p = peerdesk_net::intersect(wanted, a.requested);
-        p.view = a.session.granted().view;
-        if p != a.session.granted() {
+        let before = a.granted();
+        p.view = before.view;
+        anyhow::ensure!(self.set_granted(&a, p), "not connected");
+        if p != before {
             tracing::info!("permissions now {p:?}");
             self.note(&a, |e| e.push(What::Permissions { granted: p }));
         }
-        a.session.set_granted(p);
         if let Some(h) = a.screen.lock().unwrap().as_mut()
             && let Err(e) = h.set_cursor(!p.control || local_priority())
         {
@@ -2375,7 +2449,7 @@ impl Core {
     /// them back to this computer.
     pub fn set_key_grab(self: &Arc<Self>, on: bool) -> Result<()> {
         let a = self.active()?;
-        let on = on && a.role == Role::Viewer && a.session.granted().control;
+        let on = on && a.role == Role::Viewer && a.granted().control;
         #[cfg(windows)]
         {
             let mut grab = a.key_grab.lock().unwrap();
@@ -2461,10 +2535,7 @@ impl Core {
 
     pub async fn send_files(&self, paths: Vec<PathBuf>) -> Result<u64> {
         let a = self.active()?;
-        anyhow::ensure!(
-            a.session.granted().file_transfer,
-            "file transfer not permitted"
-        );
+        anyhow::ensure!(a.granted().file_transfer, "file transfer not permitted");
         let prepared = a
             .node
             .transfer()
@@ -2662,7 +2733,7 @@ impl Core {
         progress.abort();
         res?;
         // The host may have switched the permission off while this ran.
-        if !a.session.granted().file_transfer {
+        if !a.granted().file_transfer {
             return Err(Cancelled.into());
         }
         transfer.export(root, &offered, &a.downloads).await
@@ -2706,7 +2777,7 @@ impl Core {
                     changed
                 };
                 if changed
-                    && a.session.granted().clipboard
+                    && a.granted().clipboard
                     && a.session
                         .send(&ControlMessage::Clipboard(text))
                         .await
@@ -2765,7 +2836,37 @@ impl Active {
             can_reverse,
             knows_cursor: AtomicBool::new(false),
             reverse_asked: AtomicBool::new(false),
+            reverse_seq: AtomicU64::new(0),
+            reverse_refused: Mutex::new((0, None)),
+            over: AtomicBool::new(false),
         }
+    }
+
+    /// What the viewer may do on this side of the session; nothing once this
+    /// side is over. The permissions live in the session, which goes on after
+    /// the sides were swapped: from then on they say what the *other* side may
+    /// do here, and a message or task left over from before must not act on
+    /// them. `over` is set before they change (see `Core::swap_sides`), and
+    /// read here after them, so what is returned never mixes the two.
+    fn granted(&self) -> Permissions {
+        let granted = self.session.granted();
+        if self.over.load(Ordering::SeqCst) {
+            Permissions::default()
+        } else {
+            granted
+        }
+    }
+
+    /// Viewer: the person said no to swapping sides (or never answered).
+    fn swap_refused(&self) {
+        let mut refused = self.reverse_refused.lock().unwrap();
+        *refused = (refused.0 + 1, Some(Instant::now()));
+    }
+
+    /// Viewer: whether another request to swap sides is shown to the person.
+    fn may_ask_to_swap(&self) -> bool {
+        let (count, last) = *self.reverse_refused.lock().unwrap();
+        count < REVERSE_DECLINES && last.is_none_or(|at| at.elapsed() >= REVERSE_GAP)
     }
 
     fn info(&self) -> SessionInfo {
@@ -2773,7 +2874,7 @@ impl Active {
             role: self.role,
             peer: self.session.peer().to_string(),
             peer_name: self.session.peer_name().map(str::to_string),
-            granted: self.session.granted(),
+            granted: self.granted(),
             requested: self.requested,
             can_reverse: self.can_reverse && self.role == Role::Host,
             monitor: (self.role == Role::Host)
@@ -2807,10 +2908,15 @@ impl Active {
     #[cfg(windows)]
     fn apply_input(&self, ev: InputEvent) {
         // Only the shared side ever applies remote input.
-        if self.role != Role::Host || !self.session.granted().control {
+        if self.role != Role::Host {
             return;
         }
         let mut guard = self.input.lock().unwrap();
+        // Asked under the lock: taking control away drops the injector under
+        // it, and a key pressed into a new one after that would stay down.
+        if !self.granted().control {
+            return;
+        }
         let monitor = self.monitor.load(Ordering::Relaxed);
         if monitor == NO_MONITOR {
             guard.take(); // releases what is still held

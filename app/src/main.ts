@@ -1096,6 +1096,13 @@ interface Request {
   requested: Permissions;
 }
 
+/**
+ * For this long after a question came up nothing answers it with a yes: it
+ * may appear under a key or a click meant for something else (while typing
+ * into the other side's screen, say).
+ */
+const ASK_SETTLE_MS = 1000;
+
 /** A question waiting for the person's answer. */
 interface Pending {
   id: string;
@@ -1183,13 +1190,20 @@ async function showRequest() {
   $("#in-full").hidden = !!incognito || !settings.full_access || !known?.full_access;
   renderRequestQueue();
   const tiles = [...dlg.querySelectorAll<HTMLButtonElement>(".tile")];
+  const opened = performance.now();
+  const settled = () => performance.now() - opened >= ASK_SETTLE_MS;
   for (const t of tiles) {
     const k = t.dataset.perm as keyof Permissions;
     t.disabled = !payload.requested[k];
-    t.setAttribute("aria-pressed", String(payload.requested[k]));
-    t.onclick = () => t.setAttribute("aria-pressed", String(t.getAttribute("aria-pressed") !== "true"));
+    // A swap asks for everything by itself. Using this computer is for the
+    // person here to switch on.
+    t.setAttribute("aria-pressed", String(payload.requested[k] && !(reverse && k === "control")));
+    t.onclick = () => {
+      if (settled()) t.setAttribute("aria-pressed", String(t.getAttribute("aria-pressed") !== "true"));
+    };
   }
   const answer = async (accept: boolean) => {
+    if (accept && !settled()) return;
     // Read the tiles before the dialog goes away.
     let grant: Permissions | null = null;
     if (accept) {
@@ -1212,8 +1226,20 @@ async function showRequest() {
     e.preventDefault();
     answer(false);
   };
+  // No key counts at first, and never one that is being held down.
+  dlg.onkeydown = dlg.onkeyup = (e) => {
+    if (e.repeat || !settled()) e.preventDefault();
+  };
+  const accept = $<HTMLButtonElement>("#in-accept");
+  accept.disabled = true;
   if (!dlg.open) dlg.showModal();
-  $("#in-accept").focus();
+  $("#in-reject").focus();
+  window.setTimeout(() => {
+    if (requests[0] !== request) return;
+    accept.disabled = false;
+    // A swap has no default answer: Enter keeps meaning no.
+    if (!reverse) accept.focus();
+  }, ASK_SETTLE_MS);
   try {
     await win.unminimize();
     await win.setFocus();
@@ -1240,6 +1266,8 @@ listen("reverse-request", () => {
     if (!grant) backToView();
   }, true);
 });
+// Nobody answered: the other side was told no.
+listen("reverse-expired", () => dropRequest(REVERSE));
 
 // ----- session -----
 
