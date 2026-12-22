@@ -253,7 +253,7 @@ export const es: Texts = {
   "set.private": "No mostrar nunca mi dirección IP",
   "set.privateHint": "Ni siquiera alguien a quien aceptes puede ver tu dirección IP; la conexión pasa siempre por un servidor. La imagen puede ir algo más lenta. Aunque esté desactivado, tu IP no llega a nadie hasta que aceptas.",
   "set.lan": "Buscar dispositivos en la red local",
-  "set.lanHint": "Los dispositivos con PeerDesk abierto en la misma red aparecen solos en la página de inicio, y ellos ven el nombre y el ID de este. Conectarse sigue necesitando aprobación. Este dispositivo no se muestra en modo incógnito ni mientras tu IP está oculta.",
+  "set.lanHint": "Los dispositivos con PeerDesk abierto en la misma red aparecen solos en la página de inicio, y ellos ven el nombre y el ID de este. Conectarse sigue necesitando aprobación. Este dispositivo no se muestra en modo incógnito ni mientras tu IP está oculta. Solo funciona en redes configuradas como privadas en Windows; allí los dispositivos también ven la dirección local de este.",
   "set.relay": "Tu propio servidor",
   "set.relayHint": "Si se deja vacío, se usan servidores públicos gratuitos.",
   "set.relayPlaceholder": "https://relay.ejemplo.com",

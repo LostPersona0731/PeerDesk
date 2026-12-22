@@ -280,7 +280,7 @@ export const tr = {
     "Kabul ettiğin kişi bile IP adresini göremez; bağlantı hep sunucu üzerinden geçer. Görüntü biraz daha yavaş olabilir. Kapalıyken de IP adresin sen kabul etmeden kimseye gitmez.",
   "set.lan": "Yerel ağdaki cihazları bul",
   "set.lanHint":
-    "Aynı ağda PeerDesk açık olan cihazlar ana sayfada kendiliğinden görünür; onlar da bu cihazın adını ve ID'sini görür. Bağlanmak yine onay ister. Gizli moddayken ve IP adresin gizliyken bu cihaz görünmez.",
+    "Aynı ağda PeerDesk açık olan cihazlar ana sayfada kendiliğinden görünür; onlar da bu cihazın adını ve ID'sini görür. Bağlanmak yine onay ister. Gizli moddayken ve IP adresin gizliyken bu cihaz görünmez. Yalnızca Windows'ta “Özel” olarak ayarlı ağlarda çalışır; oradaki cihazlar bu cihazın yerel adresini de görür.",
   "set.relay": "Kendi sunucun",
   "set.relayHint": "Boş bırakılırsa ücretsiz genel sunucular kullanılır.",
   "set.relayPlaceholder": "https://relay.ornek.com",

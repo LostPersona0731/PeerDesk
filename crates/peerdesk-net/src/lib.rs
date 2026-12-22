@@ -25,7 +25,7 @@ mod session;
 
 use std::{
     collections::HashMap,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     path::Path,
     sync::{Arc, Mutex as StdMutex},
     time::{Duration, Instant},
@@ -324,23 +324,6 @@ impl Node {
     /// The permanent identity, to sign local network announcements with.
     pub fn secret_key(&self) -> &SecretKey {
         self.door.endpoint().secret_key()
-    }
-
-    /// Our IPv4 addresses inside local networks; empty in private mode.
-    pub fn lan_addrs(&self) -> Vec<Ipv4Addr> {
-        let mut ips: Vec<Ipv4Addr> = self
-            .session_ep()
-            .addr()
-            .ip_addrs()
-            .filter(|a| lan::is_lan(a.ip()))
-            .filter_map(|a| match a.ip() {
-                IpAddr::V4(ip) => Some(ip),
-                IpAddr::V6(_) => None,
-            })
-            .collect();
-        ips.sort();
-        ips.dedup();
-        ips
     }
 
     /// File transfer service.

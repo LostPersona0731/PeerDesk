@@ -298,7 +298,7 @@ export const en = {
     "Not even someone you accept can see your IP address; the connection always goes through a server. The picture may be a little slower. Even when this is off, your IP address goes to no one until you accept.",
   "set.lan": "Find devices on the local network",
   "set.lanHint":
-    "Devices with PeerDesk open on the same network show up on the home page by themselves, and they see this device's name and ID. Connecting still needs approval. This device stays hidden in incognito mode and while your IP address is hidden.",
+    "Devices with PeerDesk open on the same network show up on the home page by themselves, and they see this device's name and ID. Connecting still needs approval. This device stays hidden in incognito mode and while your IP address is hidden. It works only on networks set to Private in Windows; devices there also see this device's local address.",
   "set.relay": "Your own server",
   "set.relayHint": "If left empty, free public servers are used.",
   "set.relayPlaceholder": "https://relay.example.com",

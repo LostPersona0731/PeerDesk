@@ -253,7 +253,7 @@ export const id: Texts = {
   "set.private": "Jangan pernah tampilkan alamat IP saya",
   "set.privateHint": "Orang yang Anda terima pun tidak dapat melihat alamat IP Anda; koneksi selalu melalui server. Gambar mungkin sedikit lebih lambat. Meski ini mati, alamat IP Anda tidak dikirim ke siapa pun sebelum Anda menerima.",
   "set.lan": "Temukan perangkat di jaringan lokal",
-  "set.lanHint": "Perangkat dengan PeerDesk terbuka di jaringan yang sama muncul sendiri di halaman utama, dan mereka melihat nama serta ID perangkat ini. Terhubung tetap perlu persetujuan. Perangkat ini tidak terlihat dalam mode samaran dan selama alamat IP disembunyikan.",
+  "set.lanHint": "Perangkat dengan PeerDesk terbuka di jaringan yang sama muncul sendiri di halaman utama, dan mereka melihat nama serta ID perangkat ini. Terhubung tetap perlu persetujuan. Perangkat ini tidak terlihat dalam mode samaran dan selama alamat IP disembunyikan. Hanya berfungsi di jaringan yang diatur sebagai Pribadi di Windows; perangkat di sana juga melihat alamat lokal perangkat ini.",
   "set.relay": "Server Anda sendiri",
   "set.relayHint": "Jika kosong, server publik gratis digunakan.",
   "set.relayPlaceholder": "https://relay.contoh.com",

@@ -253,7 +253,7 @@ export const de: Texts = {
   "set.private": "Meine IP-Adresse nie zeigen",
   "set.privateHint": "Nicht einmal jemand, den du annimmst, sieht deine IP-Adresse; die Verbindung läuft immer über einen Server. Das Bild kann etwas langsamer sein. Auch wenn das aus ist, erfährt niemand deine IP-Adresse, bevor du annimmst.",
   "set.lan": "Geräte im lokalen Netzwerk finden",
-  "set.lanHint": "Geräte im selben Netzwerk, auf denen PeerDesk läuft, erscheinen von selbst auf der Startseite und sehen Namen und ID dieses Geräts. Verbinden braucht weiterhin eine Bestätigung. Im Inkognito-Modus und bei verborgener IP-Adresse bleibt dieses Gerät unsichtbar.",
+  "set.lanHint": "Geräte im selben Netzwerk, auf denen PeerDesk läuft, erscheinen von selbst auf der Startseite und sehen Namen und ID dieses Geräts. Verbinden braucht weiterhin eine Bestätigung. Im Inkognito-Modus und bei verborgener IP-Adresse bleibt dieses Gerät unsichtbar. Das funktioniert nur in Netzwerken, die in Windows als privat eingestellt sind; die Geräte dort sehen auch die lokale Adresse dieses Geräts.",
   "set.relay": "Eigener Server",
   "set.relayHint": "Wenn leer, werden kostenlose öffentliche Server verwendet.",
   "set.relayPlaceholder": "https://relay.beispiel.de",

@@ -276,6 +276,8 @@ pub struct Core {
     incognito: Mutex<Option<Ghost>>,
     /// PeerDesk devices on the local network right now.
     lan: Mutex<Vec<LanDevice>>,
+    /// Counts the discovery tasks: only the newest may write `lan`.
+    lan_task: AtomicU64,
 }
 
 /// Host bar size (logical pixels).
@@ -472,6 +474,7 @@ impl Core {
             history: Mutex::new(History::load()),
             incognito: Mutex::new(None),
             lan: Mutex::new(Vec::new()),
+            lan_task: AtomicU64::new(0),
         })
     }
 
@@ -617,7 +620,9 @@ impl Core {
         self.lan.lock().unwrap().clone()
     }
 
-    fn set_lan(&self, found: Vec<peerdesk_net::lan::LanDevice>) {
+    /// Show the devices `task` found, unless a newer discovery task runs:
+    /// one from before an ID change would list our own new ID as a stranger.
+    fn set_lan(&self, task: u64, found: Vec<peerdesk_net::lan::LanDevice>) -> bool {
         let found: Vec<_> = found
             .into_iter()
             .map(|d| LanDevice {
@@ -625,23 +630,49 @@ impl Core {
                 name: d.name,
             })
             .collect();
-        *self.lan.lock().unwrap() = found.clone();
+        {
+            let mut lan = self.lan.lock().unwrap();
+            if self.lan_task.load(Ordering::SeqCst) != task {
+                return false;
+            }
+            *lan = found.clone();
+        }
         self.emit("lan-devices", found);
+        true
+    }
+
+    /// No discovery task may write the list any more, and it is empty: the
+    /// network stopped or starts anew. Returns the number for a new task.
+    fn reset_lan(&self) -> u64 {
+        let task = {
+            let mut lan = self.lan.lock().unwrap();
+            lan.clear();
+            self.lan_task.fetch_add(1, Ordering::SeqCst) + 1
+        };
+        self.emit("lan-devices", Vec::<LanDevice>::new());
+        task
     }
 
     /// Look for devices on the local network, and let them find this one,
     /// for as long as `node` is the one running and the setting is on.
+    /// Only on networks marked as private in Windows.
     fn spawn_lan(self: &Arc<Self>, node: &Arc<Node>) {
-        use peerdesk_net::lan::{ANNOUNCE_EVERY, Lan};
-        self.set_lan(Vec::new());
+        use peerdesk_net::lan::{ANNOUNCE_EVERY, Lan, private_interfaces};
+        /// The page hears of changes at most this often, however fast
+        /// announcements come in: each one redraws the device cards.
+        const SHOW_EVERY: Duration = Duration::from_secs(1);
+        let task = self.reset_lan();
         let me = self.clone();
         let id = node.id();
         // Weak: a fixed port is only free again once the last handle is gone.
         let node = Arc::downgrade(node);
         tauri::async_runtime::spawn(async move {
             let mut lan: Option<Lan> = None;
+            let mut found = None;
             let mut tick = tokio::time::interval(ANNOUNCE_EVERY);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut show = tokio::time::interval(SHOW_EVERY);
+            show.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 let heard = async {
                     match lan.as_mut() {
@@ -650,9 +681,17 @@ impl Core {
                     }
                 };
                 tokio::select! {
-                    found = heard => {
-                        if let Some(found) = found {
-                            me.set_lan(found);
+                    list = heard => {
+                        if list.is_some() {
+                            found = list;
+                        }
+                        continue;
+                    }
+                    _ = show.tick() => {
+                        if let Some(list) = found.take()
+                            && !me.set_lan(task, list)
+                        {
+                            break;
                         }
                         continue;
                     }
@@ -663,13 +702,25 @@ impl Core {
                 if !current.is_some_and(|n| Arc::ptr_eq(&n, &node)) {
                     break;
                 }
-                let (on, hidden) = {
+                let (on, hidden, named) = {
                     let s = me.settings.lock().unwrap();
-                    (s.lan_discovery, s.private_mode)
+                    (s.lan_discovery, s.private_mode, s.name_set)
                 };
-                if !on {
+                // Asking Windows takes COM: not on this thread.
+                let ours = match on {
+                    true => tauri::async_runtime::spawn_blocking(private_interfaces)
+                        .await
+                        .unwrap_or_default(),
+                    false => Vec::new(),
+                };
+                // Switched off, or on no private network (in a café, say):
+                // not even the port stays open.
+                if ours.is_empty() {
                     if lan.take().is_some() {
-                        me.set_lan(Vec::new());
+                        found = None;
+                        if !me.set_lan(task, Vec::new()) {
+                            break;
+                        }
                     }
                     continue;
                 }
@@ -683,17 +734,13 @@ impl Core {
                     }
                 }
                 let l = lan.as_mut().expect("bound above");
-                let mut ours = node.lan_addrs();
-                if ours.is_empty() {
-                    // Whichever network Windows prefers.
-                    ours.push(std::net::Ipv4Addr::UNSPECIFIED);
-                }
                 l.listen_on(&ours);
                 if let Some(left) = l.expire() {
-                    me.set_lan(left);
+                    found = Some(left);
                 }
-                // An announcement shows our IP address next to our ID.
-                if !hidden && !me.is_incognito() {
+                // An announcement shows our IP address next to our ID; and
+                // not before the person was asked what this device is called.
+                if !hidden && named && !me.is_incognito() {
                     let name = me.my_name();
                     if let Err(e) = l.announce(node.secret_key(), name.as_deref()).await {
                         tracing::debug!("local network announcement: {e:#}");
@@ -756,6 +803,9 @@ impl Core {
         if let Some(old) = self.node.write().await.take() {
             old.close().await;
         }
+        // Whoever was found is not shown without a network; a new one that
+        // starts looks again.
+        self.reset_lan();
         Ok(())
     }
 

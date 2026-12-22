@@ -253,7 +253,7 @@ export const it: Texts = {
   "set.private": "Non mostrare mai il mio indirizzo IP",
   "set.privateHint": "Nemmeno chi accetti può vedere il tuo indirizzo IP; la connessione passa sempre da un server. L'immagine può essere un po' più lenta. Anche quando è disattivato, il tuo IP non va a nessuno finché non accetti.",
   "set.lan": "Trova dispositivi nella rete locale",
-  "set.lanHint": "I dispositivi nella stessa rete con PeerDesk aperto compaiono da soli nella pagina iniziale e vedono il nome e l'ID di questo. Per connettersi serve comunque l'approvazione. Questo dispositivo resta nascosto in incognito e quando il tuo indirizzo IP è nascosto.",
+  "set.lanHint": "I dispositivi nella stessa rete con PeerDesk aperto compaiono da soli nella pagina iniziale e vedono il nome e l'ID di questo. Per connettersi serve comunque l'approvazione. Questo dispositivo resta nascosto in incognito e quando il tuo indirizzo IP è nascosto. Funziona solo sulle reti impostate come private in Windows; lì i dispositivi vedono anche l'indirizzo locale di questo.",
   "set.relay": "Il tuo server",
   "set.relayHint": "Se vuoto, vengono usati server pubblici gratuiti.",
   "set.relayPlaceholder": "https://relay.esempio.it",

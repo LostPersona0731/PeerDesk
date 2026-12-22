@@ -253,7 +253,7 @@ export const zh: Texts = {
   "set.private": "从不显示我的 IP 地址",
   "set.privateHint": "即使是你接受的人也看不到你的 IP 地址；连接始终经过服务器，画面可能会稍慢。即使关闭此项，在你接受之前，你的 IP 地址也不会发送给任何人。",
   "set.lan": "查找本地网络中的设备",
-  "set.lanHint": "同一网络中打开了 PeerDesk 的设备会自动出现在主页上，它们也能看到此设备的名称和 ID。连接仍需批准。在隐身模式或隐藏 IP 地址时，此设备不会被看到。",
+  "set.lanHint": "同一网络中打开了 PeerDesk 的设备会自动出现在主页上，它们也能看到此设备的名称和 ID。连接仍需批准。在隐身模式或隐藏 IP 地址时，此设备不会被看到。仅在 Windows 中设为“专用”的网络上有效；该网络中的设备也能看到此设备的本地地址。",
   "set.relay": "你自己的服务器",
   "set.relayHint": "留空则使用免费的公共服务器。",
   "set.relayPlaceholder": "https://relay.example.com",
