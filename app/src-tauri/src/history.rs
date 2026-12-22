@@ -12,6 +12,9 @@ use crate::core::Role;
 
 /// The oldest entries go beyond this many.
 const MAX_ENTRIES: usize = 5000;
+/// Events kept for one connection. The other side adds to them (file offers,
+/// changed permissions), and must not be able to grow the file without end.
+const MAX_EVENTS: usize = 1000;
 /// Files named per transfer; the rest are only counted.
 const MAX_FILES: usize = 100;
 
@@ -161,7 +164,9 @@ impl Entry {
     }
 
     pub fn push(&mut self, what: What) {
-        self.events.push(Event { at: now(), what });
+        if self.events.len() < MAX_EVENTS {
+            self.events.push(Event { at: now(), what });
+        }
     }
 
     /// The files offered as `offer` going `dir`.
@@ -434,6 +439,14 @@ mod tests {
         assert_ne!(h.entries()[0].peer, "oldest");
         h.clear();
         assert!(h.entries().is_empty());
+
+        let mut e = Entry::new(Role::Host, "x", None, Outcome::Session);
+        for _ in 0..MAX_EVENTS + 10 {
+            e.push(What::Permissions {
+                granted: Permissions::FULL,
+            });
+        }
+        assert_eq!(e.events.len(), MAX_EVENTS);
         assert!(!h.path.exists());
         let _ = std::fs::remove_dir_all(h.path.parent().unwrap());
     }
