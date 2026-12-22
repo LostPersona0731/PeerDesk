@@ -52,7 +52,7 @@ CLI'de görüntü penceresi yok; görüntüyü doğrulamak için `--snapshot` il
 - Klavye **scancode** ile gönderilir: fiziksel tuş iletilir, karşı tarafın klavye düzeni (Türkçe Q/F) ve AltGr doğru çalışır.
 - Koordinatlar oransal gider, farklı çözünürlük ve DPI ölçeklemesinde (125%, 150%) doğru yere düşer.
 - Bağlantı koparsa basılı kalan tüm tuş ve fare düğmeleri bırakılır.
-- Sınır: Windows, yönetici olarak çalışan pencerelere ve UAC / kilit ekranına girdi gönderilmesine izin vermez. Bunun için servis modu ileride (Aşama 8).
+- Sınır: Windows, yönetici olarak çalışan pencerelere ve UAC / kilit ekranına girdi gönderilmesine izin vermez. Masaüstü uygulamasındaki "Tam erişim" seçeneği yönetici pencerelerini açar; UAC / kilit ekranı için servis modu ileride (Aşama 8).
 
 ## Dosya aktarımı
 

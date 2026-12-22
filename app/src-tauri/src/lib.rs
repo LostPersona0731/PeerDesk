@@ -1,3 +1,4 @@
+mod admin;
 mod autostart;
 mod autoupdate;
 mod core;
@@ -138,9 +139,12 @@ async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Set
         let share_monitor = cur.share_monitor != settings.share_monitor;
         let devices = std::mem::take(&mut cur.devices);
         let defaults_rev = cur.defaults_rev;
+        let full_access = cur.full_access;
         *cur = settings;
         // The device list has its own commands; never overwrite it from here.
         cur.devices = devices;
+        // Neither full access.
+        cur.full_access = full_access;
         cur.defaults_rev = defaults_rev;
         cur.save().map_err(err)?;
         (restart, language, auto_update, wallpaper, share_monitor)
@@ -178,6 +182,50 @@ async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Set
         core.sync_restricted().await;
     }
     Ok(())
+}
+
+/// Full access for the devices that have it (`Device::full_access`), from now on: "on", "limited" (on, but
+/// this Windows account cannot open administrators' windows), "declined"
+/// (the person said no to Windows' question), "connected" (not while someone
+/// is connected) or "off".
+#[tauri::command]
+async fn set_full_access(core: State<'_, Arc<Core>>, on: bool) -> R<&'static str> {
+    let core = core.inner().clone();
+    let window = core.main_handle().unwrap_or(0);
+    let mut answer = "off";
+    if on {
+        if core.is_host() {
+            return Ok("connected");
+        }
+        let setup = tauri::async_runtime::spawn_blocking(move || admin::install(window))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(err)?;
+        answer = match setup {
+            admin::Setup::Ready => "on",
+            admin::Setup::NotAdmin => "limited",
+            admin::Setup::Declined => return Ok("declined"),
+        };
+    }
+    {
+        let mut s = core.settings.lock().unwrap();
+        s.full_access = on;
+        s.save().map_err(err)?;
+    }
+    if !on {
+        core.check_full_access();
+        // Windows asks before the helper goes. Not while someone is connected:
+        // the question would blank the screen for a viewer who cannot answer
+        // it. What stays behind is not used, and goes the next time.
+        if !core.is_host() && admin::installed() {
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(e) = admin::remove(window) {
+                    tracing::warn!("removing the administrator helper: {e:#}");
+                }
+            });
+        }
+    }
+    Ok(answer)
 }
 
 /// The monitors to choose from for `Settings::share_monitor`.
@@ -219,6 +267,19 @@ fn set_unattended(
     Ok(s.devices.clone())
 }
 
+/// Give a device full access, or take it away, at once if it is connected.
+#[tauri::command]
+fn set_device_full_access(core: State<'_, Arc<Core>>, id: String, on: bool) -> R<Vec<Device>> {
+    let devices = {
+        let mut s = core.settings.lock().unwrap();
+        s.set_device_full_access(&id, on).map_err(err)?;
+        s.save().map_err(err)?;
+        s.devices.clone()
+    };
+    core.check_full_access();
+    Ok(devices)
+}
+
 #[tauri::command]
 async fn remove_device(core: State<'_, Arc<Core>>, id: String) -> R<Vec<Device>> {
     let devices = {
@@ -227,6 +288,7 @@ async fn remove_device(core: State<'_, Arc<Core>>, id: String) -> R<Vec<Device>>
         s.save().map_err(err)?;
         s.devices.clone()
     };
+    core.check_full_access();
     // Removed from the list = a stranger again in restricted mode.
     core.sync_restricted().await;
     Ok(devices)
@@ -355,6 +417,18 @@ fn show_main(core: State<'_, Arc<Core>>) {
     core.show_main();
 }
 
+/// Viewer: the other side's screen to the front.
+#[tauri::command]
+fn show_view(core: State<'_, Arc<Core>>, after_question: bool) {
+    core.show_view(after_question);
+}
+
+/// Viewer: what the viewer window missed while it was loading.
+#[tauri::command]
+fn view_state(core: State<'_, Arc<Core>>) -> core::ViewState {
+    core.view_state()
+}
+
 #[tauri::command]
 async fn send_pointer(core: State<'_, Arc<Core>>, x: f32, y: f32, visible: bool) -> R<()> {
     core.send_pointer(x, y, visible).await.map_err(err)
@@ -479,9 +553,16 @@ pub fn run() {
     #[cfg(windows)]
     {
         let mut args = std::env::args().skip(1);
-        if args.next().as_deref() == Some(keygrab::FLAG) {
-            keygrab::helper_main(args.next().and_then(|w| w.parse().ok()).unwrap_or(0));
-            return;
+        match args.next().as_deref() {
+            Some(keygrab::FLAG) => {
+                keygrab::helper_main(args.next().and_then(|w| w.parse().ok()).unwrap_or(0));
+                return;
+            }
+            // Full access: as administrator (admin.rs).
+            Some(admin::SETUP) => std::process::exit(admin::setup_main()),
+            Some(admin::REMOVE) => std::process::exit(admin::remove_main()),
+            Some(admin::HELPER) => std::process::exit(admin::helper_main()),
+            _ => {}
         }
     }
     {
@@ -562,13 +643,22 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() != "main" {
-                return;
-            }
             let tauri::WindowEvent::CloseRequested { api, .. } = event else {
                 return;
             };
             let core = window.state::<Arc<Core>>().inner().clone();
+            // Closing the other side's screen ends the connection, and that
+            // closes the window.
+            if window.label() == core::VIEW_WINDOW {
+                api.prevent_close();
+                tauri::async_runtime::spawn(async move {
+                    let _ = core.disconnect().await;
+                });
+                return;
+            }
+            if window.label() != "main" {
+                return;
+            }
             if !core.settings.lock().unwrap().close_to_tray {
                 // Quitting: end the session cleanly first.
                 api.prevent_close();
@@ -579,25 +669,19 @@ pub fn run() {
             // A request still waiting for an answer goes too: approved later,
             // it would open a session in a window nobody sees.
             core.cancel_connect();
-            // Watching someone in a hidden window makes no sense: leave.
-            if core
-                .session_info()
-                .is_some_and(|s| s.role == core::Role::Viewer)
-            {
-                tauri::async_runtime::spawn(async move {
-                    let _ = core.disconnect().await;
-                });
-            }
+            // The other side's screen has a window of its own, and stays.
             let _ = window.hide();
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
             get_settings,
             save_settings,
+            set_full_access,
             list_monitors,
             update_device,
             remove_device,
             set_unattended,
+            set_device_full_access,
             node_info,
             node_error,
             start_node,
@@ -622,6 +706,8 @@ pub fn run() {
             send_input,
             send_key,
             set_key_grab,
+            show_view,
+            view_state,
             send_chat,
             chat_log,
             bar_chat,

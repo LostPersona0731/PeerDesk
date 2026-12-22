@@ -25,6 +25,10 @@ pub struct Device {
     /// at most these permissions. Only while `Settings::unattended` is on.
     #[serde(default)]
     pub unattended: Option<Permissions>,
+    /// Full access when it connects, asked or not. Only while
+    /// `Settings::full_access` is on.
+    #[serde(default)]
+    pub full_access: bool,
 }
 
 /// Old address book entry (settings written before devices existed).
@@ -52,6 +56,10 @@ pub struct Settings {
     pub restricted: bool,
     /// Master switch for unattended access (see `Device::unattended`).
     pub unattended: bool,
+    /// Master switch for full access (see `Device::full_access`): with
+    /// control, also PeerDesk's own windows, and administrators' windows such
+    /// as Task Manager (see `admin`). `set_full_access` changes it.
+    pub full_access: bool,
     /// Closing the window keeps PeerDesk running in the notification area.
     pub close_to_tray: bool,
     /// Introduce ourselves with the Windows computer name.
@@ -108,6 +116,7 @@ impl Default for Settings {
             lan_discovery: true,
             restricted: false,
             unattended: false,
+            full_access: false,
             close_to_tray: true,
             use_system_name: true,
             device_name: String::new(),
@@ -300,6 +309,28 @@ impl Settings {
         self.devices.iter().find(|d| d.id == peer)?.unattended
     }
 
+    /// Give a listed device full access, or take it away. Such a device is
+    /// pinned, so it never drops out of the history.
+    pub fn set_device_full_access(&mut self, id: &str, on: bool) -> anyhow::Result<()> {
+        let d = self
+            .devices
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or_else(|| anyhow::anyhow!("unknown device"))?;
+        d.full_access = on;
+        if on {
+            d.pinned = true;
+        }
+        Ok(())
+    }
+
+    /// Whether `peer` gets full access when it connects. Takes the switch in
+    /// the settings and the one of this very device; unattended access has
+    /// nothing to do with it.
+    pub fn full_access_for(&self, peer: &str) -> bool {
+        self.full_access && self.devices.iter().any(|d| d.id == peer && d.full_access)
+    }
+
     /// What the UI calls a device: our name for it, its own, or a short ID.
     pub fn display_name(&self, id: &str) -> String {
         let d = self.devices.iter().find(|d| d.id == id);
@@ -364,6 +395,31 @@ mod tests {
         }
         assert_eq!(s.devices[0].name, "Annem");
         assert!(s.devices[0].pinned);
+    }
+
+    #[test]
+    fn full_access_needs_the_switch_and_the_device() {
+        let mut s = Settings::default();
+        s.touch_device("friend", None);
+        s.touch_device("guest", None);
+        assert!(s.set_device_full_access("stranger", true).is_err());
+        // The switch alone gives it to nobody, unattended or not.
+        s.full_access = true;
+        s.unattended = true;
+        s.set_unattended("guest", Some(Permissions::FULL)).unwrap();
+        assert!(!s.full_access_for("friend") && !s.full_access_for("guest"));
+        // The device needs no unattended access.
+        s.set_device_full_access("friend", true).unwrap();
+        s.unattended = false;
+        assert!(s.full_access_for("friend") && s.unattended_for("friend").is_none());
+        assert!(!s.full_access_for("guest") && !s.full_access_for("stranger"));
+        assert!(s.devices.iter().any(|d| d.id == "friend" && d.pinned));
+        // Its own switch alone does not give it either.
+        s.full_access = false;
+        assert!(!s.full_access_for("friend"));
+        s.full_access = true;
+        s.set_device_full_access("friend", false).unwrap();
+        assert!(!s.full_access_for("friend"));
     }
 
     #[test]

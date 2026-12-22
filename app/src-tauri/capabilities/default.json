@@ -4,6 +4,7 @@
   "description": "App window permissions",
   "windows": [
     "main",
+    "screen",
     "hostbar",
     "pointer"
   ],

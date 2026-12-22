@@ -153,6 +153,8 @@ export const en = {
   "home.busyTitle": "You're connected right now",
   "home.busyText": 
     "{name} is connected to this device. You can manage permissions from the bar at the top of the screen.",
+  "home.viewingText": "The screen of {name} is open in its own window. What you do here stays on this device.",
+  "home.backToScreen": "Back to the screen",
   "home.peerId": "ID of the remote device",
   "home.connect": "Connect",
   "home.waiting": "Waiting for the other side to accept…",
@@ -194,6 +196,9 @@ export const en = {
     "For it to work, you also need to turn on unattended access in Settings > Security.",
   "dev.confirmOk": "Give unattended access",
   "dev.invalidId": "This isn't a valid PeerDesk ID.",
+  "dev.fullOff": "Off: this device can't use PeerDesk or administrator windows here.",
+  "dev.fullOn": "When it connects, it can also use PeerDesk, its settings and administrator windows such as Task Manager. Give this only to devices you trust.",
+  "dev.fullMasterOff": "Full access is off in Settings > Security; until you turn it on, this has no effect.",
   "dev.uaOff": "Off: this device needs approval every time.",
   "dev.uaOn": 
     "It can always see your screen, and uses what you ticked without approval.",
@@ -273,6 +278,12 @@ export const en = {
   "set.restricted": "Restricted request mode",
   "set.restrictedHint": 
     "Only devices you've connected with before or added to your list can send requests. Everyone else's request is declined without asking you.",
+  "set.fullAccess": "Full access",
+  "set.fullAccessHint": "Only devices with \"Full access\" ticked (edit the device) can also use PeerDesk itself and administrator windows such as Task Manager while they have control. For everyone else they stay closed. Not Windows' permission prompt (UAC) or the lock screen.",
+  "set.fullAccessConfirm": "From now on, devices with \"Full access\" ticked (edit the device) can use this computer as an administrator while they have control, and change PeerDesk's settings too. Nobody else who connects can. Windows will ask for administrator permission once.",
+  "set.fullAccessLimited": "Full access is on, but this Windows account is not an administrator: the other side can use PeerDesk, not administrator windows.",
+  "set.fullAccessDeclined": "The permission Windows asked for was not given; full access stays off.",
+  "req.fullAccess": "Full access is on for this device: if you allow control, it can also use PeerDesk and administrator windows.",
   "set.unattended": "Unattended access",
   "set.unattendedSwitch": "Let devices I choose connect without approval",
   "set.unattendedHint": 
@@ -441,6 +452,7 @@ export const en = {
   "sess.fitOriginal": "Actual size",
   "sess.systemKeys": "Windows shortcuts (Win, Alt+Tab…): {mode}",
   "sess.files": "Files: drag them onto the window to send",
+  "sess.ownPeerDesk": "Open the PeerDesk window",
   "sess.fullScreen": "Full screen (F11)",
   "sess.window": "Back to the window (F11)",
   "sess.hideBar": "Hide the bar",

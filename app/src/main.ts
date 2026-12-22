@@ -1,26 +1,28 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow, PhysicalPosition, UserAttentionType } from "@tauri-apps/api/window";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ChatBox, preview } from "./chat";
+import { emitTo, listen } from "@tauri-apps/api/event";
+import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
+import {
+  $,
+  acceptDrops,
+  fmtBytes,
+  initWindowButtons,
+  type Permissions,
+  shortId,
+  syncWindowButtons,
+  systemKeysMode,
+  toast,
+} from "./common";
 import { initLang, isLang, LANGS, locale, pickLang, setLang, t, tSaved, type Key } from "./i18n";
 import { initHistory, renderHistoryRow } from "./history";
 import { hydrateIcons, icon } from "./icons";
 import { checkForUpdate, checkNow, showWhatsNew } from "./update";
-import { type Fit, Viewer, type CursorShape } from "./viewer";
 import { getTheme, initTheme, setTheme, type Theme } from "./theme";
+import { renderTransferList, type Transfer, transferName } from "./transfers";
 
 initTheme();
 
 // ----- types (mirror the Rust side) -----
 
-interface Permissions {
-  view: boolean;
-  control: boolean;
-  file_transfer: boolean;
-  clipboard: boolean;
-  audio: boolean;
-}
 interface Device {
   id: string;
   /** Name given here; empty = the device's own name. */
@@ -31,6 +33,8 @@ interface Device {
   pinned: boolean;
   /** Unattended access: may connect without approval, with these at most. */
   unattended: Permissions | null;
+  /** May use PeerDesk and administrators' windows here too, while `Settings.full_access` is on. */
+  full_access: boolean;
 }
 interface Settings {
   relay_url: string;
@@ -41,6 +45,8 @@ interface Settings {
   lan_discovery: boolean;
   restricted: boolean;
   unattended: boolean;
+  /** Master switch for `Device.full_access`. */
+  full_access: boolean;
   close_to_tray: boolean;
   use_system_name: boolean;
   device_name: string;
@@ -108,29 +114,6 @@ interface LanDevice {
   id: string;
   name: string | null;
 }
-interface MonitorDesc {
-  index: number;
-  /** "primary" for the main one; a device name otherwise, and from hosts before 0.9.1. */
-  name: string;
-  width: number;
-  height: number;
-}
-interface ScreenInfo {
-  width: number;
-  height: number;
-  encoder: string;
-  audio: boolean;
-  monitor: number;
-  monitors: MonitorDesc[];
-}
-interface HostStats {
-  cpu: number;
-  memory_mb: number;
-  target_kbps: number;
-  /** "local": direct, inside the local network; "direct": over the internet. */
-  path: "local" | "direct" | "relay" | "unknown";
-  rtt_ms: number | null;
-}
 interface FileOffer {
   id: number;
   files: { name: string; size: number }[];
@@ -139,34 +122,10 @@ interface FileOffer {
 
 // ----- helpers -----
 
-const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 const input = (sel: string) => $<HTMLInputElement>(sel);
 const win = getCurrentWindow();
 hydrateIcons();
 initLang();
-
-function toast(text: string, ms = 3500) {
-  const el = document.createElement("div");
-  el.className = "toast";
-  el.textContent = text;
-  $("#toasts").append(el);
-  setTimeout(() => el.remove(), ms);
-}
-
-function fmtBytes(n: number) {
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let i = 0;
-  while (n >= 1024 && i < units.length - 1) {
-    n /= 1024;
-    i++;
-  }
-  return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
-}
-
-/** IDs are 64 characters; show the start and end, like a fingerprint. */
-function shortId(id: string) {
-  return id.length > 16 ? `${id.slice(0, 6)}…${id.slice(-6)}` : id;
-}
 
 function deviceOf(id: string) {
   return settings.devices.find((d) => d.id === id);
@@ -223,42 +182,28 @@ let netError: NetError | null = null;
 /** Incognito mode's made-up name; null when it is off. */
 let incognito: string | null = null;
 let session: SessionInfo | null = null;
-let screen: ScreenInfo | null = null;
-let stats: HostStats | null = null;
 let lan: LanDevice[] = [];
-const viewer = new Viewer($<HTMLCanvasElement>("#screen"));
 /** Recent unpinned devices shown on the home page. */
 const RECENT = 5;
 
 // ----- window -----
 
-/** Home: while someone is connected to us, the connect box gives way to a note. */
+/** Home: during a connection the connect box gives way to a note about it. */
 function renderHome() {
-  const host = session?.role === "host";
-  $("#connect-box").hidden = host;
-  $("#busy-box").hidden = !host;
-  if (host) {
-    $("#busy-peer").textContent = t("home.busyText", {
-      name: nameOf(session!.peer, session!.peer_name),
+  $("#connect-box").hidden = !!session;
+  $("#busy-box").hidden = !session;
+  if (session) {
+    const viewing = session.role === "viewer";
+    $("#busy-peer").textContent = t(viewing ? "home.viewingText" : "home.busyText", {
+      name: nameOf(session.peer, session.peer_name),
     });
+    $("#busy-back").hidden = !viewing;
     $("#connect-error").hidden = true;
   }
   $("#greeting").textContent = greeting();
 }
 
-for (const b of document.querySelectorAll<HTMLElement>(".wc-min")) b.onclick = () => win.minimize();
-for (const b of document.querySelectorAll<HTMLElement>(".wc-max")) b.onclick = () => win.toggleMaximize();
-for (const b of document.querySelectorAll<HTMLElement>(".wc-close")) b.onclick = () => win.close();
-
-async function syncMaximized() {
-  const max = await win.isMaximized().catch(() => false);
-  for (const b of document.querySelectorAll<HTMLElement>(".wc-max")) {
-    b.innerHTML = icon(max ? "win-restore" : "win-max", 13);
-    b.title = t(max ? "win.restore" : "win.maximize");
-  }
-}
-win.onResized(syncMaximized);
-syncMaximized();
+initWindowButtons();
 
 // Narrow windows: the sidebar slides in over the page.
 const closeSide = () => document.body.classList.remove("side-open");
@@ -490,7 +435,7 @@ function renderDevices() {
     ...lan.map((l) => {
       const known = deviceOf(l.id);
       if (known) return deviceCard({ ...known, remote_name: l.name ?? known.remote_name }, true);
-      const found = { id: l.id, name: "", remote_name: l.name ?? "", last_seen: 0, pinned: false, unattended: null };
+      const found = { id: l.id, name: "", remote_name: l.name ?? "", last_seen: 0, pinned: false, unattended: null, full_access: false };
       return deviceCard(found, true, false);
     }),
   );
@@ -558,6 +503,8 @@ function editDevice(d?: Device) {
   input("#d-id").disabled = !!d;
   $("#d-error").hidden = true;
   fillUnattended(d?.unattended ?? null);
+  input("#d-full").checked = !!d?.full_access;
+  syncFullBox();
   $("#d-save").onclick = async () => {
     const id = input("#d-id").value.trim();
     if (!id) return;
@@ -583,6 +530,10 @@ function editDevice(d?: Device) {
       });
       if (ua || d?.unattended) {
         settings.devices = await invoke<Device[]>("set_unattended", { id, permissions: ua });
+      }
+      const full = input("#d-full").checked;
+      if (full !== !!d?.full_access) {
+        settings.devices = await invoke<Device[]>("set_device_full_access", { id, on: full });
       }
       renderDevices();
       dlg.close();
@@ -617,6 +568,12 @@ function syncUnattendedBox() {
   );
 }
 input("#d-ua").onchange = syncUnattendedBox;
+function syncFullBox() {
+  $("#d-full-note").textContent = t(
+    !input("#d-full").checked ? "dev.fullOff" : settings.full_access ? "dev.fullOn" : "dev.fullMasterOff",
+  );
+}
+input("#d-full").onchange = syncFullBox;
 function readUnattended(): Permissions | null {
   if (!input("#d-ua").checked) return null;
   const p: Permissions = { view: true, control: false, file_transfer: false, clipboard: false, audio: false };
@@ -722,12 +679,19 @@ input("#peer-id").onkeydown = (e) => {
 
 // ----- settings -----
 
+// Chosen on the toolbar over the other side's screen.
+listen<string>("system-keys", ({ payload }) => {
+  settings.system_keys = payload;
+  if (settingsDlg.open) fillSettings();
+});
+
 async function saveSettings(change: Partial<Settings>) {
   // At once: another change may come before this one is through, and must not
   // bring the old value back.
   const next = (settings = { ...settings, ...change });
   try {
     await invoke("save_settings", { settings: next });
+    void emitTo("screen", "settings-changed");
     $("#s-error").hidden = true;
     renderPrivacy();
     renderPort();
@@ -781,6 +745,7 @@ function fillSettings() {
   input("#s-log").checked = settings.log_to_file;
   input("#s-restricted").checked = settings.restricted;
   input("#s-unattended").checked = settings.unattended;
+  input("#s-full").checked = settings.full_access;
   input("#s-tray").checked = settings.close_to_tray;
   input("#s-auto-update").checked = settings.auto_update;
   renderUnattendedList();
@@ -791,7 +756,7 @@ function fillSettings() {
   renderPort();
   input("#s-gpu").checked = settings.prefer_gpu;
   input("#s-audio").checked = settings.audio;
-  $<HTMLSelectElement>("#s-keys").value = systemKeysMode();
+  $<HTMLSelectElement>("#s-keys").value = systemKeysMode(settings);
   input("#s-wallpaper").checked = settings.hide_wallpaper;
   void fillShareMonitors();
   input("#s-downloads").value = settings.downloads_dir;
@@ -831,9 +796,7 @@ function applyLang() {
   renderUpdateReady();
   renderCheck();
   void renderHistoryRow();
-  syncSystemKeys();
-  void syncMaximized();
-  fillMonitors();
+  syncWindowButtons();
   if (settingsDlg.open) fillSettings();
 }
 
@@ -867,6 +830,26 @@ input("#s-unattended").onchange = async () => {
   renderDevices();
 };
 
+input("#s-full").onchange = async () => {
+  const box = input("#s-full");
+  const on = box.checked;
+  // Stays as it was until the answer is in (Windows may ask as well).
+  box.checked = !on;
+  if (on && !(await confirmAction(t("set.fullAccess"), t("set.fullAccessConfirm"), t("common.continue")))) return;
+  box.disabled = true;
+  try {
+    const answer = await invoke<"on" | "limited" | "declined" | "connected" | "off">("set_full_access", { on });
+    settings.full_access = answer === "on" || answer === "limited";
+    if (answer === "limited") toast(t("set.fullAccessLimited"), 8000);
+    if (answer === "declined") toast(t("set.fullAccessDeclined"), 6000);
+    if (answer === "connected") toast(t("set.closeConnectionFirst"));
+  } catch (e) {
+    toast(String(e));
+  }
+  box.checked = settings.full_access;
+  box.disabled = false;
+};
+
 const bindSwitch = (
   sel: string,
   key: "lan_discovery" | "restricted" | "private_mode" | "prefer_gpu" | "audio" | "close_to_tray" | "auto_update" | "log_to_file",
@@ -884,7 +867,6 @@ bindSwitch("#s-log", "log_to_file");
 $("#s-open-logs").onclick = () => invoke("open_logs").catch((e) => toast(String(e)));
 $<HTMLSelectElement>("#s-keys").onchange = async () => {
   await saveSettings({ system_keys: $<HTMLSelectElement>("#s-keys").value });
-  syncSystemKeys();
 };
 input("#s-wallpaper").onchange = () => saveSettings({ hide_wallpaper: input("#s-wallpaper").checked });
 $<HTMLSelectElement>("#s-monitor").onchange = () =>
@@ -1145,6 +1127,7 @@ async function askAccess(
     reverse ? "rev.badge" : known?.last_seen ? "req.known" : known ? "req.onList" : "req.firstTime",
   );
   $("#in-known").classList.toggle("new", !known && !reverse);
+  $("#in-full").hidden = !!incognito || !settings.full_access || !known?.full_access;
   const tiles = [...dlg.querySelectorAll<HTMLButtonElement>(".tile")];
   for (const t of tiles) {
     const k = t.dataset.perm as keyof Permissions;
@@ -1195,10 +1178,12 @@ listen<Request & { request_id: number }>("incoming", ({ payload }) =>
 const REVERSE = "reverse";
 listen("reverse-request", () => {
   if (session?.role !== "viewer") return;
-  viewer.releaseAll();
   const all = { view: true, control: true, file_transfer: true, clipboard: true, audio: true };
   const { peer, peer_name } = session;
-  void askAccess(REVERSE, { peer, name: peer_name, requested: all }, (grant) => invoke("answer_reverse", { grant }), true);
+  void askAccess(REVERSE, { peer, name: peer_name, requested: all }, async (grant) => {
+    await invoke("answer_reverse", { grant });
+    if (!grant) backToView();
+  }, true);
 });
 
 // ----- session -----
@@ -1206,46 +1191,17 @@ listen("reverse-request", () => {
 /** The next `session-started` is the same connection with the sides swapped. */
 let reversed = false;
 
-listen<SessionInfo>("session-started", async ({ payload }) => {
+// The connection itself is in a window of its own: the other side's screen
+// (screen.ts), or the small bar over this one (bar.ts). This window stays as
+// it is.
+listen<SessionInfo>("session-started", ({ payload }) => {
   session = payload;
-  if (reversed) {
-    reversed = false;
-    const name = nameOf(payload.peer, payload.peer_name);
-    toast(t(payload.role === "viewer" ? "rev.nowViewing" : "rev.nowShared", { name }), 5000);
+  if (reversed && payload.role === "host") {
+    toast(t("rev.nowShared", { name: nameOf(payload.peer, payload.peer_name) }), 5000);
   }
+  reversed = false;
   run = Date.now();
-  screen = null;
-  stats = null;
-  if (payload.role === "viewer") {
-    const peerName = nameOf(payload.peer, payload.peer_name);
-    $("#v-peer").textContent = peerName;
-    $("#v-monitor").hidden = true;
-    $("#v-peer").title = peerName;
-    $("#v-files").hidden = !payload.granted.file_transfer;
-    $("#stage-msg").textContent = t(payload.granted.view ? "sess.waiting" : "sess.noScreen");
-    $("#stage-msg").hidden = false;
-    resetChat();
-    void chat.load();
-    $("#viewer").hidden = false;
-    blockedBy = null;
-    renderSwitches();
-    viewer.attachInput();
-    viewer.setFit(currentFit());
-    viewer.onFirstFrame = () => ($("#stage-msg").hidden = true);
-    if (!pillTucked) showPill(4000);
-    if (payload.granted.view) {
-      try {
-        await viewer.start(0);
-      } catch (e) {
-        toast(t("sess.startFailed", { e: String(e) }));
-      }
-    }
-    $<HTMLCanvasElement>("#screen").focus();
-  } else {
-    // The small bar on top of the screen (its own window) takes over; this
-    // window keeps whatever was going on in it.
-    renderHome();
-  }
+  renderHome();
 });
 
 function leaveSession() {
@@ -1253,12 +1209,6 @@ function leaveSession() {
   const dlg = $<HTMLDialogElement>("#incoming-dlg");
   if (dlg.open && dlg.dataset.id === REVERSE) dlg.close();
   dropAllOffers();
-  viewer.stop();
-  setFullscreen(false);
-  $("#viewer").hidden = true;
-  $("#float-transfers").hidden = true;
-  $("#stage-busy").hidden = true;
-  resetChat();
   renderHome();
 }
 
@@ -1274,369 +1224,24 @@ listen<string>("session-ended", ({ payload }) => {
   toast(payload === "disconnected" ? t("sess.closed") : t("sess.ended", { reason: payload }));
 });
 
-
-// ----- permissions (changed live by the shared side) -----
-
-const PERM_NAMES: Record<string, Key> = {
-  control: "perm.control",
-  file_transfer: "perm.files",
-  clipboard: "perm.clipboard",
-  audio: "perm.audio",
-};
-const LIVE_PERMS = ["control", "file_transfer", "clipboard", "audio"] as const;
-
-
 listen<Permissions>("permissions", ({ payload }) => {
-  if (!session) return;
-  const before = session.granted;
-  session.granted = payload;
-  if (session.role === "host") return;
-  // Viewer: tell what the other side changed.
-  for (const k of LIVE_PERMS) {
-    if (before[k] !== payload[k]) {
-      toast(t(payload[k] ? "sess.peerTurnedOn" : "sess.peerTurnedOff", { perm: t(PERM_NAMES[k]) }));
-    }
-  }
-  if (!payload.file_transfer) $("#float-transfers").hidden = true;
-  $("#v-files").hidden = !payload.file_transfer;
-  renderSwitches();
+  if (session) session.granted = payload;
 });
 
+/** A question was asked and answered here: back to the screen it took the person from. */
+const backToView = () => void invoke("show_view", { afterQuestion: true }).catch(() => {});
 
-listen<ScreenInfo>("screen-info", ({ payload }) => {
-  screen = payload;
-  fillMonitors();
-  renderSwitches();
-  renderStats();
-});
-
-/**
- * The other side's monitors the way people count them: the main one, then 2,
- * 3… (`place_among` in core.rs counts the same way for the bar there).
- */
-function fillMonitors() {
-  const sel = $<HTMLSelectElement>("#v-monitor");
-  sel.replaceChildren();
-  sel.hidden = !screen || screen.monitors.length < 2;
-  if (!screen) return;
-  const { monitor, monitors } = screen;
-  const main = monitors.find((m) => m.name === "primary");
-  // 0 stands for the main one, whichever that is. hosts before 0.9.1 do not
-  // say, so there it has an entry of its own.
-  sel.append(new Option(t("sess.mainScreen"), "0", true, monitor === 0 || monitor === main?.index));
-  let n = main ? 2 : 1;
-  for (const m of monitors) {
-    if (m === main) continue;
-    sel.append(new Option(t("sess.screenN", { i: n++ }), String(m.index), false, m.index === monitor));
-  }
-}
-
-/** The host's `stop_reason` codes; older hosts send an English sentence. */
-const STOP_REASONS: Record<string, Key> = {
-  not_permitted: "sess.stopNotPermitted",
-  start_failed: "sess.stopStartFailed",
-  failed: "sess.stopFailed",
-  monitor_away: "sess.stopMonitorAway",
-};
-
-listen<string>("screen-stopped", ({ payload }) => {
-  const reason = Object.hasOwn(STOP_REASONS, payload) ? t(STOP_REASONS[payload]) : payload;
-  $("#stage-msg").textContent = t("sess.stopped", { reason });
-  $("#stage-msg").hidden = false;
-  viewer.pictureStopped();
-});
-
-listen<boolean>("host-busy", ({ payload }) => {
-  $("#stage-busy").hidden = !payload;
-  viewer.hostBusy = payload;
-  renderBlocked();
-});
-
-/** What keeps our keys out over there (`BlockedBy` in crates/peerdesk-proto). */
-type BlockedBy = "PeerDesk" | "Elevated";
-let blockedBy: BlockedBy | null = null;
-/** Say why keys do nothing over there; the person there using the mouse says enough. */
-function renderBlocked() {
-  const el = $("#stage-blocked");
-  el.hidden = !blockedBy || !viewer.control || !$("#stage-busy").hidden;
-  el.querySelector("span")!.textContent = blockedBy
-    ? t(blockedBy === "Elevated" ? "sess.blockedElevated" : "sess.blockedPeerDesk")
-    : "";
-}
-listen<BlockedBy | null>("input-blocked", ({ payload }) => {
-  blockedBy = payload;
-  renderBlocked();
-});
-
-listen<CursorShape>("host-cursor", ({ payload }) => (viewer.hostCursor = payload));
-
-listen<HostStats>("host-stats", ({ payload }) => {
-  stats = payload;
-  renderStats();
-});
-
-const PATH_TEXT = { local: "sess.local", direct: "sess.direct", relay: "sess.relay" } as const;
-
-function renderStats() {
-  const parts: string[] = [];
-  const { fps, kbps } = viewer.rate;
-  if (screen) parts.push(`${screen.width}×${screen.height}`);
-  parts.push(`${fps} fps`, `${(kbps / 1000).toFixed(1)} Mbit/s`);
-  if (stats) parts.push(stats.path === "unknown" ? "…" : t(PATH_TEXT[stats.path]));
-  if (screen) parts.push(t(screen.encoder.includes("CPU") ? "sess.cpuEncoding" : "sess.gpuEncoding"));
-  if (stats) parts.push(t("sess.remoteCpu", { n: stats.cpu.toFixed(0) }));
-  $("#v-stats").textContent = parts.join(" · ");
-
-  // Quality light: latency and frame rate together.
-  const rtt = stats?.rtt_ms ?? null;
-  $("#v-rtt").textContent = rtt != null ? `${Math.round(rtt)} ms` : "";
-  const ring = $("#v-ring");
-  ring.classList.remove("good", "fair", "poor");
-  if (rtt != null && viewer.rate.fps > 0) {
-    const level = rtt < 60 && fps >= 20 ? "good" : rtt < 150 && fps >= 10 ? "fair" : "poor";
-    ring.classList.add(level);
-  }
-}
-setInterval(() => session?.role === "viewer" && renderStats(), 1000);
-
-// ----- viewer toolbar -----
-
-/** Viewer: read-only lights for what the shared side allows right now. */
-function renderSwitches() {
-  const g = session?.granted;
-  const ctl = $("#v-control");
-  ctl.classList.toggle("active", !!g?.control);
-  ctl.classList.toggle("off", !g?.control);
-  ctl.title = t(
-    g?.control
-      ? "sess.controlOn"
-      : "sess.controlOff",
-  );
-  if (viewer.control && !g?.control) viewer.releaseAll();
-  viewer.control = !!g?.control;
-  renderBlocked();
-  // Without the keyboard there are no shortcuts to send.
-  $("#v-keys-pick").hidden = !g?.control;
-
-  const au = $("#v-audio");
-  const on = !!g?.audio && settings.audio && (screen?.audio ?? true);
-  au.classList.toggle("active", on);
-  au.classList.toggle("off", !on);
-  au.title = t(
-    !settings.audio
-      ? "sess.audioOffHere"
-      : g?.audio
-        ? "sess.audioOn"
-        : "sess.audioOff",
-  );
-}
-
-function currentFit(): Fit {
-  const f = localStorage.getItem("fit");
-  return f === "stretch" || f === "original" ? f : "fit";
-}
-const fitSel = $<HTMLSelectElement>("#v-fit");
-fitSel.value = currentFit();
-$("#stage").dataset.fit = currentFit();
-fitSel.onchange = () => {
-  const f = fitSel.value as Fit;
-  localStorage.setItem("fit", f);
-  $("#stage").dataset.fit = f;
-  viewer.setFit(f);
-  $<HTMLCanvasElement>("#screen").focus();
-};
-
-type SystemKeys = "remote" | "local" | "fullscreen";
-/** Where Windows shortcuts act when controlling; anything unknown is the default. */
-function systemKeysMode(): SystemKeys {
-  const m = settings.system_keys;
-  return m === "fullscreen" || m === "local" ? m : "remote";
-}
-const SYSTEM_KEYS_TEXT = {
-  remote: "set.systemKeysRemote",
-  fullscreen: "set.systemKeysFullScreen",
-  local: "set.systemKeysLocal",
-} as const;
-/** Tell the viewer whether Windows shortcuts go to the other side right now. */
-function syncSystemKeys() {
-  const m = systemKeysMode();
-  const out = m === "remote" || (m === "fullscreen" && fullscreen);
-  viewer.systemKeys = out;
-  const sel = $<HTMLSelectElement>("#v-keys");
-  sel.value = m;
-  sel.title = t("sess.systemKeys", { mode: t(SYSTEM_KEYS_TEXT[m]) });
-  $("#v-keys-pick").classList.toggle("active", out);
-}
-// The settings can't be opened while viewing, so the bar has the choice too.
-$<HTMLSelectElement>("#v-keys").onchange = async () => {
-  await saveSettings({ system_keys: $<HTMLSelectElement>("#v-keys").value });
-  syncSystemKeys();
-  $<HTMLCanvasElement>("#screen").focus();
-};
-// Its menu closed without a change, the select keeps the focus, and the next
-// key (an arrow, a letter) would quietly pick and save another mode. Such a
-// key goes back to the screen instead, and on to the other side; Esc only
-// goes back. Keys that open the menu, and Tab, stay with the select.
-$<HTMLSelectElement>("#v-keys").addEventListener("keydown", (e) => {
-  if (e.key === " " || e.key === "F4" || e.key === "Tab" || (e.altKey && /^Arrow(Up|Down)$/.test(e.key))) return;
-  e.preventDefault();
-  if (e.key === "Escape") e.stopPropagation();
-  $<HTMLCanvasElement>("#screen").focus();
-});
-
-$<HTMLSelectElement>("#v-monitor").onchange = async (e) => {
-  const m = Number((e.target as HTMLSelectElement).value);
-  $("#stage-msg").textContent = t("sess.switching");
-  $("#stage-msg").hidden = false;
-  try {
-    await viewer.start(m);
-  } catch (err) {
-    toast(String(err));
-  }
-  $<HTMLCanvasElement>("#screen").focus();
-};
-
-// The toolbar hides itself; it comes back when the mouse nears the top edge.
-const pillWrap = $("#pill-wrap");
-let pillTimer = 0;
-function showPill(ms = 2000) {
-  pillWrap.classList.add("show");
-  clearTimeout(pillTimer);
-  pillTimer = window.setTimeout(() => {
-    // Stay while hovered or while a menu in it is in use.
-    if (pillWrap.matches(":hover") || pillWrap.contains(document.activeElement)) showPill(ms);
-    else pillWrap.classList.remove("show");
-  }, ms);
-}
-window.addEventListener("mousemove", (e) => {
-  if (session?.role === "viewer" && !pillTucked && e.clientY < 70) showPill();
-});
-
-// Some people want the whole screen: the bar then waits as a small tab at
-// the bottom until they open it again. Remembered for later sessions.
-let pillTucked = localStorage.getItem("pill-tucked") === "1";
-function tuckPill(on: boolean) {
-  pillTucked = on;
-  localStorage.setItem("pill-tucked", on ? "1" : "0");
-  $("#v-tab").hidden = !on;
-  if (on) {
-    clearTimeout(pillTimer);
-    pillWrap.classList.remove("show");
-    (document.activeElement as HTMLElement | null)?.blur();
-    $<HTMLCanvasElement>("#screen").focus();
-  } else showPill();
-}
-$("#v-hide").onclick = () => tuckPill(true);
-$("#v-tab").onclick = () => tuckPill(false);
-$("#v-tab").hidden = !pillTucked;
-pillWrap.addEventListener("mouseenter", () => showPill());
-for (const sel of pillWrap.querySelectorAll("select")) {
-  // Leaving a menu returns the keyboard to the remote screen.
-  sel.addEventListener("blur", () => showPill(1200));
-}
-
-async function disconnect() {
-  viewer.releaseAll();
+$("#busy-disconnect").onclick = async () => {
   try {
     await invoke("disconnect");
   } catch {
-    $("#viewer").hidden = true;
-    renderHome();
+    // Gone already.
+    leaveSession();
   }
-}
-$("#v-disconnect").onclick = disconnect;
-$("#busy-disconnect").onclick = disconnect;
-
-// ----- full screen -----
-
-let fullscreen = false;
-async function setFullscreen(on: boolean) {
-  if (fullscreen === on) return;
-  fullscreen = on;
-  syncSystemKeys();
-  document.body.classList.toggle("fullscreen", on);
-  // In full screen the bar's handle drags the window out of it (below);
-  // Windows' own drag would leave a full-screen window that won't snap.
-  $(".pill-peer").toggleAttribute("data-tauri-drag-region", !on);
-  $("#v-full").innerHTML = icon("expand", 17);
-  $("#v-full").title = t(on ? "sess.window" : "sess.fullScreen");
-  try {
-    await win.setFullscreen(on);
-  } catch (e) {
-    console.warn(e);
-  }
-}
-$("#v-full").onclick = () => setFullscreen(!fullscreen);
-
-// Dragging the bar's handle in full screen leaves full screen, as in a
-// browser: the window comes back at its normal size under the pointer and
-// goes on moving with it, so Windows can snap it where it is dropped.
-// A click (no movement) does nothing.
-$(".pill-peer").addEventListener("mousedown", (down) => {
-  if (!fullscreen || down.button !== 0) return;
-  down.preventDefault();
-  const handle = $(".pill-peer");
-  const stop = () => {
-    window.removeEventListener("mousemove", move);
-    window.removeEventListener("mouseup", stop);
-  };
-  const move = async (e: MouseEvent) => {
-    if (Math.hypot(e.screenX - down.screenX, e.screenY - down.screenY) < 6) return;
-    stop();
-    // Where the handle was grabbed, as a share of the screen's width, and
-    // how far below the top: kept under the pointer once the window is small.
-    const across = e.clientX / window.innerWidth;
-    const below = e.clientY;
-    await setFullscreen(false);
-    try {
-      if (await win.isMaximized()) await win.unmaximize();
-      const scale = window.devicePixelRatio;
-      const size = await win.outerSize();
-      const x = Math.round(e.screenX * scale - across * size.width);
-      const y = Math.round((e.screenY - Math.min(below, handle.getBoundingClientRect().bottom)) * scale);
-      await win.setPosition(new PhysicalPosition(x, Math.max(y, 0)));
-      // Still holding the button: Windows takes the move over from here.
-      await win.startDragging();
-    } catch (err) {
-      console.warn(err);
-    }
-  };
-  window.addEventListener("mousemove", move);
-  window.addEventListener("mouseup", stop);
-});
-
-window.addEventListener("keydown", (e) => {
-  if (e.code === "F11" && session?.role === "viewer") {
-    e.preventDefault();
-    setFullscreen(!fullscreen);
-  }
-});
+};
+$("#busy-back").onclick = () => invoke("show_view", { afterQuestion: false });
 
 // ----- files -----
-
-interface Transfer {
-  key: string;
-  dir: "in" | "out";
-  /** The file's name; empty when there are more (see `files`). */
-  name: string;
-  /** How many files, when more than one. */
-  files?: number;
-  /** Who the file went to or came from. */
-  peer: string;
-  total: number;
-  done: number;
-  state: "waiting" | "active" | "done" | "failed";
-  /** Saved as the Turkish text (a key of i18n.ts), shown translated. */
-  note: string;
-  /** Unix ms when it started. */
-  at: number;
-  /** Session it belongs to: offer ids restart with every connection. */
-  run: number;
-  /** Offer id within the session (for cancelling). */
-  id?: number;
-  /** Made while incognito: never saved, gone when it ends. */
-  ghost?: boolean;
-}
 
 const HISTORY_KEY = "transfers";
 const HISTORY_MAX = 200;
@@ -1694,68 +1299,14 @@ function offerName(o: FileOffer): Partial<Transfer> {
   return o.files.length === 1 ? { name: o.files[0].name } : { name: "", files: o.files.length };
 }
 
-function transferName(x: Transfer) {
-  return x.files ? t("file.count", { n: x.files }) : x.name;
-}
-
-function when(ms: number) {
-  const d = new Date(ms);
-  const today = new Date().toDateString() === d.toDateString();
-  const time = d.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
-  return today ? time : `${d.toLocaleDateString(locale(), { day: "numeric", month: "short" })} ${time}`;
-}
-
-function renderTransferList(list: HTMLElement, items: Transfer[], detail: boolean) {
-  list.replaceChildren();
-  for (const x of [...items].reverse()) {
-    const li = document.createElement("li");
-    li.className = x.state;
-    const pct = x.state === "done" ? 100 : x.total ? Math.floor((x.done / x.total) * 100) : 0;
-    // Running ones of this connection can be stopped from either side.
-    const stoppable = (x.state === "active" || x.state === "waiting") && x.run === run && x.id !== undefined && !!session;
-    li.innerHTML = `<div class="t-top">${icon(x.dir === "in" ? "download" : "transfer", 16)}<span class="t-name"></span><span class="t-note"></span>${
-      stoppable ? `<button class="icon-btn t-cancel" title="${t("file.cancel")}">${icon("x", 14)}</button>` : ""
-    }</div>${
-      detail ? '<div class="t-meta"></div>' : ""
-    }<div class="bar"><div style="width:${pct}%"></div></div>`;
-    li.querySelector(".t-name")!.textContent = transferName(x);
-    const cancel = li.querySelector<HTMLButtonElement>(".t-cancel");
-    if (cancel)
-      cancel.onclick = async () => {
-        cancel.disabled = true;
-        try {
-          await invoke("cancel_file", { id: x.id, dir: x.dir });
-        } catch (e) {
-          toast(String(e));
-        }
-      };
-    const note = x.note && tSaved(x.note);
-    li.querySelector(".t-note")!.textContent =
-      x.state === "active" && x.total && x.dir === "in" ? `${pct}% · ${fmtBytes(x.total)}` : note || fmtBytes(x.total);
-    if (detail) {
-      const who = x.peer ? nameOf(x.peer) : "";
-      li.querySelector(".t-meta")!.textContent = [
-        x.dir === "in"
-          ? who
-            ? t("file.from", { name: who })
-            : t("file.received")
-          : who
-            ? t("file.to", { name: who })
-            : t("file.sent"),
-        fmtBytes(x.total),
-        when(x.at),
-      ].join(" · ");
-    }
-    list.append(li);
-  }
-}
-
 function renderTransfers() {
   // Incognito shows only its own; the usual list waits until it ends.
   const all = [...transfers.values()].filter((x) => !!x.ghost === (incognito !== null));
   const current = all.filter((t) => t.run === run);
-  renderTransferList($("#float-list"), current, false);
-  renderTransferList($("#td-list"), all, true);
+  // The other side's screen shows this connection's.
+  if (session?.role === "viewer") void emitTo("screen", "transfers", current);
+  // Running ones of this connection can be stopped from either side.
+  renderTransferList($("#td-list"), all, (x) => x.run === run && !!session, nameOf);
   $("#td-empty").hidden = all.length > 0;
   $<HTMLButtonElement>("#td-clear").disabled = !all.some((t) => t.state === "done" || t.state === "failed");
 
@@ -1767,8 +1318,8 @@ function renderTransfers() {
       : t("transfers.none");
   $("#transfers-badge").hidden = !active;
   $("#transfers-badge").textContent = String(active);
-  if (current.length && session?.role === "viewer") $("#float-transfers").hidden = false;
 }
+listen("transfers-wanted", renderTransfers);
 
 const transfersDlg = $<HTMLDialogElement>("#transfers-dlg");
 $("#open-transfers").onclick = () => {
@@ -1789,67 +1340,7 @@ $("#td-clear").onclick = () => {
 };
 $("#td-open").onclick = () => invoke("open_downloads").catch((e) => toast(String(e)));
 
-$("#close-float").onclick = () => ($("#float-transfers").hidden = true);
-$("#v-files").onclick = () => {
-  $("#float-transfers").hidden = !$("#float-transfers").hidden;
-  if (![...transfers.values()].some((x) => x.run === run)) toast(t("file.dragHint"));
-};
-
-// ----- chat (viewer; the shared side has it under its bar) -----
-
-const chat = new ChatBox($("#float-chat"));
-let unread = 0;
-function setUnread(n: number) {
-  unread = n;
-  $("#v-chat-badge").hidden = n === 0;
-  $("#v-chat-badge").textContent = n > 9 ? "9+" : String(n);
-  $("#v-tab").classList.toggle("unread", n > 0);
-}
-function showChat(open: boolean) {
-  $("#float-chat").hidden = !open;
-  $("#v-chat").classList.toggle("active", open);
-  if (open) {
-    setUnread(0);
-    chat.scrollToEnd();
-    chat.focus();
-  } else {
-    // The keyboard goes back to the remote screen.
-    $<HTMLCanvasElement>("#screen").focus();
-  }
-}
-$("#v-chat").onclick = () => showChat($("#float-chat").hidden);
-$("#close-chat").onclick = () => showChat(false);
-chat.onEscape = () => showChat(false);
-chat.onMessage = (m, fresh) => {
-  if (m.mine || !fresh || session?.role !== "viewer" || !$("#float-chat").hidden) return;
-  setUnread(unread + 1);
-  toast(t("chat.newMessage", { text: preview(m.text) }), 6000);
-  if (!pillTucked) showPill(4000);
-};
-/** A new session starts with an empty, closed chat. */
-function resetChat() {
-  $("#float-chat").hidden = true;
-  $("#v-chat").classList.remove("active");
-  setUnread(0);
-  chat.clear();
-}
-
-getCurrentWebview().onDragDropEvent(async (e) => {
-  const canSend = !!session?.granted.file_transfer;
-  if (e.payload.type === "enter" || e.payload.type === "over") {
-    $("#drop-hint").hidden = !canSend;
-  } else if (e.payload.type === "leave") {
-    $("#drop-hint").hidden = true;
-  } else if (e.payload.type === "drop") {
-    $("#drop-hint").hidden = true;
-    if (!canSend || !e.payload.paths.length) return;
-    try {
-      await invoke<number>("send_files", { paths: e.payload.paths });
-    } catch (err) {
-      toast(t("file.sendFailed", { e: String(err) }));
-    }
-  }
-});
+acceptDrops(() => !!session?.granted.file_transfer);
 
 listen<FileOffer>("file-sending", ({ payload }) => {
   upsert("out", payload.id, { ...offerName(payload), total: payload.total_bytes, note: "file.waiting" });
@@ -1902,6 +1393,7 @@ function showOffer() {
   renderQueued();
   const answer = async (accept: boolean) => {
     dropOffer(o.id);
+    if (!offers.length) backToView();
     if (accept) upsert("in", o.id, { ...offerName(o), total: o.total_bytes, state: "active" });
     try {
       await invoke("answer_files", { id: o.id, accept });

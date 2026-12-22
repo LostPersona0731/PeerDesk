@@ -12,9 +12,10 @@ export default defineConfig({
     minify: !process.env.TAURI_ENV_DEBUG,
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
     rollupOptions: {
-      // The main window, the host bar and the viewer's pointer.
+      // The main window, the other side's screen, the host bar and the viewer's pointer.
       input: {
         main: page("index.html"),
+        screen: page("screen.html"),
         bar: page("bar.html"),
         pointer: page("pointer.html"),
       },

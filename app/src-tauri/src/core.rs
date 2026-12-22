@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -203,6 +203,17 @@ struct IncomingEvent {
     requested: Permissions,
 }
 
+/// Viewer: what the host said last, for the viewer window, which opens after
+/// the session started.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ViewState {
+    busy: bool,
+    blocked: Option<peerdesk_proto::BlockedBy>,
+    cursor: Option<peerdesk_proto::CursorShape>,
+    /// The session goes on with the sides swapped.
+    swapped: bool,
+}
+
 pub struct Core {
     app: AppHandle,
     pub settings: Mutex<Settings>,
@@ -309,6 +320,8 @@ impl Chat {
 /// Window labels: the small bar shown while someone is connected to us, and
 /// the viewer's pointer drawn on our screen.
 pub const BAR_WINDOW: &str = "hostbar";
+/// The other side's screen while we watch it (screen.html).
+pub const VIEW_WINDOW: &str = "screen";
 const POINTER_WINDOW: &str = "pointer";
 
 /// The bar's name on its taskbar button.
@@ -336,7 +349,19 @@ pub struct Active {
     local_input: Mutex<Option<peerdesk_input::LocalInputWatch>>,
     /// The desktop picture is hidden for this session (wallpaper.rs).
     wallpaper: Mutex<bool>,
+    /// The viewer has full access (`Settings::full_access_for` it when the
+    /// session began, and still is).
+    full_access: AtomicBool,
+    /// This session no longer wants the administrator helper (`admin.rs`).
+    helper_done: Mutex<bool>,
     // Viewer side.
+    /// The last input went to the other side; see [`Core::send_input`].
+    sending: AtomicBool,
+    /// Viewer: handle of the viewer window; 0 until it is there.
+    view_window: AtomicIsize,
+    /// Viewer: a question took the person from the viewer window.
+    left_view: AtomicBool,
+    view: Mutex<ViewState>,
     view_tasks: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
     /// Takes the Windows key and other system shortcuts while we control.
     #[cfg(windows)]
@@ -991,7 +1016,16 @@ impl Core {
         let info = active.info();
         let (role, requested) = (active.role, active.requested);
         if role == Role::Host {
-            // The other side must not see (or be able to aim at) our windows.
+            // Incognito, the device list counts for nothing.
+            let full =
+                !self.is_incognito() && self.settings.lock().unwrap().full_access_for(&info.peer);
+            active.full_access.store(full, Ordering::Relaxed);
+            if full {
+                tracing::info!("the viewer has full access");
+                self.start_admin_helper(active);
+            }
+            // The other side must not see (or be able to aim at) our windows,
+            // unless it has full access.
             self.hide_from_capture(true);
             // Before the first frame: a plain desktop streams sharper.
             if info.granted.view && self.settings.lock().unwrap().hide_wallpaper {
@@ -1043,6 +1077,9 @@ impl Core {
         // Not under the settings lock: the tray waits for the main thread,
         // which may be waiting for that lock (a settings command, say).
         crate::tray::set_connected(&self.app, Some(&shown));
+        if role == Role::Viewer {
+            self.open_view(active, &shown);
+        }
         if let Some(devices) = devices {
             // Now a known device: it may ask again in restricted mode.
             self.apply_restricted(&active.node);
@@ -1105,6 +1142,7 @@ impl Core {
             limited,
         );
         new.knows_cursor = AtomicBool::new(old.knows_cursor.load(Ordering::Relaxed));
+        new.view.get_mut().unwrap().swapped = true;
         new.chat = Mutex::new(std::mem::take(&mut *old.chat.lock().unwrap()));
         new.clipboard = Mutex::new(std::mem::take(&mut *old.clipboard.lock().unwrap()));
         let new = Arc::new(new);
@@ -1120,10 +1158,6 @@ impl Core {
         self.note(old, |e| e.finish("reversed"));
         drop(self.close_session(old));
         self.emit("session-reversed", ());
-        if role == Role::Viewer {
-            // It may have been waiting in the tray.
-            self.show_main();
-        }
         if role == Role::Host {
             // Frames still on their way to the viewer we were: read and
             // dropped, or they would come first if the sides swap back.
@@ -1181,8 +1215,131 @@ impl Core {
             {
                 self.show_main();
             }
+        } else if let Some(view) = self.app.get_webview_window(VIEW_WINDOW) {
+            // Back to the main window, unless the person was in another
+            // program or PeerDesk waits in the tray.
+            let used = view.is_focused().unwrap_or(false);
+            let _ = view.destroy();
+            if used
+                && self
+                    .app
+                    .get_webview_window("main")
+                    .is_some_and(|w| w.is_visible().unwrap_or(true))
+            {
+                self.show_main();
+            }
         }
         wallpaper
+    }
+
+    /// Viewer: the other side's screen and its toolbar, in a window of their
+    /// own. The main window stays as it is, behind it.
+    fn open_view(&self, active: &Active, peer: &str) {
+        let built = WebviewWindowBuilder::new(
+            &self.app,
+            VIEW_WINDOW,
+            WebviewUrl::App("screen.html".into()),
+        )
+        .title(format!("{peer} - PeerDesk"))
+        .inner_size(1200.0, 800.0)
+        .min_inner_size(720.0, 520.0)
+        .center()
+        .decorations(false)
+        .shadow(true)
+        .theme(Some(tauri::Theme::Dark))
+        .background_color(tauri::window::Color(11, 12, 18, 255))
+        .visible(false)
+        .build();
+        let view = match built {
+            Ok(w) => w,
+            Err(e) => {
+                // Watching without a window makes no sense: leave.
+                tracing::warn!("viewer window: {e}");
+                active.session.close();
+                return;
+            }
+        };
+        if let Err(e) = self.place_view(&view) {
+            tracing::warn!("placing the viewer window: {e}");
+        }
+        #[cfg(windows)]
+        if let Ok(hwnd) = view.hwnd() {
+            active.view_window.store(hwnd.0 as isize, Ordering::Relaxed);
+        }
+        let _ = view.show();
+        let _ = view.set_focus();
+    }
+
+    /// As large as the main window and a little off it, so that both show;
+    /// maximized if that one is.
+    fn place_view(&self, view: &WebviewWindow) -> tauri::Result<()> {
+        let Some(main) = self.app.get_webview_window("main") else {
+            return Ok(());
+        };
+        if !main.is_visible()? || main.is_minimized()? {
+            return Ok(());
+        }
+        let Some(m) = main.current_monitor()? else {
+            return Ok(());
+        };
+        let maximized = main.is_maximized()?;
+        let area = m.work_area();
+        let (pos, size) = (main.outer_position()?, main.inner_size()?);
+        if maximized {
+            // Onto the same monitor first.
+            view.set_position(area.position)?;
+            return view.maximize();
+        }
+        let step = (32.0 * m.scale_factor()) as i32;
+        let fits =
+            |at: i32, len: u32, from: i32, room: u32| at + step + len as i32 <= from + room as i32;
+        let x = if fits(pos.x, size.width, area.position.x, area.size.width) {
+            pos.x + step
+        } else {
+            pos.x - step
+        };
+        let y = if fits(pos.y, size.height, area.position.y, area.size.height) {
+            pos.y + step
+        } else {
+            pos.y - step
+        };
+        let at = tauri::PhysicalPosition::new(x.max(area.position.x), y.max(area.position.y));
+        // The monitor first: its scale changes the size.
+        view.set_position(at)?;
+        view.set_size(size)?;
+        view.set_position(at)
+    }
+
+    /// Viewer: bring the other side's screen to the front. `after_question`:
+    /// only if a question from there had taken the person away from it.
+    pub fn show_view(&self, after_question: bool) {
+        let Ok(a) = self.active() else { return };
+        if after_question && !a.left_view.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        if let Some(w) = self.app.get_webview_window(VIEW_WINDOW) {
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+    }
+
+    /// The other side asks something: that happens in the main window.
+    fn show_question(&self, a: &Active) {
+        let viewing = self
+            .app
+            .get_webview_window(VIEW_WINDOW)
+            .is_some_and(|w| w.is_focused().unwrap_or(false));
+        if viewing {
+            a.left_view.store(true, Ordering::Relaxed);
+        }
+        self.show_main();
+    }
+
+    /// Viewer: for the viewer window, when it has loaded.
+    pub fn view_state(&self) -> ViewState {
+        self.active()
+            .map(|a| a.view.lock().unwrap().clone())
+            .unwrap_or_default()
     }
 
     /// The wallpaper switch changed: apply it to a session sharing this screen.
@@ -1215,11 +1372,68 @@ impl Core {
 
     /// Keep PeerDesk's own window out of every screen capture, including the
     /// one we stream: the viewer then sees what is behind it. Remote clicks on
-    /// it are dropped separately by the input injector.
+    /// it are dropped separately by the input injector. A viewer with full
+    /// access sees every window but the pointer drawn for it.
     fn hide_from_capture(&self, hide: bool) {
-        for w in self.app.webview_windows().values() {
-            exclude_from_capture(w, hide);
+        let full = self.gives_full_access();
+        for (label, w) in self.app.webview_windows() {
+            exclude_from_capture(&w, hide && (!full || label == POINTER_WINDOW));
         }
+    }
+
+    /// Someone with full access is connected to us now.
+    fn gives_full_access(&self) -> bool {
+        self.active()
+            .is_ok_and(|a| a.role == Role::Host && a.full_access.load(Ordering::Relaxed))
+    }
+
+    /// Someone is connected to us now.
+    pub fn is_host(&self) -> bool {
+        self.active().is_ok_and(|a| a.role == Role::Host)
+    }
+
+    /// The settings changed: whoever is connected and may no longer have full
+    /// access loses it at once. Nobody gains it while connected.
+    pub fn check_full_access(&self) {
+        let Ok(a) = self.active() else { return };
+        if a.role != Role::Host {
+            return;
+        }
+        let peer = a.session.peer().to_string();
+        if self.settings.lock().unwrap().full_access_for(&peer)
+            || !a.full_access.swap(false, Ordering::Relaxed)
+        {
+            return;
+        }
+        tracing::info!("full access taken back");
+        a.stop_admin_helper();
+        self.hide_from_capture(true);
+    }
+
+    /// Host: administrators' windows take the viewer's input too, once the
+    /// helper is up (a second or so). Without it everything else still works.
+    fn start_admin_helper(&self, active: &Arc<Active>) {
+        #[cfg(windows)]
+        {
+            if peerdesk_input::runs_as_admin() || !crate::admin::installed() {
+                return;
+            }
+            let active = active.clone();
+            tauri::async_runtime::spawn(async move {
+                match crate::admin::connect().await {
+                    Ok(pipe) => {
+                        let done = active.helper_done.lock().unwrap();
+                        if !*done {
+                            peerdesk_input::set_relay(Some(crate::admin::serve(pipe)));
+                            tracing::info!("administrator helper connected");
+                        }
+                    }
+                    Err(e) => tracing::warn!("administrator helper: {e:#}"),
+                }
+            });
+        }
+        #[cfg(not(windows))]
+        let _ = active;
     }
 
     /// The small always-on-top bar: who is connected, live permission
@@ -1256,7 +1470,7 @@ impl Core {
             b = b.position(x, y);
         }
         match b.build() {
-            Ok(win) => exclude_from_capture(&win, true),
+            Ok(win) => exclude_from_capture(&win, !self.gives_full_access()),
             Err(e) => tracing::warn!("host bar: {e}"),
         }
     }
@@ -1465,9 +1679,12 @@ impl Core {
                         continue;
                     }
                     let control = active.session.granted().control;
-                    if let Some(by) =
-                        blocked.changed(|| control.then(peerdesk_input::input_blocked).flatten())
-                    {
+                    let full = active.full_access.load(Ordering::Relaxed);
+                    if let Some(by) = blocked.changed(|| {
+                        control
+                            .then(|| peerdesk_input::input_blocked(full))
+                            .flatten()
+                    }) {
                         let _ = active.session.send(&ControlMessage::InputBlocked(by)).await;
                     }
                     // Once in any case: it tells the viewer that this side
@@ -1692,8 +1909,7 @@ impl Core {
                         f.folder = a.downloads.display().to_string();
                         e.push(What::Files(f));
                     });
-                    // The question is asked in the main window.
-                    self.show_main();
+                    self.show_question(a);
                     self.emit("file-offer", offer);
                 }
             }
@@ -1750,7 +1966,7 @@ impl Core {
             }
             ControlMessage::ReverseRequest if a.role == Role::Viewer => {
                 if !a.reverse_asked.swap(true, Ordering::Relaxed) {
-                    self.show_main();
+                    self.show_question(a);
                     self.emit("reverse-request", ());
                 }
             }
@@ -1764,13 +1980,16 @@ impl Core {
                 }
             }
             ControlMessage::HostBusy(busy) if a.role == Role::Viewer => {
+                a.view.lock().unwrap().busy = busy;
                 self.emit("host-busy", busy);
             }
             ControlMessage::InputBlocked(by) if a.role == Role::Viewer => {
+                a.view.lock().unwrap().blocked = by;
                 self.emit("input-blocked", by);
             }
             ControlMessage::Cursor(shape) if a.role == Role::Viewer => {
                 a.knows_cursor.store(true, Ordering::Relaxed);
+                a.view.lock().unwrap().cursor = Some(shape);
                 self.emit("host-cursor", shape);
             }
             _ => {}
@@ -1819,11 +2038,11 @@ impl Core {
                 }
             }
             Role::Viewer => {
-                if let Some(main) = self.app.get_webview_window("main")
-                    && !main.is_focused().unwrap_or(true)
+                if let Some(view) = self.app.get_webview_window(VIEW_WINDOW)
+                    && !view.is_focused().unwrap_or(true)
                 {
                     let _ =
-                        main.request_user_attention(Some(tauri::UserAttentionType::Informational));
+                        view.request_user_attention(Some(tauri::UserAttentionType::Informational));
                 }
             }
         }
@@ -2010,12 +2229,8 @@ impl Core {
             if !on {
                 return Ok(());
             }
-            let window = self
-                .app
-                .get_webview_window("main")
-                .context("no main window")?
-                .hwnd()?
-                .0 as isize;
+            let window = a.view_window.load(Ordering::Relaxed);
+            anyhow::ensure!(window != 0, "no viewer window");
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             *grab = Some(crate::keygrab::Helper::spawn(window, move |ev| {
                 let _ = tx.send(ev);
@@ -2036,13 +2251,46 @@ impl Core {
         Ok(())
     }
 
+    /// Viewer: mouse and keyboard go to the other side, but only while they
+    /// are meant for the viewer window. The page hears the mouse move over it
+    /// also when another program is in use, and can be left with the keyboard
+    /// when a game comes up over or next to it.
     pub async fn send_input(&self, events: Vec<InputEvent>) -> Result<()> {
         let a = self.active()?;
         anyhow::ensure!(a.role == Role::Viewer, "not viewing");
         for ev in events {
+            let release = matches!(
+                ev,
+                InputEvent::MouseButton { down: false, .. }
+                    | InputEvent::Key { down: false, .. }
+                    | InputEvent::ReleaseAll
+            );
+            if !release {
+                let ours = a.view_in_use();
+                let was = a.sending.swap(ours, Ordering::Relaxed);
+                if !ours {
+                    if was {
+                        a.session
+                            .send(&ControlMessage::Input(InputEvent::ReleaseAll))
+                            .await?;
+                    }
+                    if matches!(ev, InputEvent::Key { .. }) {
+                        a.hand_keyboard_over();
+                    }
+                    continue;
+                }
+            }
             a.session.send(&ControlMessage::Input(ev)).await?;
         }
         Ok(())
+    }
+
+    /// The main window, for Windows' question about administrator rights.
+    pub fn main_handle(&self) -> Option<isize> {
+        #[cfg(windows)]
+        return Some(self.app.get_webview_window("main")?.hwnd().ok()?.0 as isize);
+        #[cfg(not(windows))]
+        None
     }
 
     // ----- files -----
@@ -2319,6 +2567,12 @@ impl Active {
             #[cfg(windows)]
             local_input: Mutex::new(None),
             wallpaper: Mutex::new(false),
+            full_access: AtomicBool::new(false),
+            helper_done: Mutex::new(false),
+            sending: AtomicBool::new(false),
+            view_window: AtomicIsize::new(0),
+            left_view: AtomicBool::new(false),
+            view: Mutex::new(ViewState::default()),
             #[cfg(windows)]
             key_grab: Mutex::new(None),
             view_tasks: Mutex::new(Vec::new()),
@@ -2350,6 +2604,28 @@ impl Active {
         }
     }
 
+    /// Viewer: mouse and keyboard are meant for the other side's screen now.
+    fn view_in_use(&self) -> bool {
+        #[cfg(windows)]
+        {
+            let w = self.view_window.load(Ordering::Relaxed);
+            w == 0 || peerdesk_input::window_takes_input(w)
+        }
+        #[cfg(not(windows))]
+        true
+    }
+
+    /// The key just typed was not for us: the next one goes where it should.
+    fn hand_keyboard_over(&self) {
+        #[cfg(windows)]
+        {
+            let w = self.view_window.load(Ordering::Relaxed);
+            if w != 0 {
+                peerdesk_input::hand_keyboard_over(w);
+            }
+        }
+    }
+
     #[cfg(windows)]
     fn apply_input(&self, ev: InputEvent) {
         // Only the shared side ever applies remote input.
@@ -2373,7 +2649,9 @@ impl Active {
                 Err(e) => return tracing::warn!("remote input unavailable: {e:#}"),
             }
         }
-        if let Err(e) = guard.as_mut().expect("set above").apply(ev) {
+        let injector = guard.as_mut().expect("set above");
+        injector.set_reach_own_windows(self.full_access.load(Ordering::Relaxed));
+        if let Err(e) = injector.apply(ev) {
             tracing::debug!("input: {e:#}");
         }
     }
@@ -2381,10 +2659,22 @@ impl Active {
     #[cfg(not(windows))]
     fn apply_input(&self, _ev: InputEvent) {}
 
+    /// Input goes the ordinary way again; the helper ends.
+    fn stop_admin_helper(&self) {
+        let mut done = self.helper_done.lock().unwrap();
+        *done = true;
+        #[cfg(windows)]
+        peerdesk_input::set_relay(None);
+    }
+
     fn shutdown(&self) {
         self.screen.lock().unwrap().take();
         #[cfg(windows)]
         self.input.lock().unwrap().take();
+        if self.role == Role::Host {
+            // After the injector: it lets go of what it holds through it.
+            self.stop_admin_helper();
+        }
         #[cfg(windows)]
         self.local_input.lock().unwrap().take();
         #[cfg(windows)]

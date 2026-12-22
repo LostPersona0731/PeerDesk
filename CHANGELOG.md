@@ -6,6 +6,13 @@ başlasın. İngilizce arayüz ve GitHub sürüm sayfaları İngilizce notları
 CHANGELOG.en.md'den alır; iki dosyayı birlikte güncelle (aynı sürümler, aynı
 sayıda madde; bir test bunu denetler).
 
+## 0.9.3
+
+- Yeni "Tam erişim" seçeneği (Ayarlar > Güvenlik, varsayılan kapalı): açıkken, Düzenle'de "Tam erişim" tikini açtığın cihazlar kontrol izni varken PeerDesk'i ve Görev Yöneticisi gibi yönetici pencerelerini de kullanabilir.
+- Ekranını paylaşırken fareyi eline alınca kontrol artık hemen geri kaçmaz: karşı taraf tıklasa bile 2 saniye, sadece fareyi oynatıyorsa 4 saniye dokunmaman gerekir.
+- İzleme penceresi kullanımda değilken fare ve klavyen karşı bilgisayara gitmez; üstünde ya da yanında oyun açıkken de.
+- Bağlandığın bilgisayarın ekranı artık üstündeki çubukla birlikte kendi penceresinde açılır; PeerDesk arkada açık kalır, bağlantı sürerken ana sayfayı ve ayarları kullanabilirsin.
+
 ## 0.9.2
 
 - Paylaşılacak monitörü seçebilirsin: bağlanan kişi yalnızca o monitörü görür, diğerlerine geçemez (Ayarlar > Görüntü ve ses).

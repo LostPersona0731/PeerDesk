@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     sync::{
-        Mutex, OnceLock,
+        Mutex, OnceLock, RwLock,
         atomic::{AtomicIsize, AtomicU64, Ordering},
     },
     thread::JoinHandle,
@@ -20,8 +20,8 @@ use windows::Win32::{
     System::{
         LibraryLoader::GetModuleHandleW,
         Threading::{
-            GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken,
-            PROCESS_QUERY_LIMITED_INFORMATION,
+            GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, OpenProcess, OpenProcessToken,
+            PROCESS_QUERY_LIMITED_INFORMATION, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
         },
     },
     UI::{
@@ -36,16 +36,16 @@ use windows::Win32::{
             VK_RBUTTON,
         },
         WindowsAndMessaging::{
-            CURSORINFO, CallNextHookEx, GA_ROOT, GetAncestor, GetCursorInfo, GetCursorPos,
-            GetForegroundWindow, GetMessageW, GetShellWindow, GetSystemMetrics,
-            GetWindowThreadProcessId, HC_ACTION, IDC_APPSTARTING, IDC_CROSS, IDC_HAND, IDC_HELP,
-            IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
-            IDC_WAIT, IsIconic, IsWindowVisible, KBDLLHOOKSTRUCT, KillTimer, LLKHF_ALTDOWN,
-            LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, LoadCursorW,
-            MONITORINFOF_PRIMARY, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SM_CXVIRTUALSCREEN,
-            SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetForegroundWindow,
-            SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
-            WM_MOUSEMOVE, WM_QUIT, WM_TIMER, WindowFromPoint,
+            CURSORINFO, CallNextHookEx, GA_ROOT, GetAncestor, GetClipCursor, GetCursorInfo,
+            GetCursorPos, GetForegroundWindow, GetMessageW, GetShellWindow, GetSystemMetrics,
+            GetWindowRect, GetWindowThreadProcessId, HC_ACTION, IDC_APPSTARTING, IDC_CROSS,
+            IDC_HAND, IDC_HELP, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
+            IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT, IsIconic, IsWindowVisible, KBDLLHOOKSTRUCT,
+            KillTimer, LLKHF_ALTDOWN, LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED,
+            LoadCursorW, MONITORINFOF_PRIMARY, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
+            SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+            SetForegroundWindow, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+            WH_MOUSE_LL, WM_MOUSEMOVE, WM_QUIT, WM_TIMER, WindowFromPoint,
         },
     },
 };
@@ -196,22 +196,33 @@ const OUR_INPUT: usize = 0x5044_4B31; // "PDK1"
 /// How long the local mouse and keyboard must be idle before the viewer's
 /// mouse moves count again. Long enough to stop and read for a moment without
 /// the pointer being pulled away by a viewer that keeps moving.
-pub const LOCAL_PRIORITY: Duration = Duration::from_millis(2500);
+pub const LOCAL_PRIORITY: Duration = Duration::from_millis(4000);
 
-/// A click or a key press of the viewer is meant: it takes the control back
-/// after this much shorter pause.
-pub const TAKE_BACK: Duration = Duration::from_millis(800);
+/// A click or a fresh key press of the viewer is meant: it takes the control
+/// back after this shorter pause. Not much shorter: a viewer who is busy
+/// clicking or typing would otherwise win every time the person here lets go
+/// of the mouse for a moment (0.8 s did just that).
+pub const TAKE_BACK: Duration = Duration::from_millis(2000);
 
 /// How often the local input hooks are put in again: Windows quietly drops a
 /// low-level hook that once answered too late (a busy or just woken computer),
 /// and another program's newer hook may swallow events before ours.
-const REHOOK_MS: u32 = 3000;
+const REHOOK_MS: u32 = 1000;
 
 /// Milliseconds since [`epoch`] of the last mouse or keyboard event made by a
 /// person at this computer (not injected); 0 = none yet.
 static LAST_LOCAL_INPUT: AtomicU64 = AtomicU64::new(0);
 
-fn note_local_input() {
+/// When the person here last used the mouse or keyboard, as a mark that
+/// changes with every use.
+pub fn local_input_mark() -> u64 {
+    LAST_LOCAL_INPUT.load(Ordering::Relaxed)
+}
+
+/// The person at this computer used the mouse or keyboard just now. Called
+/// by the hooks here, and for what only the administrator helper can see:
+/// Windows tells our hooks nothing while an administrator's window is in front.
+pub fn note_local_input() {
     let now = epoch().elapsed().as_millis() as u64;
     LAST_LOCAL_INPUT.store(now.max(1), Ordering::Relaxed);
 }
@@ -282,16 +293,20 @@ pub fn mouse_button_down() -> bool {
     }
 }
 
-/// Why the viewer's keys do nothing here right now, if so.
+/// Why the viewer's keys do nothing here right now, if so. `reach_own`: this
+/// viewer may use PeerDesk's own windows ([`Injector::set_reach_own_windows`]).
 #[allow(unsafe_code)]
-pub fn input_blocked() -> Option<BlockedBy> {
+pub fn input_blocked(reach_own: bool) -> Option<BlockedBy> {
     // SAFETY: plain window queries.
     let front = unsafe { GetForegroundWindow() };
     if front.is_invalid() {
         return None;
     }
     if is_ours(front) {
-        return Some(BlockedBy::PeerDesk);
+        return (!reach_own).then_some(BlockedBy::PeerDesk);
+    }
+    if RELAY.read().unwrap().is_some() {
+        return None; // the administrator helper reaches every window
     }
     let mut pid = 0;
     // SAFETY: writes into a local.
@@ -359,6 +374,130 @@ fn integrity(process: HANDLE) -> windows::core::Result<Option<u32>> {
     Ok(level)
 }
 
+/// Does this process run as administrator? Then it needs no helper to reach
+/// administrators' windows.
+#[allow(unsafe_code)]
+pub fn runs_as_admin() -> bool {
+    // SAFETY: a pseudo handle, always valid and never closed.
+    integrity(unsafe { GetCurrentProcess() })
+        .ok()
+        .flatten()
+        .is_some_and(|l| l >= 0x3000)
+}
+
+/// Viewer side: do the mouse and keyboard belong to our window `window` right
+/// now? Being in front is not enough. A game can come up over the viewer (or
+/// next to it) and take the mouse while Windows leaves the keyboard with us;
+/// what is typed is then meant for the game, not for the other computer.
+#[allow(unsafe_code)]
+pub fn window_takes_input(window: isize) -> bool {
+    // SAFETY: plain window queries; a stale handle makes them fail.
+    unsafe {
+        let front = GetForegroundWindow();
+        !front.is_invalid()
+            && GetAncestor(front, GA_ROOT).0 as isize == window
+            && !IsIconic(HWND(window as *mut _)).as_bool()
+            && !mouse_held_elsewhere(window)
+            && !is_covered(window)
+    }
+}
+
+/// Our window `window` has the keyboard although it is not in use (see
+/// [`window_takes_input`]): hand it to the program that is.
+#[allow(unsafe_code)]
+pub fn hand_keyboard_over(window: isize) {
+    // SAFETY: window queries and a request to change the front window; a stale
+    // handle makes them fail, nothing more.
+    unsafe {
+        let front = GetForegroundWindow();
+        if front.is_invalid() || GetAncestor(front, GA_ROOT).0 as isize != window {
+            return; // it is not ours to give
+        }
+        let at = if let Some(clip) = mouse_clip().filter(|_| mouse_held_elsewhere(window)) {
+            center(&clip)
+        } else if is_covered(window) {
+            let Some(rect) = window_rect(window) else {
+                return;
+            };
+            center(&rect)
+        } else {
+            return;
+        };
+        let to = GetAncestor(WindowFromPoint(at), GA_ROOT);
+        if !to.is_invalid() && to.0 as isize != window && !is_ours(to) && to != GetShellWindow() {
+            let _ = SetForegroundWindow(to);
+        }
+    }
+}
+
+fn center(r: &RECT) -> POINT {
+    POINT {
+        x: r.left + (r.right - r.left) / 2,
+        y: r.top + (r.bottom - r.top) / 2,
+    }
+}
+
+#[allow(unsafe_code)]
+fn window_rect(window: isize) -> Option<RECT> {
+    let mut rect = RECT::default();
+    // SAFETY: writes into a local; a stale handle makes it fail.
+    unsafe { GetWindowRect(HWND(window as *mut _), &mut rect) }.ok()?;
+    Some(rect)
+}
+
+/// The part of the screen a program keeps the mouse in, if one does.
+#[allow(unsafe_code)]
+fn mouse_clip() -> Option<RECT> {
+    let mut clip = RECT::default();
+    // SAFETY: writes into a local; plain metric queries.
+    let (x, y, w, h) = unsafe {
+        GetClipCursor(&mut clip).ok()?;
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    let whole = clip.left <= x && clip.top <= y && clip.right >= x + w && clip.bottom >= y + h;
+    (!whole).then_some(clip)
+}
+
+/// Does a program keep the mouse in a place away from `window`, the way a
+/// game does?
+fn mouse_held_elsewhere(window: isize) -> bool {
+    match (mouse_clip(), window_rect(window)) {
+        (Some(clip), Some(rect)) => apart(&clip, &rect),
+        _ => false,
+    }
+}
+
+fn apart(a: &RECT, b: &RECT) -> bool {
+    a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top
+}
+
+/// Do other programs' windows hide all of `window`, as a full-screen game
+/// does? Windows that let clicks through (overlays) do not count.
+#[allow(unsafe_code)]
+fn is_covered(window: isize) -> bool {
+    let Some(r) = window_rect(window) else {
+        return false;
+    };
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    [(50, 50), (10, 10), (90, 10), (10, 90), (90, 90)]
+        .into_iter()
+        .all(|(x, y)| {
+            let at = POINT {
+                x: r.left + w * x / 100,
+                y: r.top + h * y / 100,
+            };
+            // SAFETY: plain window queries.
+            let hit = unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) };
+            // Nothing there (off the screen): says nothing.
+            !hit.is_invalid() && hit.0 as isize != window
+        })
+}
+
 /// Who a remote event finds in control of this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Turn {
@@ -371,12 +510,14 @@ enum Turn {
 }
 
 /// Whose turn it is for `ev`, the person here having been idle for `idle`
-/// (`None`: not active since the viewer last had control).
-fn turn(idle: Option<Duration>, ev: &InputEvent) -> Turn {
-    let meant = matches!(
-        ev,
-        InputEvent::MouseButton { down: true, .. } | InputEvent::Key { down: true, .. }
-    );
+/// (`None`: not active since the viewer last had control). `repeat`: a key the
+/// viewer was already holding, which says nothing new.
+fn turn(idle: Option<Duration>, ev: &InputEvent, repeat: bool) -> Turn {
+    let meant = !repeat
+        && matches!(
+            ev,
+            InputEvent::MouseButton { down: true, .. } | InputEvent::Key { down: true, .. }
+        );
     match idle {
         None => Turn::Remote,
         Some(i) if i >= LOCAL_PRIORITY || (meant && i >= TAKE_BACK) => Turn::TakeBack,
@@ -430,6 +571,10 @@ impl LocalInputWatch {
                 // SAFETY: the hook lives on this thread, which pumps messages
                 // (required for low-level hooks) until WM_QUIT, then unhooks.
                 unsafe {
+                    // Ahead of the picture being encoded: on a busy computer
+                    // Windows drops a hook that answers late, and the person
+                    // here could not take the mouse back until the next one.
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
                     let module = GetModuleHandleW(None).ok();
                     let hinstance = module.map(Into::into);
                     let hook_mouse = || SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), hinstance, 0);
@@ -579,12 +724,7 @@ impl KeyGrab {
                 let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
                 if info.dwExtraInfo != OUR_INPUT {
                     let target = GRAB_WINDOW.load(Ordering::Relaxed);
-                    // SAFETY: plain queries about the window in front.
-                    let active = target != 0
-                        && unsafe {
-                            let front = GetForegroundWindow();
-                            !front.is_invalid() && GetAncestor(front, GA_ROOT).0 as isize == target
-                        };
+                    let active = target != 0 && window_takes_input(target);
                     let up = info.flags.0 & LLKHF_UP.0 != 0;
                     let alt = info.flags.0 & LLKHF_ALTDOWN.0 != 0;
                     // SAFETY: plain key state query.
@@ -695,6 +835,8 @@ const MONITOR_REREAD: Duration = Duration::from_secs(1);
 /// helped must stay in charge of PeerDesk itself (permissions, disconnect).
 /// Clicks and wheel over our window and keys while it has focus are dropped,
 /// and a drag cannot be carried onto it (no dropping files to send them away).
+/// The one exception is a viewer with full access
+/// ([`Injector::set_reach_own_windows`]).
 pub struct Injector {
     index: usize,
     monitor: MonitorRect,
@@ -705,6 +847,10 @@ pub struct Injector {
     buttons: HashSet<MouseButton>,
     /// Where the viewer's pointer went while the person here had the mouse.
     waiting_at: Option<(f32, f32)>,
+    /// Keys the viewer holds, whether or not they were let through.
+    viewer_keys: HashSet<(u16, bool)>,
+    /// Remote input may reach this process's own windows.
+    reach_own: bool,
 }
 
 impl Injector {
@@ -717,7 +863,15 @@ impl Injector {
             keys: HashSet::new(),
             buttons: HashSet::new(),
             waiting_at: None,
+            viewer_keys: HashSet::new(),
+            reach_own: false,
         })
+    }
+
+    /// Let remote input reach PeerDesk's own windows (`true`), or keep it
+    /// away from them as usual.
+    pub fn set_reach_own_windows(&mut self, on: bool) {
+        self.reach_own = on;
     }
 
     pub fn monitor(&self) -> MonitorRect {
@@ -744,9 +898,27 @@ impl Injector {
                 | InputEvent::Key { down: false, .. }
                 | InputEvent::ReleaseAll
         );
+        let repeat = match ev {
+            InputEvent::Key {
+                scancode,
+                extended,
+                down: true,
+            } => !self.viewer_keys.insert((scancode, extended)),
+            InputEvent::Key {
+                scancode, extended, ..
+            } => {
+                self.viewer_keys.remove(&(scancode, extended));
+                false
+            }
+            InputEvent::ReleaseAll => {
+                self.viewer_keys.clear();
+                false
+            }
+            _ => false,
+        };
         if !release {
             let last = LAST_LOCAL_INPUT.load(Ordering::Relaxed);
-            match turn(local_idle(last), &ev) {
+            match turn(local_idle(last), &ev, repeat) {
                 Turn::Remote => {}
                 Turn::Local => {
                     if let InputEvent::MouseMove { x, y } = ev {
@@ -776,7 +948,7 @@ impl Injector {
         }
         match ev {
             InputEvent::MouseMove { x, y } => {
-                if !self.buttons.is_empty() && is_own_window(self.pixel(x, y)) {
+                if !self.reach_own && !self.buttons.is_empty() && is_own_window(self.pixel(x, y)) {
                     return Ok(());
                 }
                 let (dx, dy) = self.absolute(x, y);
@@ -784,7 +956,7 @@ impl Injector {
             }
             InputEvent::MouseButton { button, down } => {
                 if down {
-                    if cursor_on_own_window() {
+                    if !self.reach_own && cursor_on_own_window() {
                         return Ok(());
                     }
                     self.buttons.insert(button);
@@ -794,7 +966,7 @@ impl Injector {
                 }
                 send(&[button_input(button, down)])
             }
-            InputEvent::Wheel { .. } if cursor_on_own_window() => Ok(()),
+            InputEvent::Wheel { .. } if !self.reach_own && cursor_on_own_window() => Ok(()),
             InputEvent::Wheel { dx, dy } => {
                 let mut inputs = Vec::with_capacity(2);
                 if dy != 0 {
@@ -811,7 +983,7 @@ impl Injector {
                 down,
             } => {
                 if down {
-                    if own_window_has_focus() {
+                    if !self.reach_own && own_window_has_focus() {
                         return Ok(());
                     }
                     self.keys.insert((scancode, extended));
@@ -975,9 +1147,14 @@ fn key(scancode: u16, extended: bool, down: bool) -> INPUT {
 
 #[allow(unsafe_code)]
 fn send(inputs: &[INPUT]) -> Result<()> {
-    if inputs.is_empty() {
+    if inputs.is_empty() || relayed(inputs) {
         return Ok(());
     }
+    send_here(inputs)
+}
+
+#[allow(unsafe_code)]
+fn send_here(inputs: &[INPUT]) -> Result<()> {
     // SAFETY: `inputs` is a valid slice of fully initialised INPUT structs.
     let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
     if sent as usize != inputs.len() {
@@ -986,6 +1163,83 @@ fn send(inputs: &[INPUT]) -> Result<()> {
         bail!("input blocked by Windows (elevated window or secure desktop?)");
     }
     Ok(())
+}
+
+/// Takes encoded input for the administrator helper ([`inject`] there);
+/// `false` when the helper is gone.
+pub type Relay = Box<dyn Fn(Vec<u8>) -> bool + Send + Sync>;
+static RELAY: RwLock<Option<Relay>> = RwLock::new(None);
+
+/// Send what the [`Injector`] does through a helper that runs as
+/// administrator, or (`None`) do it here again. Windows drops, without an
+/// error, what an ordinary process sends to an administrator's window
+/// (Task Manager, say).
+pub fn set_relay(relay: Option<Relay>) {
+    *RELAY.write().unwrap() = relay;
+}
+
+/// Hand `inputs` to the relay, if there is one that works.
+fn relayed(inputs: &[INPUT]) -> bool {
+    match RELAY.read().unwrap().as_ref() {
+        None => return false,
+        Some(relay) if relay(inputs.iter().flat_map(encode).collect()) => return true,
+        Some(_) => {}
+    }
+    tracing::warn!("the administrator helper ended; input goes the ordinary way");
+    set_relay(None);
+    false
+}
+
+/// Bytes of one encoded input: what it is, then four numbers.
+pub const RECORD: usize = 17;
+
+#[allow(unsafe_code)]
+fn encode(i: &INPUT) -> [u8; RECORD] {
+    // SAFETY: `type` says which member of the union is set; this crate makes
+    // only these two kinds.
+    let (kind, n) = unsafe {
+        if i.r#type == INPUT_MOUSE {
+            let m = i.Anonymous.mi;
+            (0, [m.dx as u32, m.dy as u32, m.mouseData, m.dwFlags.0])
+        } else {
+            let k = i.Anonymous.ki;
+            (1, [u32::from(k.wScan), k.dwFlags.0, 0, 0])
+        }
+    };
+    let mut out = [kind; RECORD];
+    for (to, n) in out[1..].as_chunks_mut().0.iter_mut().zip(n) {
+        *to = n.to_le_bytes();
+    }
+    out
+}
+
+fn decode(b: &[u8; RECORD]) -> Option<INPUT> {
+    let n = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    match b[0] {
+        0 => Some(mouse(
+            n(1) as i32,
+            n(5) as i32,
+            n(9),
+            MOUSE_EVENT_FLAGS(n(13)),
+        )),
+        1 => {
+            let flags = KEYBD_EVENT_FLAGS(n(5));
+            Some(key(
+                n(1) as u16,
+                flags.contains(KEYEVENTF_EXTENDEDKEY),
+                !flags.contains(KEYEVENTF_KEYUP),
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// In the administrator helper: do what a [`Relay`] was given.
+pub fn inject(record: &[u8; RECORD]) -> Result<()> {
+    match decode(record) {
+        Some(input) => send_here(&[input]),
+        None => bail!("unknown input record"),
+    }
 }
 
 #[cfg(test)]
@@ -1004,19 +1258,54 @@ mod tests {
             button: MouseButton::Left,
             down,
         };
-        assert_eq!(turn(None, &moved), Turn::Remote);
+        assert_eq!(turn(None, &moved, false), Turn::Remote);
         // However much the viewer moves, the mouse stays with the person here.
-        assert_eq!(turn(ms(0), &moved), Turn::Local);
-        assert_eq!(turn(ms(2000), &moved), Turn::Local);
-        assert_eq!(turn(ms(2500), &moved), Turn::TakeBack);
-        // A click asks for the control, but not in the middle of a movement.
-        assert_eq!(turn(ms(300), &click(true)), Turn::Local);
-        assert_eq!(turn(ms(900), &click(true)), Turn::TakeBack);
-        // A wheel turn does not.
-        assert_eq!(
-            turn(ms(900), &InputEvent::Wheel { dx: 0, dy: 120 }),
-            Turn::Local
-        );
+        assert_eq!(turn(ms(0), &moved, false), Turn::Local);
+        assert_eq!(turn(ms(3500), &moved, false), Turn::Local);
+        assert_eq!(turn(ms(4000), &moved, false), Turn::TakeBack);
+        // A click asks for the control, but not in a short pause: a viewer
+        // busy clicking would get it back every time.
+        assert_eq!(turn(ms(900), &click(true), false), Turn::Local);
+        assert_eq!(turn(ms(2000), &click(true), false), Turn::TakeBack);
+        // A wheel turn does not, nor does a key that is merely still held.
+        let wheel = InputEvent::Wheel { dx: 0, dy: 120 };
+        assert_eq!(turn(ms(2000), &wheel, false), Turn::Local);
+        let key = InputEvent::Key {
+            scancode: 0x11,
+            extended: false,
+            down: true,
+        };
+        assert_eq!(turn(ms(2000), &key, true), Turn::Local);
+        assert_eq!(turn(ms(2000), &key, false), Turn::TakeBack);
+    }
+
+    #[test]
+    fn relayed_input_arrives_unchanged() {
+        for input in [
+            move_input(65535, 12),
+            button_input(MouseButton::Forward, true),
+            mouse(0, 0, (-120i32) as u32, MOUSEEVENTF_WHEEL),
+            key(0x5B, true, true),
+            key(0x1E, false, false),
+        ] {
+            let bytes = encode(&input);
+            assert_eq!(encode(&decode(&bytes).unwrap()), bytes);
+        }
+        assert!(decode(&[9; RECORD]).is_none());
+    }
+
+    #[test]
+    fn a_mouse_kept_on_the_other_monitor_is_apart() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let game = rect(0, 0, 1920, 1080);
+        assert!(apart(&game, &rect(1920, 0, 3840, 1080)));
+        assert!(!apart(&game, &rect(1800, 0, 3000, 1080)));
+        assert!(!apart(&game, &game));
     }
 
     #[test]

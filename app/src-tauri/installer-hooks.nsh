@@ -24,5 +24,10 @@
   ${If} $UpdateMode <> 1
     DeleteRegValue HKCU "${PD_RUN_KEY}" "PeerDesk"
     DeleteRegValue HKCU "${PD_SWITCH_KEY}" "PeerDesk"
+    ; Full access (see src/admin.rs): its helper sits in Program Files, so
+    ; Windows asks before it goes.
+    ${If} ${FileExists} "$PROGRAMFILES64\PeerDesk Admin\*.txt"
+      ExecShellWait "runas" "$INSTDIR\${MAINBINARYNAME}.exe" "--admin-remove" SW_HIDE
+    ${EndIf}
   ${EndIf}
 !macroend

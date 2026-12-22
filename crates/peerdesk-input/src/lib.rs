@@ -12,9 +12,10 @@ pub use keymap::code_to_scancode;
 pub use peerdesk_proto::{BlockedBy, CursorShape, InputEvent, MouseButton};
 #[cfg(windows)]
 pub use windows::{
-    Injector, KeyGrab, LOCAL_PRIORITY, LocalInputWatch, MonitorRect, cursor_shape,
-    enable_dpi_awareness, give_focus_back, input_blocked, local_input_active, monitor_rect,
-    monitors, mouse_button_down,
+    Injector, KeyGrab, LOCAL_PRIORITY, LocalInputWatch, MonitorRect, RECORD, Relay, cursor_shape,
+    enable_dpi_awareness, give_focus_back, hand_keyboard_over, inject, input_blocked,
+    local_input_active, local_input_mark, monitor_rect, monitors, mouse_button_down,
+    note_local_input, runs_as_admin, set_relay, window_takes_input,
 };
 
 /// Map a normalised `0.0..=1.0` coordinate to a pixel on a `size`-pixel axis.
@@ -33,6 +34,7 @@ impl Injector {
     pub fn apply(&mut self, _ev: InputEvent) -> anyhow::Result<()> {
         Ok(())
     }
+    pub fn set_reach_own_windows(&mut self, _on: bool) {}
 }
 
 #[cfg(not(windows))]

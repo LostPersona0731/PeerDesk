@@ -5,6 +5,13 @@ it speaks English; CHANGELOG.md has the Turkish ones. Keep both files in step:
 same versions, same items (a test checks the count), one sentence per item,
 starting with `- `.
 
+## 0.9.3
+
+- New "Full access" option (Settings > Security, off by default): while it is on, devices with "Full access" ticked in their settings can also use PeerDesk itself and administrator windows such as Task Manager when they have control.
+- When you take the mouse while sharing your screen, control no longer slips right back: you have to leave it alone for 2 seconds even if the other side clicks, or 4 seconds if it only moves the mouse.
+- Your mouse and keyboard no longer go to the other computer while the viewer window is not in use, also when a game is open over it or next to it.
+- The screen of the computer you connect to now opens in a window of its own, with its bar at the top; PeerDesk stays open behind it, so you can use the home page and settings during the connection.
+
 ## 0.9.2
 
 - You can choose the monitor to share: whoever connects sees only that one and can't switch to the others (Settings > Video and audio).
