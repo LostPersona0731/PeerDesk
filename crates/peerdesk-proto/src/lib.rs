@@ -286,9 +286,13 @@ pub fn clean_name(name: &str) -> Option<String> {
     let mut out = String::new();
     for c in name.chars() {
         // Zero-width and bidirectional override characters can make a name
-        // read differently from what it is.
+        // read differently from what it is; with the fillers a name can look
+        // empty, or like another one.
         let bad = c.is_control()
-            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
+            || matches!(c,
+                '\u{00AD}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{180E}'
+                | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}');
         let c = if bad || c.is_whitespace() { ' ' } else { c };
         if c == ' ' && (out.is_empty() || out.ends_with(' ')) {
             continue;
@@ -426,6 +430,8 @@ mod tests {
         assert_eq!(clean_name("  Ofis\t PC \n"), Some("Ofis PC".into()));
         assert_eq!(clean_name("\u{202E}gpj.exe"), Some("gpj.exe".into()));
         assert_eq!(clean_name(" \u{200B} "), None);
+        assert_eq!(clean_name("\u{3164}\u{2060}\u{00AD}\u{061C}"), None);
+        assert_eq!(clean_name("Ofis\u{3164}PC"), Some("Ofis PC".into()));
         assert_eq!(
             clean_name(&"ş".repeat(100)).unwrap().chars().count(),
             MAX_NAME
