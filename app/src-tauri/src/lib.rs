@@ -185,6 +185,7 @@ async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Set
     if protect && let Ok(a) = core.active() {
         core.send_protection(&a).await;
     }
+    core.sync_wake();
     // Outside the settings lock: the tray and windows work on the main thread.
     if let Some(l) = language {
         i18n::set(&l);
@@ -292,10 +293,14 @@ fn set_unattended(
     id: String,
     permissions: Option<Permissions>,
 ) -> R<Vec<Device>> {
-    let mut s = core.settings.lock().unwrap();
-    s.set_unattended(&id, permissions).map_err(err)?;
-    s.save().map_err(err)?;
-    Ok(s.devices.clone())
+    let devices = {
+        let mut s = core.settings.lock().unwrap();
+        s.set_unattended(&id, permissions).map_err(err)?;
+        s.save().map_err(err)?;
+        s.devices.clone()
+    };
+    core.sync_wake();
+    Ok(devices)
 }
 
 /// Give a device full access, or take it away, at once if it is connected.
@@ -322,7 +327,33 @@ async fn remove_device(core: State<'_, Arc<Core>>, id: String) -> R<Vec<Device>>
     core.check_full_access();
     // Removed from the list = a stranger again in restricted mode.
     core.sync_restricted().await;
+    core.sync_wake();
+    core.forget_wake(&id);
     Ok(devices)
+}
+
+/// IDs of the computers that allowed this one to switch them on (later
+/// changes come as `wakeable` events).
+#[tauri::command]
+fn wakeable(core: State<'_, Arc<Core>>) -> Vec<String> {
+    core.wakeable()
+}
+
+/// Send the wake-up signal. Nothing tells whether the computer heard it.
+#[tauri::command]
+async fn wake_device(core: State<'_, Arc<Core>>, id: String) -> R<()> {
+    core.wake(&id).await.map_err(err)
+}
+
+/// Where a computer is reached from outside its network; may be empty.
+#[tauri::command]
+fn wake_address(core: State<'_, Arc<Core>>, id: String) -> String {
+    core.wake_address(&id)
+}
+
+#[tauri::command]
+fn set_wake_address(core: State<'_, Arc<Core>>, id: String, address: String) -> R<()> {
+    core.set_wake_address(&id, &address).map_err(err)
 }
 
 /// New ID; the old one stops working for good.
@@ -797,6 +828,10 @@ pub fn run() {
             connect,
             cancel_connect,
             lan_devices,
+            wakeable,
+            wake_device,
+            wake_address,
+            set_wake_address,
             request_reverse,
             answer_reverse,
             session_info,

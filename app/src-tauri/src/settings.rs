@@ -92,6 +92,9 @@ pub struct Settings {
     /// While this screen is shared: the viewer's window is black in other
     /// programs' screenshots, recordings and screen sharing.
     pub protect_view: bool,
+    /// Devices with unattended access learn how to switch this computer on
+    /// (Wake on LAN). Off unless switched on.
+    pub allow_wake: bool,
     /// Upper limit for file uploads in Mbit/s; 0 = unlimited.
     pub upload_limit_mbps: u32,
     /// Where received files go; empty = Downloads\PeerDesk.
@@ -134,6 +137,7 @@ impl Default for Settings {
             hide_wallpaper: false,
             share_monitor: String::new(),
             protect_view: true,
+            allow_wake: false,
             upload_limit_mbps: 0,
             downloads_dir: String::new(),
             recordings_dir: String::new(),
@@ -324,6 +328,11 @@ impl Settings {
         self.devices.iter().find(|d| d.id == peer)?.unattended
     }
 
+    /// May `peer` switch this computer on when it is off?
+    pub fn wakeable_by(&self, peer: &str) -> bool {
+        self.allow_wake && self.unattended_for(peer).is_some()
+    }
+
     /// Give a listed device full access, or take it away. Such a device is
     /// pinned, so it never drops out of the history.
     pub fn set_device_full_access(&mut self, id: &str, on: bool) -> anyhow::Result<()> {
@@ -410,6 +419,21 @@ mod tests {
         }
         assert_eq!(s.devices[0].name, "Annem");
         assert!(s.devices[0].pinned);
+    }
+
+    #[test]
+    fn only_devices_let_in_unasked_may_wake() {
+        let mut s = Settings::default();
+        s.touch_device("friend", None);
+        s.set_unattended("friend", Some(Permissions::default()))
+            .unwrap();
+        s.unattended = true;
+        assert!(!s.wakeable_by("friend"));
+        s.allow_wake = true;
+        assert!(s.wakeable_by("friend"));
+        assert!(!s.wakeable_by("other"));
+        s.unattended = false;
+        assert!(!s.wakeable_by("friend"));
     }
 
     #[test]

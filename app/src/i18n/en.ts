@@ -294,6 +294,17 @@ export const en = {
   "set.unattendedHint": 
     "So you can connect even when nobody is at the computer. Only the devices below get in, and only with what you allowed; everyone else still needs approval. To add a device, press its pencil button on the home page.",
   "set.unattendedEmpty": "No device can connect without approval yet.",
+  "set.allowWake": "These devices may switch my computer on",
+  "set.allowWakeHint": "Wake on LAN. The devices below learn how to wake this computer the next time they connect. Wake on LAN has to be on in the BIOS and in the network card's settings; a network cable works best, most computers do not wake over Wi-Fi. If the computer was shut down completely, someone has to sign in to Windows before you can connect.",
+  "wake.turnOn": "Turn the computer on",
+  "wake.sent": "Wake-up signal sent for {name}. It may take a few minutes to start; then try to connect.",
+  "wake.failed": "The wake-up signal could not be sent. Check your network connection.",
+  "wake.outsideFailed": "The outside address was not found. The signal only went to the network you are on.",
+  "wake.notPrivate": "The wake-up signal was not sent: this network is not marked as \"Private\" in Windows, and there is no outside address or it was not found. The signal only goes to Private networks and to the outside address.",
+  "wake.address": "Address for turning it on from outside (optional)",
+  "wake.addressPlaceholder": "e.g. home.example.com:9",
+  "wake.addressHint": "Not needed on the same network. To turn it on from elsewhere, enter the static IP address or domain name of that home, and forward this UDP port (9 if you leave it out) to the computer on the router.",
+  "wake.badAddress": "Invalid address. Example: home.example.com:9",
   "set.unattendedTurnedOn": 
     "Turned on. Pick a device that may connect without approval by pressing its pencil button on the home page.",
   "set.network": "Network",

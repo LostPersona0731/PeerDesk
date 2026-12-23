@@ -262,6 +262,12 @@ pub enum ControlMessage {
     /// Host → viewer: whether the window showing my screen must stay black in
     /// other programs' captures. It must until told otherwise.
     ProtectView(bool),
+    /// Host → viewer, a device with unattended access only: the addresses of
+    /// my network cards, so that it can switch this computer on later (Wake
+    /// on LAN). Empty = it no longer may: forget them.
+    WakeInfo {
+        macs: Vec<[u8; 6]>,
+    },
 }
 
 /// First thing on a side stream (a bidirectional stream opened after the
@@ -449,6 +455,9 @@ pub fn clean_name(name: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+/// Most network cards in one [`ControlMessage::WakeInfo`] that count.
+pub const MAX_WAKE_MACS: usize = 4;
+
 /// Longest chat message we send or show, in characters.
 pub const MAX_CHAT: usize = 2000;
 
@@ -535,7 +544,8 @@ impl ControlMessage {
             | Self::ReverseRequest
             | Self::RecordingAnswer { .. }
             | Self::ScreenshotAnswer { .. }
-            | Self::ProtectView(_) => SentBy::Host,
+            | Self::ProtectView(_)
+            | Self::WakeInfo { .. } => SentBy::Host,
             Self::Ping { .. }
             | Self::Pong { .. }
             | Self::Text(_)

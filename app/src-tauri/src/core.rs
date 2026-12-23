@@ -12,6 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+use peerdesk_net::wake::{self, WakeStore};
 use peerdesk_net::{
     IncomingSession, Node, NodeId, NodeOptions, PathKind, PortInUse, Rejected, RelayChoice,
     SecretKey, Session, identity,
@@ -298,6 +299,11 @@ pub struct Core {
     pub history: Mutex<History>,
     /// Incognito mode: on while `Some`. Always off at start.
     incognito: Mutex<Option<Ghost>>,
+    /// Computers we may switch on.
+    wake: Mutex<WakeStore>,
+    /// Held while telling the viewer how to wake this computer, so that of
+    /// two changes at once the later one arrives last.
+    wake_sending: tokio::sync::Mutex<()>,
     /// PeerDesk devices on the local network right now.
     lan: Mutex<Vec<LanDevice>>,
     /// Counts the discovery tasks: only the newest may write `lan`.
@@ -529,6 +535,10 @@ impl Core {
             cancel_connect: Mutex::new(None),
             history: Mutex::new(History::load()),
             incognito: Mutex::new(None),
+            wake: Mutex::new(WakeStore::load(
+                &identity::default_config_dir().join("wake.dat"),
+            )),
+            wake_sending: tokio::sync::Mutex::new(()),
             lan: Mutex::new(Vec::new()),
             lan_task: AtomicU64::new(0),
             last_mismatch: Mutex::new(None),
@@ -1263,6 +1273,7 @@ impl Core {
             }
         }
         self.send_protection(&active).await;
+        self.sync_wake();
 
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
@@ -1432,6 +1443,7 @@ impl Core {
             // Only now: the peer is a viewer once it has the answer, and
             // takes this from nobody else.
             self.send_protection(&new).await;
+            self.sync_wake();
         }
         Ok(())
     }
@@ -1840,6 +1852,80 @@ impl Core {
         if let Err(e) = a.session.send(&ControlMessage::ProtectView(on)).await {
             tracing::debug!("view protection: {e:#}");
         }
+    }
+
+    /// Host: tell the connected viewer how to switch this computer on, or
+    /// that it no longer may. To be called whenever that may have changed.
+    pub fn sync_wake(self: &Arc<Self>) {
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let Ok(a) = me.active() else { return };
+            // Not to an older version: it would end the connection over it.
+            if a.role != Role::Host || !a.files_clip.load(Ordering::Relaxed) {
+                return;
+            }
+            let cards = tauri::async_runtime::spawn_blocking(wake::own_macs)
+                .await
+                .unwrap_or_default();
+            let _one = me.wake_sending.lock().await;
+            let may = !me.is_incognito()
+                && me
+                    .settings
+                    .lock()
+                    .unwrap()
+                    .wakeable_by(&a.session.peer().to_string());
+            let macs = if may { cards } else { Vec::new() };
+            if let Err(e) = a.session.send(&ControlMessage::WakeInfo { macs }).await {
+                tracing::debug!("wake-up info: {e:#}");
+            }
+        });
+    }
+
+    /// Viewer: how to switch the connected computer on, or no longer.
+    fn on_wake_info(&self, a: &Active, macs: &[wake::Mac]) {
+        // Nothing is kept of what happens while incognito.
+        if self.is_incognito() {
+            return;
+        }
+        let changed = self
+            .wake
+            .lock()
+            .unwrap()
+            .set_macs(&a.session.peer().to_string(), macs);
+        match changed {
+            Ok(true) => self.emit("wakeable", self.wakeable()),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("wake-up list: {e:#}"),
+        }
+    }
+
+    /// IDs of the computers we may switch on.
+    pub fn wakeable(&self) -> Vec<String> {
+        self.wake.lock().unwrap().ids()
+    }
+
+    pub fn wake_address(&self, id: &str) -> String {
+        let target = self.wake.lock().unwrap().get(id);
+        target.map(|t| t.address).unwrap_or_default()
+    }
+
+    pub fn set_wake_address(&self, id: &str, address: &str) -> Result<()> {
+        self.wake.lock().unwrap().set_address(id, address)
+    }
+
+    pub fn forget_wake(&self, id: &str) {
+        match self.wake.lock().unwrap().forget(id) {
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(e) => tracing::warn!("wake-up list: {e:#}"),
+        }
+        self.emit("wakeable", self.wakeable());
+    }
+
+    /// Send the wake-up signal to a computer that allowed it.
+    pub async fn wake(&self, id: &str) -> Result<()> {
+        let target = self.wake.lock().unwrap().get(id);
+        wake::wake(&target.context("unknown device")?).await
     }
 
     /// The small always-on-top bar: who is connected, live permission
@@ -2469,6 +2555,7 @@ impl Core {
                     self.emit("recording-asked", None::<u32>);
                 }
             }
+            ControlMessage::WakeInfo { macs } => self.on_wake_info(a, &macs),
             ControlMessage::ProtectView(on) => {
                 tracing::info!("view protected from other captures: {on}");
                 self.blacken_view(on);

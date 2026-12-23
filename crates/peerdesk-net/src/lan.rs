@@ -78,7 +78,7 @@ impl Interface {
     }
 
     /// The address everyone on this network hears, and nobody outside it.
-    fn broadcast(&self) -> Ipv4Addr {
+    pub(crate) fn broadcast(&self) -> Ipv4Addr {
         Ipv4Addr::from(u32::from(self.addr) | !self.mask())
     }
 }

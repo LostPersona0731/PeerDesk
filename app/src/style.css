@@ -274,6 +274,7 @@ button.chip.trust:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(-
 .dlg-icon.tint-purple { color: var(--icon-accent); border-color: color-mix(in srgb, var(--icon-accent) 40%, transparent); }
 
 .section-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+#connect-wake { margin-top: 10px; }
 .section-head h2 { font-size: 16px; }
 .devices { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
 .device {
