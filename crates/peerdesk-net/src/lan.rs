@@ -318,10 +318,10 @@ pub fn private_interfaces() -> Vec<Interface> {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows_networks {
-    use std::net::Ipv4Addr;
+    use std::{net::Ipv4Addr, sync::OnceLock};
 
     use windows::Win32::{
-        Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS},
+        Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS, S_OK},
         NetworkManagement::IpHelper::{
             GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
             GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
@@ -332,28 +332,50 @@ mod windows_networks {
             },
             WinSock::{AF_INET, SOCKADDR_IN},
         },
-        System::Com::{
-            CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
-        },
+        System::Com::{CLSCTX_ALL, CoCreateInstance, CoIncrementMTAUsage},
     };
+    use windows::core::HRESULT;
 
     use super::Interface;
 
+    /// Keeps the process's multithreaded COM apartment in being, for good.
+    ///
+    /// COM is not switched on and off around each question: when the thread
+    /// asking is the only one that switched it on, switching it off takes the
+    /// whole apartment down, and with it the COM objects of every thread
+    /// that was relying on it without having said so (the network library
+    /// watches the interfaces that way). They then crash with an access
+    /// violation. One usage that is never given back keeps it up, and any
+    /// thread may ask.
+    fn keep_com() -> windows::core::Result<()> {
+        static KEPT: OnceLock<HRESULT> = OnceLock::new();
+        // SAFETY: no conditions; the cookie is never used to give it back.
+        KEPT.get_or_init(|| match unsafe { CoIncrementMTAUsage() } {
+            Ok(_) => S_OK,
+            Err(e) => e.code(),
+        })
+        .ok()
+    }
+
     /// IDs, as `{GUID}`, of adapters connected to a private network.
     pub fn private_adapters() -> windows::core::Result<Vec<String>> {
-        // SAFETY: plain COM use; every interface is released before the
-        // matching CoUninitialize.
-        unsafe {
-            CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-            let found = list_private();
-            CoUninitialize();
-            found
-        }
+        keep_com()?;
+        // SAFETY: COM is there for this thread, see `keep_com`.
+        unsafe { list_private() }
+    }
+
+    /// Does this thread still find COM without having switched it on?
+    #[cfg(test)]
+    pub fn com_is_up() -> bool {
+        use windows::Win32::System::Com::{APTTYPE, APTTYPEQUALIFIER, CoGetApartmentType};
+        let (mut kind, mut how) = (APTTYPE::default(), APTTYPEQUALIFIER::default());
+        // SAFETY: both point at values of ours.
+        unsafe { CoGetApartmentType(&mut kind, &mut how).is_ok() }
     }
 
     unsafe fn list_private() -> windows::core::Result<Vec<String>> {
         let mut found = Vec::new();
-        // SAFETY: called with COM initialised on this thread.
+        // SAFETY: called with COM in being (`keep_com`).
         unsafe {
             let manager: INetworkListManager =
                 CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL)?;
@@ -492,6 +514,23 @@ mod tests {
             seen.heard(stranger(), Ipv4Addr::new(192, 168, 2, i), now);
         }
         assert_eq!(seen.list().len(), MAX_DEVICES);
+    }
+
+    /// Asking Windows used to switch COM off again afterwards, under the
+    /// feet of every other thread using it.
+    #[cfg(windows)]
+    #[test]
+    fn asking_windows_leaves_com_up_for_the_other_threads() {
+        std::thread::spawn(|| {
+            let _ = private_interfaces();
+        })
+        .join()
+        .unwrap();
+        // A thread that never switched COM on itself.
+        let up = std::thread::spawn(windows_networks::com_is_up)
+            .join()
+            .unwrap();
+        assert!(up);
     }
 
     #[test]
