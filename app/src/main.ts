@@ -62,6 +62,8 @@ interface Settings {
   hide_wallpaper: boolean;
   /** The one monitor others may see (`ShareMonitor.id`); empty = all. */
   share_monitor: string;
+  /** Devices with unattended access may switch this computer on. */
+  allow_wake: boolean;
   upload_limit_mbps: number;
   downloads_dir: string;
   log_to_file: boolean;
@@ -214,6 +216,8 @@ let netError: NetError | null = null;
 let incognito: string | null = null;
 let session: SessionInfo | null = null;
 let lan: LanDevice[] = [];
+/** Discovery is on, but no network here is marked as private in Windows. */
+let lanBlocked = false;
 /** Recent unpinned devices shown on the home page. */
 const RECENT = 5;
 
@@ -230,6 +234,7 @@ function renderHome() {
     });
     $("#busy-back").hidden = !viewing;
     $("#connect-error").hidden = true;
+    $("#connect-wake").hidden = true;
   }
   $("#greeting").textContent = greeting();
 }
@@ -423,6 +428,32 @@ $("#chip-mode").onclick = () => {
   sw.focus();
 };
 
+// ----- wake on LAN -----
+
+/** Computers that allowed this one to switch them on. */
+let wakeable: string[] = [];
+listen<string[]>("wakeable", ({ payload }) => {
+  wakeable = payload;
+  // Before the settings arrive at start-up: `init` draws them.
+  if (settings) renderDevices();
+});
+
+async function wakeDevice(id: string) {
+  try {
+    await invoke("wake_device", { id });
+    toast(t("wake.sent", { name: nameOf(id) }), 8000);
+  } catch (e) {
+    // How the back end's errors begin (see `wake.rs`).
+    const why = String(e);
+    const key = why.startsWith("wake-up address")
+      ? "wake.outsideFailed"
+      : why.startsWith("no private network")
+        ? "wake.notPrivate"
+        : "wake.failed";
+    toast(t(key), 10000);
+  }
+}
+
 // ----- devices -----
 
 function sortedDevices() {
@@ -439,6 +470,7 @@ function deviceCard(d: Device, local: boolean, saved = true) {
     <div class="dev-text"><strong></strong><small></small></div>
     ${d.unattended ? `<span class="ua-badge ${settings.unattended ? "" : "off"}" title="${t(settings.unattended ? "dev.unattended" : "dev.unattendedButOff")}">${icon("shield", 15)}</span>` : ""}
     ${saved ? `<div class="dev-actions">
+      ${wakeable.includes(d.id) ? `<button class="icon-btn" data-act="wake" title="${t("wake.turnOn")}">${icon("power", 15)}</button>` : ""}
       <button class="icon-btn" data-act="edit" title="${t("dev.edit")}">${icon("pencil", 15)}</button>
       <button class="icon-btn" data-act="remove" title="${t("dev.remove")}">${icon("x", 15)}</button>
       <button class="icon-btn pin ${d.pinned ? "on" : ""}" data-act="pin" title="${t(d.pinned ? "dev.unpin" : "dev.pin")}">${icon("pin", 16)}</button>
@@ -452,6 +484,7 @@ function deviceCard(d: Device, local: boolean, saved = true) {
   el.onclick = (e) => {
     const act = (e.target as HTMLElement).closest<HTMLElement>("[data-act]")?.dataset.act;
     if (act === "pin") setDevice(d.id, { pinned: !d.pinned });
+    else if (act === "wake") void wakeDevice(d.id);
     else if (act === "edit") editDevice(d);
     else if (act === "remove") removeDevice(d.id);
     else connectTo(d.id);
@@ -461,7 +494,8 @@ function deviceCard(d: Device, local: boolean, saved = true) {
 
 function renderDevices() {
   // On the local network: these stand on their own, above the others.
-  $("#lan-section").hidden = lan.length === 0;
+  $("#lan-section").hidden = lan.length === 0 && !lanBlocked;
+  $("#lan-blocked").hidden = !lanBlocked;
   $("#lan-devices").replaceChildren(
     ...lan.map((l) => {
       const known = deviceOf(l.id);
@@ -495,6 +529,12 @@ function renderDevices() {
     side.append(li);
   }
 }
+
+listen<boolean>("lan-blocked", ({ payload }) => {
+  lanBlocked = payload;
+  if (settings) renderDevices();
+});
+$("#lan-settings").onclick = () => void invoke("open_network_settings").catch((e) => toast(String(e)));
 
 listen<LanDevice[]>("lan-devices", ({ payload }) => {
   lan = payload;
@@ -536,9 +576,26 @@ function editDevice(d?: Device) {
   fillUnattended(d?.unattended ?? null);
   input("#d-full").checked = !!d?.full_access;
   syncFullBox();
+  const canWake = !!d && wakeable.includes(d.id);
+  $("#d-wake").hidden = !canWake;
+  input("#d-wake-address").value = "";
+  let address = "";
+  if (canWake)
+    void invoke<string>("wake_address", { id: d.id }).then((a) => (input("#d-wake-address").value = address = a));
   $("#d-save").onclick = async () => {
     const id = input("#d-id").value.trim();
     if (!id) return;
+    const newAddress = input("#d-wake-address").value.trim();
+    if (canWake && newAddress !== address) {
+      try {
+        await invoke("set_wake_address", { id, address: newAddress });
+        address = newAddress;
+      } catch {
+        $("#d-error").textContent = t("wake.badAddress");
+        $("#d-error").hidden = false;
+        return;
+      }
+    }
     const ua = readUnattended();
     // Letting someone in unasked is a big step: say so once.
     if (ua && !d?.unattended) {
@@ -580,10 +637,13 @@ $("#add-device").onclick = () => editDevice();
 
 // ----- unattended access -----
 
+/** Ticked when access without a question is switched on. Copy and paste is one
+ * of them: without it, nothing copied (text or files) reaches the other side. */
+const UA_START = ["control", "clipboard"];
 const uaBoxes = () => [...document.querySelectorAll<HTMLInputElement>("[data-ua]")];
 function fillUnattended(p: Permissions | null) {
   input("#d-ua").checked = !!p;
-  for (const b of uaBoxes()) b.checked = p ? p[b.dataset.ua as keyof Permissions] : b.dataset.ua === "control";
+  for (const b of uaBoxes()) b.checked = p ? p[b.dataset.ua as keyof Permissions] : UA_START.includes(b.dataset.ua!);
   syncUnattendedBox();
 }
 function syncUnattendedBox() {
@@ -663,6 +723,7 @@ async function connect(peer: string) {
   peer = peer.trim();
   const errEl = $("#connect-error");
   errEl.hidden = true;
+  $("#connect-wake").hidden = true;
   if (connecting) {
     // The button reads "Cancel" while waiting.
     invoke("cancel_connect").catch(() => {});
@@ -696,6 +757,9 @@ async function connect(peer: string) {
             ? t("dev.invalidId")
             : t("conn.failed", { e: code }));
       errEl.hidden = false;
+      // Perhaps it is just switched off.
+      $("#connect-wake").hidden = !(code.startsWith("could not connect") && !incognito && wakeable.includes(peer));
+      $("#connect-wake").onclick = () => void wakeDevice(peer);
     }
   } finally {
     connecting = false;
@@ -779,6 +843,8 @@ function fillSettings() {
   input("#s-log").checked = settings.log_to_file;
   input("#s-restricted").checked = settings.restricted;
   input("#s-unattended").checked = settings.unattended;
+  input("#s-wake").checked = settings.allow_wake;
+  void renderWakeProblem();
   input("#s-full").checked = settings.full_access;
   input("#s-tray").checked = settings.close_to_tray;
   input("#s-auto-update").checked = settings.auto_update;
@@ -885,6 +951,24 @@ input("#s-full").onchange = async () => {
   box.disabled = false;
 };
 
+const WAKE_PROBLEMS = {
+  none: "wake.problem.none",
+  wifi: "wake.problem.wifi",
+  card: "wake.problem.card",
+  standby: "wake.problem.standby",
+} as const;
+
+/** Says why this computer would probably not wake, once waking it is allowed. */
+async function renderWakeProblem() {
+  const el = $("#s-wake-problem");
+  const problem = settings.allow_wake
+    ? await invoke<keyof typeof WAKE_PROBLEMS | null>("wake_problem").catch(() => null)
+    : null;
+  // Switched off again while Windows was asked.
+  el.hidden = !problem || !settings.allow_wake;
+  el.textContent = problem ? t(WAKE_PROBLEMS[problem]) : "";
+}
+
 const bindSwitch = (
   sel: string,
   key: "lan_discovery" | "restricted" | "private_mode" | "prefer_gpu" | "audio" | "close_to_tray" | "auto_update" | "log_to_file",
@@ -892,6 +976,10 @@ const bindSwitch = (
   input(sel).onchange = () => saveSettings({ [key]: input(sel).checked });
 };
 bindSwitch("#s-restricted", "restricted");
+input("#s-wake").onchange = async () => {
+  await saveSettings({ allow_wake: input("#s-wake").checked });
+  void renderWakeProblem();
+};
 bindSwitch("#s-lan", "lan_discovery");
 bindSwitch("#s-tray", "close_to_tray");
 bindSwitch("#s-auto-update", "auto_update");
@@ -1462,7 +1550,11 @@ acceptDrops(() => !!session?.granted.file_transfer);
 listen<FileOffer>("file-sending", ({ payload }) => {
   upsert("out", payload.id, { ...offerName(payload), total: payload.total_bytes, note: "file.waiting" });
 });
+listen<string>("file-clip-bad-name", ({ payload }) => toast(t("file.badName", { name: payload }), 8000));
 listen("file-clip-too-many", () => toast(t("file.clipTooMany")));
+listen("file-clip-not-shared", () => toast(t("file.clipNotShared"), 8000));
+listen("file-clip-folders-need-update", () => toast(t("file.clipFoldersNeedUpdate"), 8000));
+listen("file-clip-not-here-yet", () => toast(t("file.clipNotHereYet"), 8000));
 listen("image-clip-too-big", () => toast(t("file.clipPictureTooBig")));
 listen<{ ok: boolean }>("file-clip-recycled", ({ payload }) =>
   toast(t(payload.ok ? "file.clipRecycled" : "file.clipKept"), 8000),
@@ -1601,6 +1693,8 @@ async function init() {
   app = await invoke<AppInfo>("app_info");
   settings = await invoke<Settings>("get_settings");
   lan = await invoke<LanDevice[]>("lan_devices");
+  lanBlocked = await invoke<boolean>("lan_blocked");
+  wakeable = await invoke<string[]>("wakeable");
   loadHistory();
   initHistory({
     nameOf,

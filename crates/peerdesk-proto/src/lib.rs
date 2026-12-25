@@ -193,10 +193,12 @@ pub enum ControlMessage {
     /// The sender copied or cut files: their names and sizes, numbered by the
     /// sender (`seq`, only the latest counts). Only sent to a peer that knows
     /// it, like the three after it (see [`knows_file_clipboard`]). Requires the
-    /// `clipboard` and `file_transfer` permissions. Content only travels once
-    /// somebody pastes.
+    /// `clipboard` permission alone. Content only travels once somebody pastes.
     /// An empty list takes the announcement back. Must fit one control frame:
     /// at most [`MAX_CLIP_FILES`] files and [`MAX_CLIP_MESSAGE`] encoded bytes.
+    /// A name that ends in '/' (size 0) is a folder with nothing in it: only
+    /// for a peer that knows it (see [`knows_empty_folders`]), and never part of
+    /// the offer.
     ClipboardFiles {
         seq: u32,
         cut: bool,
@@ -227,6 +229,12 @@ pub enum ControlMessage {
         width: u32,
         height: u32,
         len: u32,
+    },
+    /// Host → viewer, a device with unattended access only: the addresses of
+    /// my network cards, so that it can switch this computer on later (Wake
+    /// on LAN). Empty = it no longer may: forget them.
+    WakeInfo {
+        macs: Vec<[u8; 6]>,
     },
 }
 
@@ -296,13 +304,14 @@ pub fn knows_cursor(version: &str) -> bool {
 
 /// What this build knows beyond the messages every protocol 9 peer knows: a
 /// number that only grows. 1: the messages for copied files
-/// ([`ControlMessage::ClipboardFiles`] and the three after it).
+/// ([`ControlMessage::ClipboardFiles`] and the three after it). 2: empty
+/// folders among them.
 ///
 /// A release number cannot say this (as it does for [`can_reverse`]): a
 /// build made before the release still carries the number of the last one,
 /// which does not know them, and a release that came out meanwhile would
 /// carry the number written here.
-pub const FEATURES: u32 = 1;
+pub const FEATURES: u32 = 2;
 
 /// The version a hello carries: the release, with [`FEATURES`] as a fourth
 /// number. Older versions read the first three only.
@@ -327,6 +336,14 @@ pub fn features(version: &str) -> u32 {
 /// viewer sends none of these before it got one.
 pub fn knows_file_clipboard(version: &str) -> bool {
     features(version) >= 1
+}
+
+/// Does the peer that sent `version` in its hello take empty folders in a
+/// [`ControlMessage::ClipboardFiles`]? An older one turns down all of it. The
+/// sharing side says so with `cut` in the empty one it greets the viewer with,
+/// which means nothing to an older viewer.
+pub fn knows_empty_folders(version: &str) -> bool {
+    features(version) >= 2
 }
 
 fn at_least(version: &str, wanted: (u32, u32, u32)) -> bool {
@@ -415,6 +432,9 @@ pub fn clean_name(name: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+/// Most network cards in one [`ControlMessage::WakeInfo`] that count.
+pub const MAX_WAKE_MACS: usize = 4;
+
 /// Longest chat message we send or show, in characters.
 pub const MAX_CHAT: usize = 2000;
 
@@ -494,7 +514,8 @@ impl ControlMessage {
             | Self::HostBusy(_)
             | Self::Cursor(_)
             | Self::InputBlocked(_)
-            | Self::ReverseRequest => SentBy::Host,
+            | Self::ReverseRequest
+            | Self::WakeInfo { .. } => SentBy::Host,
             Self::Ping { .. }
             | Self::Pong { .. }
             | Self::Text(_)
@@ -757,7 +778,8 @@ mod tests {
     fn the_hello_says_what_a_build_knows() {
         let hello = hello_version("0.9.3");
         assert_eq!(features(&hello), FEATURES);
-        assert!(knows_file_clipboard(&hello));
+        assert!(knows_file_clipboard(&hello) && knows_empty_folders(&hello));
+        assert!(knows_file_clipboard("0.9.3.1") && !knows_empty_folders("0.9.3.1"));
         // Older versions go by the first three numbers, as before.
         assert!(can_reverse(&hello) && knows_cursor(&hello));
         // A release number alone says nothing, however high.

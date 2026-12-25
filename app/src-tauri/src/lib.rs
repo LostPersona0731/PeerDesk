@@ -1,6 +1,8 @@
 mod admin;
 mod autostart;
 mod autoupdate;
+#[cfg(windows)]
+mod awake;
 mod core;
 mod filesclip;
 mod history;
@@ -173,6 +175,7 @@ async fn save_settings(app: AppHandle, core: State<'_, Arc<Core>>, settings: Set
     if let Some(on) = wallpaper {
         core.set_hide_wallpaper(on);
     }
+    core.sync_wake();
     // Outside the settings lock: the tray and windows work on the main thread.
     if let Some(l) = language {
         i18n::set(&l);
@@ -280,10 +283,14 @@ fn set_unattended(
     id: String,
     permissions: Option<Permissions>,
 ) -> R<Vec<Device>> {
-    let mut s = core.settings.lock().unwrap();
-    s.set_unattended(&id, permissions).map_err(err)?;
-    s.save().map_err(err)?;
-    Ok(s.devices.clone())
+    let devices = {
+        let mut s = core.settings.lock().unwrap();
+        s.set_unattended(&id, permissions).map_err(err)?;
+        s.save().map_err(err)?;
+        s.devices.clone()
+    };
+    core.sync_wake();
+    Ok(devices)
 }
 
 /// Give a device full access, or take it away, at once if it is connected.
@@ -310,7 +317,43 @@ async fn remove_device(core: State<'_, Arc<Core>>, id: String) -> R<Vec<Device>>
     core.check_full_access();
     // Removed from the list = a stranger again in restricted mode.
     core.sync_restricted().await;
+    core.sync_wake();
+    core.forget_wake(&id);
     Ok(devices)
+}
+
+/// IDs of the computers that allowed this one to switch them on (later
+/// changes come as `wakeable` events).
+#[tauri::command]
+fn wakeable(core: State<'_, Arc<Core>>) -> Vec<String> {
+    core.wakeable()
+}
+
+/// What on this computer will probably keep it from being woken: "none",
+/// "wifi", "card" or "standby" (see `wake::Problem`).
+#[tauri::command]
+async fn wake_problem() -> Option<&'static str> {
+    tauri::async_runtime::spawn_blocking(|| peerdesk_net::wake::problem().map(|p| p.as_str()))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Send the wake-up signal. Nothing tells whether the computer heard it.
+#[tauri::command]
+async fn wake_device(core: State<'_, Arc<Core>>, id: String) -> R<()> {
+    core.wake(&id).await.map_err(err)
+}
+
+/// Where a computer is reached from outside its network; may be empty.
+#[tauri::command]
+fn wake_address(core: State<'_, Arc<Core>>, id: String) -> String {
+    core.wake_address(&id)
+}
+
+#[tauri::command]
+fn set_wake_address(core: State<'_, Arc<Core>>, id: String, address: String) -> R<()> {
+    core.set_wake_address(&id, &address).map_err(err)
 }
 
 /// New ID; the old one stops working for good.
@@ -401,6 +444,24 @@ async fn respond_incoming(
 #[tauri::command]
 async fn connect(core: State<'_, Arc<Core>>, peer: String) -> R<SessionInfo> {
     core.inner().connect(peer.trim()).await.map_err(err)
+}
+
+/// Whether local discovery is on but cannot run, because no network is marked
+/// as private in Windows (`lan-blocked` tells changes).
+#[tauri::command]
+fn lan_blocked(core: State<'_, Arc<Core>>) -> bool {
+    core.lan_blocked()
+}
+
+/// Windows' own page about the network in use, where it is made private.
+#[tauri::command]
+fn open_network_settings() -> R<()> {
+    #[cfg(windows)]
+    std::process::Command::new("explorer")
+        .arg("ms-settings:network-status")
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// PeerDesk devices on the local network right now (`lan-devices` tells changes).
@@ -630,6 +691,11 @@ pub fn run() {
             let core = Core::new(app.handle().clone());
             logfile::enable(core.settings.lock().unwrap().log_to_file);
             app.manage(core.clone());
+            #[cfg(windows)]
+            {
+                let core = core.clone();
+                awake::on_resume(move |how| core.resumed(how));
+            }
             // A run that ended while hiding the wallpaper leaves it hidden.
             wallpaper::restore_leftover();
             i18n::set(&core.settings.lock().unwrap().language);
@@ -713,6 +779,13 @@ pub fn run() {
             connect,
             cancel_connect,
             lan_devices,
+            lan_blocked,
+            open_network_settings,
+            wakeable,
+            wake_problem,
+            wake_device,
+            wake_address,
+            set_wake_address,
             request_reverse,
             answer_reverse,
             session_info,

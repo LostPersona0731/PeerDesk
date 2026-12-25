@@ -19,6 +19,8 @@ impl Handle {
     ) -> anyhow::Result<()> {
         Ok(())
     }
+    pub(crate) fn withdraw(&self) {}
+
     pub(crate) fn clear(&self) {}
     pub(crate) fn watch_pictures(&self, _limits: PictureLimits) {}
     pub(crate) fn set_picture(&self, _png: Vec<u8>, _pixels: Pixels) -> anyhow::Result<()> {
@@ -30,6 +32,14 @@ pub(crate) fn read_clipboard_picture(
     _limits: PictureLimits,
 ) -> Result<Option<Picture>, PictureError> {
     Ok(None)
+}
+
+pub(crate) fn holds_files() -> bool {
+    false
+}
+
+pub(crate) fn filled_by_sharer() -> bool {
+    false
 }
 
 pub(crate) fn recycle(_paths: &[PathBuf]) -> anyhow::Result<()> {

@@ -19,13 +19,15 @@ pub(crate) struct Entry {
 }
 
 /// Turn the announced names into the entry list: every folder that appears in a
-/// name gets an entry of its own, before the entries inside it. Files whose
-/// name cannot be shown (too long, or not a plain relative path) are skipped.
+/// name gets an entry of its own, before the entries inside it. A name that ends
+/// in '/' is a folder with nothing in it. Those whose name cannot be shown (too
+/// long, or not a plain relative path) are skipped.
 pub(crate) fn layout(files: &[RemoteFile]) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut dirs: HashSet<String> = HashSet::new();
     for file in files {
-        let Some(name) = backslash_name(&file.name) else {
+        let plain = file.name.strip_suffix('/');
+        let Some(name) = backslash_name(plain.unwrap_or(&file.name)) else {
             tracing::warn!(name = %file.name, "skipping a file whose name cannot go on the clipboard");
             continue;
         };
@@ -39,13 +41,35 @@ pub(crate) fn layout(files: &[RemoteFile]) -> Vec<Entry> {
                 });
             }
         }
-        out.push(Entry {
-            name,
-            size: file.size,
-            is_dir: false,
-        });
+        if plain.is_none() {
+            out.push(Entry {
+                name,
+                size: file.size,
+                is_dir: false,
+            });
+        } else if dirs.insert(name.clone()) {
+            out.push(Entry {
+                name,
+                size: 0,
+                is_dir: true,
+            });
+        }
     }
     out
+}
+
+/// The entries that lie in no folder: what was copied.
+pub(crate) fn tops(entries: &[Entry]) -> impl Iterator<Item = &str> {
+    entries
+        .iter()
+        .map(|e| e.name.as_str())
+        .filter(|n| !n.contains('\\'))
+}
+
+/// Whether a relative name with '/' separators fits on the clipboard. One that
+/// does not is missing from a paste, so the caller asks before it offers.
+pub(crate) fn fits(name: &str) -> bool {
+    backslash_name(name).is_some()
 }
 
 /// The name with '\\' separators, or `None` when it does not fit a descriptor
@@ -102,6 +126,27 @@ mod tests {
                 ("other\\e.txt", 5, false),
             ]
         );
+    }
+
+    #[test]
+    fn a_name_ending_in_a_slash_is_an_empty_folder() {
+        let list = layout(&[
+            file("alone/", 0),
+            file("d/a.txt", 1),
+            file("d/hollow/", 0),
+            file("/", 0),
+            file("x//", 0),
+        ]);
+        assert_eq!(
+            shape(&list),
+            vec![
+                ("alone", 0, true),
+                ("d", 0, true),
+                ("d\\a.txt", 1, false),
+                ("d\\hollow", 0, true),
+            ]
+        );
+        assert_eq!(tops(&list).collect::<Vec<_>>(), ["alone", "d"]);
     }
 
     #[test]

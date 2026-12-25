@@ -12,45 +12,81 @@ pub(crate) fn collect(path: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(
         .with_context(|| format!("{} has no file name", path.display()))?
         .to_string_lossy()
         .into_owned();
-    walk(path, &base, out, usize::MAX)
+    walk(path, &base, out, &mut Vec::new(), usize::MAX).map(drop)
 }
 
-/// Stops early once `out` holds more than `max` files (the caller checks).
-fn walk(path: &Path, name: &str, out: &mut Vec<(String, PathBuf)>, max: usize) -> Result<()> {
+/// Stops early once `out` and `hollow` hold more than `max` (the caller
+/// checks). Folders with nothing in them go into `hollow`, by name. Returns
+/// whether all that is there went into the two: links and special files do not.
+fn walk(
+    path: &Path,
+    name: &str,
+    out: &mut Vec<(String, PathBuf)>,
+    hollow: &mut Vec<String>,
+    max: usize,
+) -> Result<bool> {
     let meta = std::fs::symlink_metadata(path).with_context(|| format!("{}", path.display()))?;
     if meta.is_dir() {
+        let mut whole = true;
         let mut children: Vec<_> = std::fs::read_dir(path)
             .with_context(|| format!("listing {}", path.display()))?
             .collect::<std::io::Result<_>>()?;
         children.sort_by_key(|e| e.file_name());
+        if children.is_empty() {
+            hollow.push(name.to_string());
+        }
         for child in children {
-            if out.len() > max {
+            if out.len() + hollow.len() > max {
                 break;
             }
             let child_name = format!("{name}/{}", child.file_name().to_string_lossy());
-            walk(&child.path(), &child_name, out, max)?;
+            whole &= walk(&child.path(), &child_name, out, hollow, max)?;
         }
+        Ok(whole)
     } else if meta.is_file() {
         out.push((name.to_string(), path.to_path_buf()));
+        Ok(true)
+    } else {
+        // Symlinks and special files are skipped on purpose.
+        Ok(false)
     }
-    // Symlinks and special files are skipped on purpose.
-    Ok(())
 }
 
 /// What [`list_limited`] found.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Listing {
-    /// Every file, as `prepare` would offer it.
-    Files(Vec<crate::Entry>),
-    /// More files than the limit; the walk stopped early.
+    /// Every file, as `prepare` would offer it, and the names of the folders
+    /// with nothing in them, which an offer cannot carry.
+    Files(Vec<crate::Entry>, Vec<String>),
+    /// More files and empty folders than the limit; the walk stopped early.
     TooMany,
 }
 
 /// The files under `paths` with the relative names and sizes `prepare` would
 /// put in an offer, without hashing anything. Gives up as soon as there are
-/// more than `max` files, so copying a whole drive does not walk it.
+/// more than `max` files and empty folders, so copying a whole drive does not walk it.
 pub fn list_limited(paths: &[PathBuf], max: usize) -> Result<Listing> {
+    list(paths, max).map(|(listing, _)| listing)
+}
+
+/// Whether `paths` hold exactly `entries` and the empty folders `hollow` now:
+/// nothing added, gone or of another size since they were listed, and nothing
+/// a listing leaves out. To be asked before the originals of files that were
+/// sent are taken away.
+pub fn still_exactly(
+    paths: &[PathBuf],
+    entries: &[crate::Entry],
+    hollow: &[String],
+) -> Result<bool> {
+    let (listing, whole) = list(paths, entries.len() + hollow.len())?;
+    Ok(whole && matches!(listing, Listing::Files(f, h) if f == entries && h == hollow))
+}
+
+/// The files, and whether they are all that is there (see [`walk`]).
+fn list(paths: &[PathBuf], max: usize) -> Result<(Listing, bool)> {
     let mut files = Vec::new();
+    let mut hollow = Vec::new();
+    let mut whole = true;
     for path in paths {
         let path =
             std::path::absolute(path).with_context(|| format!("resolving {}", path.display()))?;
@@ -59,9 +95,9 @@ pub fn list_limited(paths: &[PathBuf], max: usize) -> Result<Listing> {
             .with_context(|| format!("{} has no file name", path.display()))?
             .to_string_lossy()
             .into_owned();
-        walk(&path, &base, &mut files, max)?;
-        if files.len() > max {
-            return Ok(Listing::TooMany);
+        whole &= walk(&path, &base, &mut files, &mut hollow, max)?;
+        if files.len() + hollow.len() > max {
+            return Ok((Listing::TooMany, whole));
         }
     }
     let mut entries = Vec::with_capacity(files.len());
@@ -71,7 +107,7 @@ pub fn list_limited(paths: &[PathBuf], max: usize) -> Result<Listing> {
             .len();
         entries.push(crate::Entry { name, size });
     }
-    Ok(Listing::Files(entries))
+    Ok((Listing::Files(entries, hollow), whole))
 }
 
 const RESERVED: &[&str] = &[
@@ -86,10 +122,49 @@ const MAX_PARTS: usize = 32;
 const MAX_NAME_CHARS: usize = 1024;
 
 /// Zero-width and direction-control characters. They are invisible, so with
-/// U+202E "x\u{202E}fdp.exe" reads as "xexe.pdf" in a file list.
+/// U+202E "x\u{202E}fdp.exe" reads as "xexe.pdf" in a file list. The two
+/// joiners, U+200C and U+200D, are not among them: Persian, Hindi and many
+/// emoji are written with them, and they do not change the order of a name.
 fn is_hidden_mark(c: char) -> bool {
     matches!(c,
-        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+        '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// A file cannot be offered because the other side would not save it under
+/// its name (see [`sanitize_relative`]): too long, or a character in it that
+/// is hidden or that Windows does not allow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadName(
+    /// The file's own name, fit to be shown (see [`shown`]).
+    pub String,
+);
+
+impl std::fmt::Display for BadName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "bad file name: {}", self.0)
+    }
+}
+
+impl std::error::Error for BadName {}
+
+/// The last part of a relative name, fit to be shown: not endless, and with
+/// what is hidden in it made visible.
+pub fn shown(name: &str) -> String {
+    const MAX: usize = 80;
+    let last = name.rsplit('/').next().unwrap_or(name);
+    let mut out: String = last
+        .chars()
+        .take(MAX)
+        .map(|c| match is_hidden_mark(c) || c.is_control() {
+            true => '\u{FFFD}',
+            false => c,
+        })
+        .collect();
+    if last.chars().count() > MAX {
+        out.push('…');
+    }
+    out
 }
 
 /// Turn an untrusted `/`-separated name into a safe relative path, or `None`.
@@ -161,9 +236,10 @@ mod tests {
             collect(p, &mut collected).unwrap();
         }
         let names: Vec<_> = collected.iter().map(|(n, _)| n.clone()).collect();
-        let Listing::Files(files) = list_limited(&paths, 10).unwrap() else {
+        let Listing::Files(files, hollow) = list_limited(&paths, 10).unwrap() else {
             panic!("expected files");
         };
+        assert!(hollow.is_empty());
         assert_eq!(
             files.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
             names
@@ -175,9 +251,25 @@ mod tests {
         // Exactly at the limit is fine, one more is too many.
         assert!(matches!(
             list_limited(&paths, 3).unwrap(),
-            Listing::Files(_)
+            Listing::Files(..)
         ));
         assert_eq!(list_limited(&paths, 2).unwrap(), Listing::TooMany);
+        // Empty folders are named, and count too.
+        std::fs::create_dir_all(dir.join("t/z/hollow")).unwrap();
+        std::fs::create_dir(dir.join("alone")).unwrap();
+        let more = [paths.clone(), vec![dir.join("alone")]].concat();
+        let Listing::Files(files, hollow) = list_limited(&more, 5).unwrap() else {
+            panic!("expected files");
+        };
+        assert_eq!(files.len(), 3);
+        assert_eq!(hollow, ["t/z/hollow", "alone"]);
+        assert_eq!(list_limited(&more, 4).unwrap(), Listing::TooMany);
+        // An empty file is a file.
+        std::fs::write(dir.join("zero.txt"), b"").unwrap();
+        let Listing::Files(files, _) = list_limited(&[dir.join("zero.txt")], 5).unwrap() else {
+            panic!("expected files");
+        };
+        assert_eq!((files[0].name.as_str(), files[0].size), ("zero.txt", 0));
         // A path that is gone is an error, not an empty list.
         assert!(list_limited(&[dir.join("missing")], 10).is_err());
         let _ = std::fs::remove_dir_all(&dir);
@@ -210,6 +302,8 @@ mod tests {
         for bad in [
             "x\u{202E}fdp.exe",
             "a/b\u{200B}c",
+            "\u{200E}a",
+            "a\u{200F}b",
             "\u{FEFF}a",
             "a\u{2066}b",
             "CONIN$",
@@ -241,6 +335,61 @@ mod tests {
             Some(PathBuf::from("fotoğraflar").join("2026").join("şubat.jpg"))
         );
         assert_eq!(sanitize_relative("console.log"), Some("console.log".into()));
+        // Persian with a zero-width non-joiner, an emoji held by joiners.
+        for name in [
+            "نامه\u{200C}ها.pdf",
+            "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}.png",
+        ] {
+            assert_eq!(sanitize_relative(name), Some(name.into()));
+        }
+    }
+
+    #[test]
+    fn a_refused_name_is_shown_with_what_is_hidden_in_it() {
+        assert_eq!(shown("a/b/x\u{202E}fdp.exe"), "x\u{FFFD}fdp.exe");
+        assert_eq!(shown("tab\there"), "tab\u{FFFD}here");
+        let long = shown(&"ş".repeat(300));
+        assert_eq!(long.chars().count(), 81);
+        assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn originals_that_changed_or_were_not_sent_whole_are_noticed() {
+        let dir = std::env::temp_dir().join(format!("pd-same-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("t/sub")).unwrap();
+        std::fs::write(dir.join("t/sub/a.txt"), b"a").unwrap();
+        std::fs::write(dir.join("one.bin"), b"12345").unwrap();
+        let paths = vec![dir.join("t"), dir.join("one.bin")];
+        let Listing::Files(sent, _) = list_limited(&paths, 10).unwrap() else {
+            panic!("expected files");
+        };
+        assert!(still_exactly(&paths, &sent, &[]).unwrap());
+
+        // A file added to a folder since then, or one that grew.
+        std::fs::write(dir.join("t/new.txt"), b"n").unwrap();
+        assert!(!still_exactly(&paths, &sent, &[]).unwrap());
+        std::fs::remove_file(dir.join("t/new.txt")).unwrap();
+        std::fs::write(dir.join("one.bin"), b"123456").unwrap();
+        assert!(!still_exactly(&paths, &sent, &[]).unwrap());
+        std::fs::write(dir.join("one.bin"), b"54321").unwrap();
+        assert!(still_exactly(&paths, &sent, &[]).unwrap());
+
+        // An empty folder that was not announced, inside or by itself.
+        std::fs::create_dir(dir.join("t/empty")).unwrap();
+        assert!(!still_exactly(&paths, &sent, &[]).unwrap());
+        assert!(still_exactly(&paths, &sent, &["t/empty".into()]).unwrap());
+        std::fs::remove_dir(dir.join("t/empty")).unwrap();
+        assert!(!still_exactly(&paths, &sent, &["t/empty".into()]).unwrap());
+        std::fs::create_dir(dir.join("alone")).unwrap();
+        let more = [paths.clone(), vec![dir.join("alone")]].concat();
+        assert!(!still_exactly(&more, &sent, &[]).unwrap());
+        assert!(still_exactly(&more, &sent, &["alone".into()]).unwrap());
+
+        // One that is gone is an error, not a yes.
+        std::fs::remove_file(dir.join("one.bin")).unwrap();
+        assert!(still_exactly(&paths, &sent, &[]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicIsize, Ordering},
         mpsc,
     },
@@ -33,8 +33,9 @@ use windows::{
         },
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-            HWND_MESSAGE, MSG, PostMessageW, PostQuitMessage, RegisterClassW, TranslateMessage,
-            WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLIPBOARDUPDATE, WNDCLASSW,
+            HWND_MESSAGE, KillTimer, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SetTimer,
+            TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLIPBOARDUPDATE, WM_TIMER,
+            WNDCLASSW,
         },
     },
     core::{HRESULT, Interface, PCWSTR, w},
@@ -42,7 +43,7 @@ use windows::{
 
 use super::{
     offer::{self, OfferShared},
-    picture, watch,
+    picture, sharer, watch,
 };
 use crate::{Events, PictureLimits, Pixels, RemoteFile};
 
@@ -58,6 +59,9 @@ enum Command {
         files: Vec<RemoteFile>,
         cut: bool,
         reply: mpsc::Sender<Result<()>>,
+    },
+    Withdraw {
+        reply: mpsc::Sender<()>,
     },
     Clear {
         reply: mpsc::Sender<()>,
@@ -130,6 +134,13 @@ impl Handle {
             .map_err(|_| anyhow!("the clipboard thread did not answer"))?
     }
 
+    pub(crate) fn withdraw(&self) {
+        let (reply, answer) = mpsc::channel();
+        if self.send(Command::Withdraw { reply }).is_ok() {
+            let _ = answer.recv_timeout(REPLY_TIMEOUT);
+        }
+    }
+
     pub(crate) fn clear(&self) {
         let (reply, answer) = mpsc::channel();
         if self.send(Command::Clear { reply }).is_ok() {
@@ -176,7 +187,14 @@ impl Drop for Handle {
 struct Current {
     object: IDataObject,
     offer: Arc<OfferShared>,
+    /// What lies at the top of it: the files and folders the peer copied.
+    names: Vec<String>,
+    /// How often it may still be put back after [`State::put_back`].
+    put_backs: Cell<u32>,
 }
+
+/// Enough for a program that writes twice, too few for an endless fight.
+const PUT_BACKS: u32 = 5;
 
 /// State of the clipboard thread, reached from the window procedure.
 struct State {
@@ -184,11 +202,30 @@ struct State {
     events: Arc<dyn Events>,
     shared: Arc<Shared>,
     current: RefCell<Option<Current>>,
+    /// Earlier offers a paste still takes content from.
+    retired: RefCell<Vec<Weak<OfferShared>>>,
     /// The clipboard change that was last looked at, so one copy is reported once.
     last_sequence: Cell<u32>,
+    /// Looks still to come at a change that could not be read, because another
+    /// program had the clipboard open.
+    looks_left: Cell<u32>,
     /// Set once pictures are to be reported.
     pictures: Cell<Option<PictureLimits>>,
 }
+
+enum PutBack {
+    Done,
+    /// The clipboard was busy.
+    Later,
+    /// Something else was copied, or it was put back too often.
+    No,
+}
+
+/// The timer for looking again at a clipboard that was busy.
+const LOOK_AGAIN: usize = 1;
+const LOOK_AGAIN_MS: u32 = 250;
+/// About five seconds of looking.
+const LOOKS: u32 = 20;
 
 thread_local! {
     static STATE: RefCell<Option<Rc<State>>> = const { RefCell::new(None) };
@@ -250,9 +287,11 @@ fn run(events: Arc<dyn Events>, shared: Arc<Shared>, ready: mpsc::Sender<Result<
         events,
         shared,
         current: RefCell::new(None),
+        retired: RefCell::new(Vec::new()),
         // Whatever is on the clipboard right now was not copied while we watched.
         // SAFETY: plain Win32 call.
         last_sequence: Cell::new(unsafe { GetClipboardSequenceNumber() }),
+        looks_left: Cell::new(0),
         pictures: Cell::new(None),
     });
     STATE.with(|s| *s.borrow_mut() = Some(Rc::clone(&state)));
@@ -324,7 +363,11 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     let handled = match msg {
-        WM_CLIPBOARDUPDATE => state().map(|s| s.on_clipboard_update()),
+        WM_CLIPBOARDUPDATE => state().map(|s| {
+            s.looks_left.set(LOOKS);
+            s.on_clipboard_update();
+        }),
+        WM_TIMER if wparam.0 == LOOK_AGAIN => state().map(|s| s.on_clipboard_update()),
         WM_APP => state().map(|s| s.run_commands()),
         _ => None,
     };
@@ -375,22 +418,85 @@ impl State {
         }
     }
 
+    /// Look again a little later, for as long as looks are left.
+    #[allow(unsafe_code)]
+    fn look_again(&self) {
+        let left = self.looks_left.get();
+        if left == 0 {
+            tracing::warn!("the clipboard stayed busy; this copy is not shared");
+            return;
+        }
+        self.looks_left.set(left - 1);
+        // SAFETY: our own window, on its own thread; the timer ends with it.
+        unsafe { SetTimer(Some(self.hwnd), LOOK_AGAIN, LOOK_AGAIN_MS, None) };
+    }
+
+    /// Another program that shares the clipboard took the place of our files. If
+    /// it did so with the same copy (as files of its own, or as their path), ours
+    /// go back: they are the ones that can be pasted here.
+    fn put_back(&self, object: &IDataObject) -> PutBack {
+        let (names, left) = match self.current.borrow().as_ref() {
+            Some(c) if c.object == *object => (c.names.clone(), c.put_backs.get()),
+            _ => return PutBack::No,
+        };
+        if left == 0 {
+            return PutBack::No;
+        }
+        if !watch::holds_files() {
+            match watch::read_text(self.hwnd) {
+                Ok(Some(text)) if names.iter().any(|n| text.contains(n.as_str())) => {}
+                Ok(_) => return PutBack::No,
+                Err(()) => return PutBack::Later,
+            }
+        }
+        if let Err(e) = set_clipboard(Some(object)) {
+            tracing::debug!("cannot put the peer's files back: {e}");
+            return PutBack::Later;
+        }
+        if let Some(c) = self.current.borrow().as_ref() {
+            c.put_backs.set(left - 1);
+            c.offer.placed();
+        }
+        tracing::info!("another program replaced the peer's files on the clipboard; put back");
+        PutBack::Done
+    }
+
     fn check_clipboard(&self) {
-        {
-            let mut current = self.current.borrow_mut();
-            if let Some(ours) = current.as_ref() {
-                if is_current(&ours.object) {
-                    return;
+        // One look per timer; `look_again` sets the next.
+        // SAFETY: plain Win32 call on our own window.
+        #[allow(unsafe_code)]
+        let _ = unsafe { KillTimer(Some(self.hwnd), LOOK_AGAIN) };
+        // Asked without holding the borrow: these are COM calls, and other
+        // messages may be handled in between.
+        let object = self.current.borrow().as_ref().map(|c| c.object.clone());
+        if let Some(object) = object {
+            if is_current(&object) {
+                return;
+            }
+            if sharer::filled_by_sharer() {
+                match self.put_back(&object) {
+                    PutBack::Done => return,
+                    PutBack::Later if self.looks_left.get() > 0 => return self.look_again(),
+                    PutBack::Later | PutBack::No => {}
                 }
-                // Somebody else copied something; our files are no longer on the clipboard.
-                // Pastes already under way keep their object.
-                *current = None;
+            }
+            // Somebody else copied something; our files are no longer on the clipboard.
+            let gone = self.current.borrow_mut().take_if(|c| c.object == object);
+            if let Some(gone) = gone {
+                self.retire(&gone);
             }
         }
         // SAFETY: plain Win32 call.
         #[allow(unsafe_code)]
         let sequence = unsafe { GetClipboardSequenceNumber() };
         if sequence == self.last_sequence.get() {
+            return;
+        }
+        // Nobody copied this here: the peer may well have, and it would get its own
+        // files back as if they were ours.
+        if sharer::filled_by_sharer() {
+            self.last_sequence.set(sequence);
+            tracing::debug!("another program's shared clipboard is not sent on");
             return;
         }
         match watch::read_copied(self.hwnd) {
@@ -403,8 +509,8 @@ impl State {
                 self.events.replaced();
                 self.check_picture();
             }
-            // Not looked at: the next change will be.
-            watch::Read::Busy => {}
+            // Clipboard managers and the like open it at every change too.
+            watch::Read::Busy => self.look_again(),
         }
     }
 
@@ -420,6 +526,10 @@ impl State {
                     reply,
                 } => {
                     let _ = reply.send(self.offer(id, files, cut));
+                }
+                Command::Withdraw { reply } => {
+                    self.withdraw_current();
+                    let _ = reply.send(());
                 }
                 Command::Clear { reply } => {
                     self.clear_current();
@@ -459,7 +569,7 @@ impl State {
 
     /// Put a picture on the clipboard in place of whatever is there.
     fn set_picture(&self, png: &[u8], pixels: &Pixels) -> Result<()> {
-        self.clear_current();
+        self.withdraw_current();
         let result = picture::write_picture(self.hwnd, png, pixels);
         // Our own change, not a copy by somebody else.
         // SAFETY: plain Win32 call.
@@ -473,12 +583,18 @@ impl State {
     fn offer(&self, id: u64, files: Vec<RemoteFile>, cut: bool) -> Result<()> {
         let old = self.current.borrow_mut().take();
         if let Some(old) = &old {
-            old.offer.cancel();
+            self.retire(old);
         }
         let put =
             offer::create(id, &files, cut, Arc::clone(&self.events)).and_then(|(object, offer)| {
                 set_clipboard(Some(&object)).context("cannot put the files on the clipboard")?;
-                Ok(Current { object, offer })
+                let names = offer.tops().map(str::to_owned).collect();
+                Ok(Current {
+                    object,
+                    offer,
+                    names,
+                    put_backs: Cell::new(PUT_BACKS),
+                })
             });
         match put {
             Ok(current) => {
@@ -486,7 +602,7 @@ impl State {
                 Ok(())
             }
             Err(e) => {
-                // The old files are cancelled, so do not leave them sitting there.
+                // The old files are not offered any more, so do not leave them sitting there.
                 if old.as_ref().is_some_and(|old| is_current(&old.object)) {
                     let _ = set_clipboard(None);
                     // Our own change, not a replacement by somebody else.
@@ -500,21 +616,42 @@ impl State {
         }
     }
 
-    /// Take our files off the clipboard if they are still there, and make pastes
-    /// that wait for their content fail.
-    fn clear_current(&self) {
-        let current = self.current.borrow_mut().take();
-        if let Some(current) = current {
-            if is_current(&current.object) {
-                let _ = set_clipboard(None);
-                // Our own change: not a replacement somebody else made.
-                // SAFETY: plain Win32 call.
-                #[allow(unsafe_code)]
-                self.last_sequence
-                    .set(unsafe { GetClipboardSequenceNumber() });
-            }
-            current.offer.cancel();
+    /// Something newer took the place of `offer`: a paste under way goes on, and
+    /// is remembered for [`Self::clear_current`].
+    fn retire(&self, old: &Current) {
+        let mut retired = self.retired.borrow_mut();
+        retired.retain(|r| r.strong_count() > 0);
+        if old.offer.retire() {
+            retired.push(Arc::downgrade(&old.offer));
         }
+    }
+
+    /// Take our files off the clipboard if they are still there, and make every
+    /// paste that waits for content fail, of earlier offers too.
+    fn clear_current(&self) {
+        let retired = self.retired.take();
+        for offer in retired.iter().filter_map(Weak::upgrade) {
+            offer.cancel();
+        }
+        if let Some(offer) = self.withdraw_current() {
+            offer.cancel();
+        }
+    }
+
+    /// Take our files off the clipboard if they are still there. A paste under
+    /// way goes on.
+    fn withdraw_current(&self) -> Option<Arc<OfferShared>> {
+        let current = self.current.borrow_mut().take()?;
+        self.retire(&current);
+        if is_current(&current.object) {
+            let _ = set_clipboard(None);
+            // Our own change: not a replacement somebody else made.
+            // SAFETY: plain Win32 call.
+            #[allow(unsafe_code)]
+            self.last_sequence
+                .set(unsafe { GetClipboardSequenceNumber() });
+        }
+        Some(current.offer)
     }
 }
 
@@ -646,6 +783,249 @@ mod tests {
         assert!(!descriptor_on_clipboard());
     }
 
+    /// A clipboard manager that keeps the clipboard open right after a copy
+    /// must not make the copy go unnoticed.
+    #[test]
+    #[ignore = "uses the real clipboard"]
+    fn real_clipboard_copy_is_seen_after_another_program_held_the_clipboard() {
+        let _turn = lock_clipboard();
+        let events = Arc::new(FakeEvents::default());
+        let _clip = ClipFiles::start(events.clone()).unwrap();
+        let path = std::path::PathBuf::from("C:\\copied while busy.txt");
+        assert!(!crate::holds_files());
+        put_files(&path);
+        assert!(crate::holds_files());
+        // SAFETY: opened and closed on this thread.
+        #[allow(unsafe_code)]
+        unsafe {
+            while OpenClipboard(None).is_err() {}
+            thread::sleep(Duration::from_millis(900));
+            CloseClipboard().unwrap();
+        }
+        assert!(wait_for(|| !events.copied.lock().unwrap().is_empty()));
+        settle();
+        let copied = events.copied.lock().unwrap();
+        assert_eq!(copied.len(), 1, "reported once");
+        assert_eq!(copied[0].paths, [path]);
+    }
+
+    /// Not a test by itself: run under the name of a clipboard sharer by
+    /// [`as_sharer`], it puts files or text on the clipboard like one.
+    #[test]
+    #[ignore = "helper of the tests below"]
+    fn sharer_process() {
+        use windows::Win32::UI::WindowsAndMessaging::{PM_REMOVE, PeekMessageW};
+        let (Ok(what), Ok(value)) = (
+            std::env::var("PEERDESK_TEST_SHARER"),
+            std::env::var("PEERDESK_TEST_VALUE"),
+        ) else {
+            return;
+        };
+        // A window of its own, so that the clipboard has an owner to ask about.
+        // SAFETY: test only; the window lives as long as the process.
+        #[allow(unsafe_code)]
+        unsafe {
+            OleInitialize(None).unwrap();
+            let window = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            if what == "files" {
+                put_files_as(Some(window), std::path::Path::new(&value));
+            } else {
+                put_text_as(Some(window), &value);
+            }
+            for _ in 0..200 {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    /// Fill the clipboard as another clipboard-sharing program would, and let it
+    /// live on for a moment.
+    fn as_sharer(dir: &TempDir, what: &str, value: &str) -> std::process::Child {
+        let exe = dir.path().join("MouseWithoutBordersHelper.exe");
+        if !exe.exists() {
+            std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        }
+        std::process::Command::new(exe)
+            .args(["sharer_process", "--ignored"])
+            .env("PEERDESK_TEST_SHARER", what)
+            .env("PEERDESK_TEST_VALUE", value)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    /// Not a test by itself: run under the name of some program by [`paste_as`],
+    /// it pastes what is on the clipboard and writes down what it got.
+    #[test]
+    #[ignore = "helper of the tests below"]
+    #[allow(unsafe_code)]
+    fn paster_process() {
+        use windows::Win32::{
+            System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard},
+            System::Ole::CF_HDROP,
+            UI::Shell::{DragQueryFileW, HDROP},
+        };
+        let (Ok(how), Ok(out)) = (
+            std::env::var("PEERDESK_TEST_PASTE"),
+            std::env::var("PEERDESK_TEST_VALUE"),
+        ) else {
+            return;
+        };
+        // SAFETY: test only; everything opened is closed again below.
+        let got: Vec<String> = unsafe {
+            OleInitialize(None).unwrap();
+            let paths = |handle| {
+                let drop = HDROP(handle);
+                let count = DragQueryFileW(drop, u32::MAX, None);
+                (0..count)
+                    .map(|i| {
+                        let mut name = [0u16; 512];
+                        let len = DragQueryFileW(drop, i, Some(&mut name));
+                        String::from_utf16_lossy(&name[..len as usize])
+                    })
+                    .collect()
+            };
+            if how == "raw" {
+                let window = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    PCWSTR::null(),
+                    WINDOW_STYLE(0),
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(HWND_MESSAGE),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+                OpenClipboard(Some(window)).unwrap();
+                let got = GetClipboardData(u32::from(CF_HDROP.0));
+                let got = got.map_or(Vec::new(), |h| paths(h.0));
+                CloseClipboard().unwrap();
+                got
+            } else {
+                let data = OleGetClipboard().unwrap();
+                match testpaste::get_bytes(&data, CF_HDROP.0) {
+                    Ok(mut bytes) => paths(bytes.as_mut_ptr().cast()),
+                    Err(_) => Vec::new(),
+                }
+            }
+        };
+        std::fs::write(out, got.join("\n")).unwrap();
+    }
+
+    /// The paths a program called `name` gets when it pastes.
+    fn paste_as(tool: &TempDir, name: &str, how: &str) -> Vec<String> {
+        let exe = tool.path().join(name);
+        if !exe.exists() {
+            std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        }
+        let out = tool.path().join("got.txt");
+        let _ = std::fs::remove_file(&out);
+        let status = std::process::Command::new(exe)
+            .args(["paster_process", "--ignored"])
+            .env("PEERDESK_TEST_PASTE", how)
+            .env("PEERDESK_TEST_VALUE", &out)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{name} {how}");
+        let got = std::fs::read_to_string(&out).unwrap();
+        got.lines().map(str::to_owned).collect()
+    }
+
+    /// Programs that only take files with a path get them, and only they do:
+    /// nothing is fetched for one that merely looks.
+    #[test]
+    #[ignore = "uses the real clipboard"]
+    fn real_clipboard_programs_get_paths_when_they_paste() {
+        let _turn = lock_clipboard();
+        let dir = folder_with_files();
+        let tool = TempDir::new();
+        let events = Arc::new(FakeEvents::with_folder(dir.path()));
+        let clip = ClipFiles::start(events.clone()).unwrap();
+        clip.offer(41, remote_files(), false).unwrap();
+        thread::sleep(Duration::from_millis(1000));
+        for name in ["explorer.exe", "PowerToys.MouseWithoutBorders.exe"] {
+            for how in ["raw", "ole"] {
+                assert!(paste_as(&tool, name, how).is_empty(), "{name} {how}");
+            }
+        }
+        assert_eq!(events.fetch_count(), 0);
+        let expected: Vec<String> = ["one.txt", "two.bin", "folder"]
+            .iter()
+            .map(|n| dir.path().join(n).to_string_lossy().into_owned())
+            .collect();
+        for how in ["raw", "ole"] {
+            assert_eq!(paste_as(&tool, "chat.exe", how), expected, "{how}");
+        }
+        assert_eq!(events.fetch_count(), 1);
+        // Our own files are never taken for a copy made here.
+        assert!(!crate::holds_files());
+        assert!(events.copied.lock().unwrap().is_empty());
+        assert_eq!(events.replaced.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // Explorer still takes them its own way.
+        assert_eq!(paste_like_explorer(false).0[0].1, b"one");
+    }
+
+    /// Mouse without Borders between the same two computers hands over the same
+    /// copy: the peer's files stay on the clipboard, and nothing goes back to it.
+    #[test]
+    #[ignore = "uses the real clipboard"]
+    fn real_clipboard_another_sharer_does_not_take_the_place_of_the_files() {
+        let _turn = lock_clipboard();
+        let dir = folder_with_files();
+        let tool = TempDir::new();
+        let events = Arc::new(FakeEvents::with_folder(dir.path()));
+        let clip = ClipFiles::start(events.clone()).unwrap();
+        // Before the peer's files are announced: not a copy made here.
+        let mut other = as_sharer(&tool, "files", "C:\\one.txt");
+        assert!(wait_for(crate::filled_by_sharer));
+        settle();
+        assert!(events.copied.lock().unwrap().is_empty());
+        other.wait().unwrap();
+        // Over the files: as files, and as the path of one.
+        clip.offer(31, remote_files(), false).unwrap();
+        for what in ["files", "text"] {
+            let mut other = as_sharer(&tool, what, "C:\\Users\\me\\Desktop\\one.txt");
+            thread::sleep(Duration::from_millis(1200));
+            assert!(descriptor_on_clipboard(), "put back after {what}");
+            assert!(!crate::holds_files());
+            other.wait().unwrap();
+        }
+        let (files, _) = paste_like_explorer(false);
+        assert_eq!(files[0].1, b"one");
+        assert!(events.copied.lock().unwrap().is_empty());
+        assert_eq!(events.replaced.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // A text of its own is newer than the files.
+        let mut other = as_sharer(&tool, "text", "something else");
+        assert!(wait_for(|| !descriptor_on_clipboard()));
+        settle();
+        assert!(!descriptor_on_clipboard());
+        other.wait().unwrap();
+    }
+
     #[test]
     #[ignore = "uses the real clipboard"]
     fn real_clipboard_reports_when_something_else_replaces_our_files() {
@@ -739,6 +1119,52 @@ mod tests {
     };
 
     use crate::{Picture, PictureLimits, Pixels, decode_png};
+
+    /// Put `path` on the clipboard as copied, like another program would.
+    fn put_files(path: &std::path::Path) {
+        put_files_as(None, path);
+    }
+
+    fn put_text_as(owner: Option<HWND>, text: &str) {
+        let bytes: Vec<u8> = text
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        put_bytes_as(owner, u32::from(CF_UNICODETEXT.0), &bytes);
+    }
+
+    fn put_files_as(owner: Option<HWND>, path: &std::path::Path) {
+        use windows::Win32::System::Ole::CF_HDROP;
+        // DROPFILES: where the names start, a point, a flag, "names are UTF-16".
+        let mut drop = Vec::new();
+        for field in [20u32, 0, 0, 0, 1] {
+            drop.extend(field.to_le_bytes());
+        }
+        let names = path.to_string_lossy();
+        drop.extend(
+            names
+                .encode_utf16()
+                .chain([0, 0])
+                .flat_map(u16::to_le_bytes),
+        );
+        put_bytes_as(owner, u32::from(CF_HDROP.0), &drop);
+    }
+
+    #[allow(unsafe_code)]
+    fn put_bytes_as(owner: Option<HWND>, format: u32, bytes: &[u8]) {
+        // SAFETY: the block is as long as the bytes copied into it; the clipboard is
+        // opened and closed here and owns the block once set.
+        unsafe {
+            let handle = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).unwrap();
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), GlobalLock(handle).cast(), bytes.len());
+            let _ = GlobalUnlock(handle);
+            assert!(wait_for(|| OpenClipboard(owner).is_ok()));
+            EmptyClipboard().unwrap();
+            SetClipboardData(format, Some(HANDLE(handle.0))).unwrap();
+            CloseClipboard().unwrap();
+        }
+    }
 
     const LIMITS: PictureLimits = PictureLimits {
         max_png_bytes: 1 << 20,

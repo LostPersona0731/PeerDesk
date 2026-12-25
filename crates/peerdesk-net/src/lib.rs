@@ -22,6 +22,7 @@ pub mod identity;
 pub mod lan;
 pub mod security;
 mod session;
+pub mod wake;
 
 use std::{
     collections::HashMap,

@@ -111,6 +111,7 @@
               </div>
               <p class="wait" id="connect-wait" hidden data-i18n="home.waiting"></p>
               <p class="error" id="connect-error" hidden></p>
+              <button class="ghost small" id="connect-wake" hidden><i data-icon="power" data-size="14"></i><span data-i18n="wake.turnOn"></span></button>
               <div class="chips">
                 <button type="button" class="chip" id="chip-status"><i data-icon="globe" data-size="16"></i><span data-i18n="net.starting"></span></button>
                 <button type="button" class="chip trust" id="chip-e2e" data-i18n-title="home.whatIsIt"><i data-icon="shield" data-size="16"></i><span data-i18n="e2e.title"></span></button>
@@ -124,6 +125,10 @@
                 <h2 data-i18n="home.lan"></h2>
               </div>
               <div class="devices" id="lan-devices"></div>
+              <div class="lan-blocked" id="lan-blocked" hidden>
+                <p class="empty" data-i18n="home.lanBlocked"></p>
+                <button class="ghost small" id="lan-settings" data-i18n="home.lanSettings"></button>
+              </div>
             </div>
 
             <div class="no-ghost">
@@ -241,6 +246,10 @@
             <div class="set-row">
               <div class="set-text"><strong data-i18n="set.unattendedSwitch"></strong><p data-i18n="set.unattendedHint"></p></div>
               <label class="switch"><input type="checkbox" id="s-unattended" /><span></span></label>
+            </div>
+            <div class="set-row">
+              <div class="set-text"><strong data-i18n="set.allowWake"></strong><p data-i18n="set.allowWakeHint"></p><p class="set-warn" id="s-wake-problem" hidden></p></div>
+              <label class="switch"><input type="checkbox" id="s-wake" /><span></span></label>
             </div>
             <div class="set-row column">
               <ul class="ua-list" id="s-ua-list"></ul>
@@ -460,7 +469,7 @@
         <div class="ua-perms" id="d-ua-perms">
           <label><input type="checkbox" data-ua="control" /> <span data-i18n="perm.control"></span></label>
           <label><input type="checkbox" data-ua="file_transfer" /> <span data-i18n="perm.files"></span></label>
-          <label><input type="checkbox" data-ua="clipboard" /> <span data-i18n="perm.clipboard"></span></label>
+          <label data-i18n-title="req.clipboardHint"><input type="checkbox" data-ua="clipboard" /> <span data-i18n="perm.clipboard"></span></label>
           <label><input type="checkbox" data-ua="audio" /> <span data-i18n="perm.audio"></span></label>
         </div>
         <p class="muted small" id="d-ua-note"></p>
@@ -468,6 +477,11 @@
       <div class="ua-box">
         <label class="ua-head"><input type="checkbox" id="d-full" /> <span data-i18n="set.fullAccess"></span></label>
         <p class="muted small" id="d-full-note"></p>
+      </div>
+      <div id="d-wake" hidden>
+        <label for="d-wake-address" data-i18n="wake.address"></label>
+        <input id="d-wake-address" spellcheck="false" autocomplete="off" data-i18n-placeholder="wake.addressPlaceholder" />
+        <p class="muted small" data-i18n="wake.addressHint"></p>
       </div>
       <p class="error" id="d-error" hidden></p>
       <div class="actions">

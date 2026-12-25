@@ -6,6 +6,16 @@ başlasın. İngilizce arayüz ve GitHub sürüm sayfaları İngilizce notları
 CHANGELOG.en.md'den alır; iki dosyayı birlikte güncelle (aynı sürümler, aynı
 sayıda madde; bir test bunu denetler).
 
+## 0.9.4
+
+- Dosya ve klasörleri bir bilgisayarda kopyalayıp ya da kesip diğerinde yapıştırabilirsin: masaüstüne, klasörlere ve tarayıcı gibi uygulamalara, iki yönde; "Kopyala / yapıştır" izni yeter (iki tarafta da 0.9.4 gerekir).
+- Kopyalanan resimler ve ekran görüntüleri de karşı tarafta doğrudan yapıştırılır (iki tarafta da 0.9.4 gerekir).
+- Uyuyan bilgisayarını uzaktan açabilirsin (Wake on LAN): Ayarlar > Güvenlik'ten, gözetimsiz erişim verdiğin cihazlar için; varsayılan kapalı, BIOS ve ağ kartı ayarı da gerekir.
+- Gözetimsiz bağlantılarda bilgisayar bağlantı sürerken uykuya geçmez ve dosya izni verdiğin cihazın gönderdiği dosyalar sorulmadan kabul edilir.
+- İki tarafın sürümleri uyuşmadığı için bağlanılamıyorsa artık iki tarafta da nedeni yazar.
+- Yerel ağdaki cihazlar yalnızca Windows'ta "Özel" olarak işaretli ağlarda aranır; başka bir ağdaysan ana sayfa bunu söyler.
+- Güvenlik ve sağlamlık: bağlantı istekleri tek tek sorulur, gelen dosyalar teklif edilenle karşılaştırılır, bağlantıyı çevirmek senin onayladığından fazla izin vermez.
+
 ## 0.9.3
 
 - Yeni "Tam erişim" seçeneği (Ayarlar > Güvenlik, varsayılan kapalı): açıkken, Düzenle'de "Tam erişim" tikini açtığın cihazlar kontrol izni varken PeerDesk'i ve Görev Yöneticisi gibi yönetici pencerelerini de kullanabilir.
