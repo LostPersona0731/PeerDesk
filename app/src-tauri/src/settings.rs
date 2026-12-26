@@ -89,6 +89,9 @@ pub struct Settings {
     /// The one monitor others may see (`MonitorInfo::id` in peerdesk-capture),
     /// connected or not; empty = all of them.
     pub share_monitor: String,
+    /// Devices with unattended access learn how to switch this computer on
+    /// (Wake on LAN). Off unless switched on.
+    pub allow_wake: bool,
     /// While this screen is shared: the viewer's window is black in other
     /// programs' screenshots, recordings and screen sharing.
     pub protect_view: bool,
@@ -133,6 +136,7 @@ impl Default for Settings {
             system_keys: "remote".into(),
             hide_wallpaper: false,
             share_monitor: String::new(),
+            allow_wake: false,
             protect_view: true,
             upload_limit_mbps: 0,
             downloads_dir: String::new(),
@@ -324,6 +328,16 @@ impl Settings {
         self.devices.iter().find(|d| d.id == peer)?.unattended
     }
 
+    /// May `peer` switch this computer on when it is off?
+    pub fn wakeable_by(&self, peer: &str) -> bool {
+        self.allow_wake && self.unattended_for(peer).is_some()
+    }
+
+    /// May any device switch this computer on?
+    pub fn wakeable(&self) -> bool {
+        self.devices.iter().any(|d| self.wakeable_by(&d.id))
+    }
+
     /// Give a listed device full access, or take it away. Such a device is
     /// pinned, so it never drops out of the history.
     pub fn set_device_full_access(&mut self, id: &str, on: bool) -> anyhow::Result<()> {
@@ -410,6 +424,21 @@ mod tests {
         }
         assert_eq!(s.devices[0].name, "Annem");
         assert!(s.devices[0].pinned);
+    }
+
+    #[test]
+    fn only_devices_let_in_unasked_may_wake() {
+        let mut s = Settings::default();
+        s.touch_device("friend", None);
+        s.set_unattended("friend", Some(Permissions::default()))
+            .unwrap();
+        s.unattended = true;
+        assert!(!s.wakeable_by("friend") && !s.wakeable());
+        s.allow_wake = true;
+        assert!(s.wakeable_by("friend") && s.wakeable());
+        assert!(!s.wakeable_by("other"));
+        s.unattended = false;
+        assert!(!s.wakeable_by("friend") && !s.wakeable());
     }
 
     #[test]

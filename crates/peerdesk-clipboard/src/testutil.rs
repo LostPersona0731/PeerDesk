@@ -53,6 +53,8 @@ pub(crate) struct FakeEvents {
     pub replaced: AtomicUsize,
     pub pictures: Mutex<Vec<Picture>>,
     pub too_big: AtomicUsize,
+    pub released: Mutex<Vec<u64>>,
+    pub handed_out: AtomicUsize,
 }
 
 impl FakeEvents {
@@ -92,6 +94,14 @@ impl Events for FakeEvents {
 
     fn pasted(&self, id: u64, moved: bool) {
         self.pasted.lock().unwrap().push((id, moved));
+    }
+
+    fn released(&self, id: u64) {
+        self.released.lock().unwrap().push(id);
+    }
+
+    fn handed_out(&self, _id: u64) {
+        self.handed_out.fetch_add(1, Ordering::SeqCst);
     }
 
     fn picture(&self, picture: Picture) {

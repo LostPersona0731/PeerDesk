@@ -1,10 +1,15 @@
 //! The COM data object that puts the other side's files on the clipboard as
 //! virtual files: names and sizes are known at once, the content is fetched
 //! the first time somebody asks for it.
+//!
+//! Explorer takes virtual files, but browsers, chat programs and many others
+//! only take files that have a path. For them the object also lists `CF_HDROP`:
+//! asked for it, it fetches the files and answers with their paths.
 
 use std::{
     ffi::c_void,
     mem::{ManuallyDrop, size_of},
+    os::windows::ffi::OsStrExt,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     sync::{
@@ -12,6 +17,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use windows::{
@@ -19,7 +25,7 @@ use windows::{
         Foundation::{
             CloseHandle, DATA_S_SAMEFORMATETC, DV_E_DVASPECT, DV_E_FORMATETC, DV_E_LINDEX,
             DV_E_TYMED, E_FAIL, E_INVALIDARG, E_NOTIMPL, GlobalFree, HANDLE, HGLOBAL,
-            OLE_E_ADVISENOTSUPPORTED, S_OK,
+            OLE_E_ADVISENOTSUPPORTED, S_OK, WAIT_OBJECT_0,
         },
         Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL},
         System::{
@@ -31,7 +37,7 @@ use windows::{
             },
             DataExchange::{GetClipboardFormatNameW, RegisterClipboardFormatW},
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
-            Ole::{DROPEFFECT_COPY, DROPEFFECT_MOVE, ReleaseStgMedium},
+            Ole::{CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_MOVE, ReleaseStgMedium},
             Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject},
         },
         UI::Shell::{
@@ -44,8 +50,17 @@ use windows::{
 
 use crate::{
     Events, RemoteFile,
-    layout::{Entry, layout},
+    layout::{Entry, layout, tops},
+    sys::sharer,
 };
+
+/// Programs that watch the clipboard ask for the paths the moment it changes, and
+/// an answer would fetch files nobody pastes. No person is this quick.
+const NOT_A_PASTE: Duration = Duration::from_millis(700);
+
+/// The program that asks for the paths stands still until it has them. After this
+/// long it gets none; the files keep coming, for the next paste.
+const PATHS_WAIT: Duration = Duration::from_secs(20);
 
 /// The clipboard format ids this object deals in.
 pub(crate) struct Formats {
@@ -54,6 +69,8 @@ pub(crate) struct Formats {
     pub drop_effect: u16,
     pub paste_succeeded: u16,
     pub performed_drop_effect: u16,
+    /// Says that the files on the clipboard are the peer's, not copied here.
+    pub from_peer: u16,
 }
 
 impl Formats {
@@ -65,6 +82,7 @@ impl Formats {
             drop_effect: register(w!("Preferred DropEffect")),
             paste_succeeded: register(w!("Paste Succeeded")),
             performed_drop_effect: register(w!("Performed DropEffect")),
+            from_peer: register(w!("PeerDesk Files From Peer")),
         })
     }
 }
@@ -142,6 +160,19 @@ impl Done {
     }
 }
 
+impl Done {
+    /// [`Self::wait`], for at most `time`. Returns whether it is set.
+    #[allow(unsafe_code)]
+    fn wait_for(&self, time: Duration) -> bool {
+        let flags = (COWAIT_DISPATCH_CALLS | COWAIT_DISPATCH_WINDOW_MESSAGES).0 as u32;
+        // SAFETY: as in `wait`.
+        unsafe {
+            let _ = CoWaitForMultipleHandles(flags, time.as_millis() as u32, &[self.0]);
+            WaitForSingleObject(self.0, 0) == WAIT_OBJECT_0
+        }
+    }
+}
+
 impl Drop for Done {
     #[allow(unsafe_code)]
     fn drop(&mut self) {
@@ -182,9 +213,46 @@ pub(crate) struct OfferShared {
     paste: Mutex<PasteState>,
     async_mode: AtomicBool,
     in_operation: AtomicBool,
+    /// When it last went on the clipboard.
+    placed: Mutex<Instant>,
+    /// `handed_out` has been called.
+    handed_out: AtomicBool,
 }
 
 impl OfferShared {
+    /// It went on the clipboard (again) just now.
+    pub(crate) fn placed(&self) {
+        *self.placed.lock().unwrap() = Instant::now();
+    }
+
+    /// The files and folders the peer copied.
+    pub(crate) fn tops(&self) -> impl Iterator<Item = &str> {
+        tops(&self.entries)
+    }
+
+    /// The paths of the files on this computer, for a program that takes no
+    /// virtual ones; `None` when it gets none (now).
+    fn paths(self: &Arc<Self>) -> Option<Vec<PathBuf>> {
+        if self.placed.lock().unwrap().elapsed() < NOT_A_PASTE || sharer::asked_without_need() {
+            tracing::debug!(id = self.id, "no paths for a program that only looks");
+            return None;
+        }
+        self.start_fetch();
+        if !self.done.wait_for(PATHS_WAIT) {
+            tracing::info!(id = self.id, "a paste into a program came before its files");
+            self.events.not_here_yet(self.id);
+            return None;
+        }
+        let folder = self
+            .folder()
+            .inspect_err(|why| tracing::warn!(id = self.id, why, "no paths for a paste"))
+            .ok()?;
+        if !self.handed_out.swap(true, Ordering::SeqCst) {
+            self.events.handed_out(self.id);
+        }
+        Some(self.tops().map(|name| folder.join(name)).collect())
+    }
+
     /// The folder with the files, fetching them first if nobody has yet. Every
     /// caller waits for the one fetch.
     fn folder(self: &Arc<Self>) -> std::result::Result<PathBuf, String> {
@@ -243,6 +311,21 @@ impl OfferShared {
         self.done.set();
     }
 
+    /// The offer was taken off the clipboard by something newer. A paste that
+    /// has asked for content keeps it, or keeps waiting for it; without one,
+    /// nothing is fetched any more. Returns whether there is such a paste.
+    pub(crate) fn retire(&self) -> bool {
+        {
+            let mut state = self.fetch.lock().unwrap();
+            if !matches!(*state, Fetch::Idle) {
+                return true;
+            }
+            *state = Fetch::Failed("the files were taken off the clipboard".into());
+        }
+        self.done.set();
+        false
+    }
+
     /// Tell the caller a paste ended well. Moves are reported once; a plain
     /// "done" is not repeated and does not follow a move.
     fn report_pasted(&self, moved: bool) {
@@ -259,6 +342,14 @@ impl OfferShared {
             state.reported = true;
         }
         self.events.pasted(self.id, moved);
+    }
+}
+
+impl Drop for OfferShared {
+    /// The clipboard, every paste target and the fetch worker let go of it.
+    fn drop(&mut self) {
+        // Often inside a COM release: a panic must not get out of here.
+        let _ = catch_unwind(AssertUnwindSafe(|| self.events.released(self.id)));
     }
 }
 
@@ -284,6 +375,8 @@ pub(crate) fn create(
         paste: Mutex::new(PasteState::default()),
         async_mode: AtomicBool::new(true),
         in_operation: AtomicBool::new(false),
+        placed: Mutex::new(Instant::now()),
+        handed_out: AtomicBool::new(false),
     });
     let object: IDataObject = FileOffer {
         shared: Arc::clone(&shared),
@@ -323,6 +416,8 @@ enum Kind {
     /// Index into the entry list.
     Contents(usize),
     DropEffect,
+    Paths,
+    FromPeer,
 }
 
 impl FileOffer {
@@ -332,7 +427,9 @@ impl FileOffer {
         let f = self.formats;
         let known = fe.cfFormat == f.descriptor
             || fe.cfFormat == f.contents
-            || fe.cfFormat == f.drop_effect;
+            || fe.cfFormat == f.drop_effect
+            || fe.cfFormat == f.from_peer
+            || fe.cfFormat == CF_HDROP.0;
         if !known {
             return Err(DV_E_FORMATETC);
         }
@@ -351,6 +448,10 @@ impl FileOffer {
             Ok(Kind::Descriptor)
         } else if fe.cfFormat == f.drop_effect {
             Ok(Kind::DropEffect)
+        } else if fe.cfFormat == CF_HDROP.0 {
+            Ok(Kind::Paths)
+        } else if fe.cfFormat == f.from_peer {
+            Ok(Kind::FromPeer)
         } else if (query && fe.lindex == -1)
             || usize::try_from(fe.lindex).is_ok_and(|i| i < self.shared.entries.len())
         {
@@ -414,6 +515,11 @@ impl IDataObject_Impl for FileOffer_Impl {
                     hglobal_medium(&effect.0.to_le_bytes())
                 }
                 Kind::Contents(index) => self.contents(index),
+                Kind::FromPeer => hglobal_medium(&[1]),
+                Kind::Paths => match self.shared.paths() {
+                    Some(paths) => hglobal_medium(&drop_bytes(&paths)),
+                    None => Err(DV_E_FORMATETC.into()),
+                },
             });
         let answer = data.as_ref().err().map_or(S_OK, Error::code);
         trace_question(self.shared.id, "GetData", fe, answer);
@@ -512,11 +618,14 @@ impl IDataObject_Impl for FileOffer_Impl {
         // FileContents is listed once, with index 0; a paste target asks for each
         // file with its own index. A program that reads the format straight from the
         // clipboard makes OLE ask with index -1 instead, which gets no data and
-        // starts no transfer.
+        // starts no transfer. The paths come last: programs that take both kinds
+        // go by the order, and virtual files show progress and cost no wait.
         let list = [
             format_etc(f.descriptor, -1, TYMED_HGLOBAL.0),
             format_etc(f.contents, 0, TYMED_ISTREAM.0),
             format_etc(f.drop_effect, -1, TYMED_HGLOBAL.0),
+            format_etc(f.from_peer, -1, TYMED_HGLOBAL.0),
+            format_etc(CF_HDROP.0, -1, TYMED_HGLOBAL.0),
         ];
         // SAFETY: the list is copied by the call.
         #[allow(unsafe_code)]
@@ -639,6 +748,21 @@ pub(crate) fn descriptor_bytes(entries: &[Entry]) -> Vec<u8> {
         let bytes = unsafe { std::slice::from_raw_parts(std::ptr::addr_of!(d).cast::<u8>(), SIZE) };
         out.extend_from_slice(bytes);
     }
+    out
+}
+
+/// The bytes of a CF_HDROP: a DROPFILES header (where the names start, a point, a
+/// flag, "names are UTF-16"), then the paths, each ended by a zero, and one more.
+pub(crate) fn drop_bytes(paths: &[PathBuf]) -> Vec<u8> {
+    let mut out: Vec<u8> = [20u32, 0, 0, 0, 1]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    for path in paths {
+        let units = path.as_os_str().encode_wide().chain([0]);
+        out.extend(units.flat_map(u16::to_le_bytes));
+    }
+    out.extend([0, 0]);
     out
 }
 
@@ -814,18 +938,52 @@ mod tests {
             assert_eq!(ask(f.contents, TYMED_ISTREAM.0, 4), DV_E_LINDEX);
             assert_eq!(ask(f.contents, TYMED_HGLOBAL.0, 0), DV_E_TYMED);
             assert_eq!(ask(f.paste_succeeded, TYMED_HGLOBAL.0, -1), DV_E_FORMATETC);
-            assert_eq!(ask(15, TYMED_HGLOBAL.0, -1), DV_E_FORMATETC);
+            assert_eq!(ask(CF_HDROP.0, TYMED_HGLOBAL.0, -1), S_OK);
+            assert_eq!(ask(13, TYMED_HGLOBAL.0, -1), DV_E_FORMATETC);
         });
     }
 
     #[test]
-    fn enumerates_the_three_formats() {
+    fn enumerates_the_formats_with_the_paths_last() {
         let events = Arc::new(FakeEvents::default());
         with_com(move || {
             let (object, _shared) = create(1, &files(), false, events).unwrap();
             let ids = testpaste::enum_formats(&object);
             let f = Formats::get();
-            assert_eq!(ids, vec![f.descriptor, f.contents, f.drop_effect]);
+            assert_eq!(
+                ids,
+                vec![
+                    f.descriptor,
+                    f.contents,
+                    f.drop_effect,
+                    f.from_peer,
+                    CF_HDROP.0
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn paths_are_those_of_the_fetched_files_once_somebody_pastes() {
+        let dir = folder_with_files();
+        let events = Arc::new(FakeEvents::with_folder(dir.path()));
+        let counted = Arc::clone(&events);
+        let expected = drop_bytes(&[dir.path().join("a.txt"), dir.path().join("sub")]);
+        with_com(move || {
+            let (object, shared) = create(1, &files(), false, events).unwrap();
+            // The moment it is on the clipboard only programs that watch it ask.
+            assert!(testpaste::get_bytes(&object, CF_HDROP.0).is_err());
+            assert_eq!(counted.fetch_count(), 0);
+            let before = Instant::now().checked_sub(NOT_A_PASTE).unwrap();
+            *shared.placed.lock().unwrap() = before;
+            for _ in 0..2 {
+                let bytes = testpaste::get_bytes(&object, CF_HDROP.0).unwrap();
+                assert_eq!(bytes[..expected.len()], expected);
+            }
+            assert_eq!(counted.fetch_count(), 1);
+            assert_eq!(counted.handed_out.load(Ordering::SeqCst), 1);
+            shared.placed();
+            assert!(testpaste::get_bytes(&object, CF_HDROP.0).is_err());
         });
     }
 
@@ -892,20 +1050,85 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_request_is_released_by_cancel() {
-        /// Blocks in `fetch` until told to go.
-        struct Slow(Mutex<std::sync::mpsc::Receiver<()>>);
-        impl Events for Slow {
-            fn copied(&self, _: crate::Copied) {}
-            fn replaced(&self) {}
-            fn fetch(&self, _id: u64) -> anyhow::Result<PathBuf> {
-                let _ = self.0.lock().unwrap().recv();
-                anyhow::bail!("too late")
-            }
-            fn pasted(&self, _: u64, _: bool) {}
-        }
+    fn retiring_an_offer_nobody_pasted_makes_later_requests_fail() {
+        let dir = folder_with_files();
+        let events = Arc::new(FakeEvents::with_folder(dir.path()));
+        let counted = Arc::clone(&events);
+        with_com(move || {
+            let (object, shared) = create(1, &files(), false, events).unwrap();
+            assert!(!shared.retire());
+            assert!(testpaste::get_contents(&object, 0).is_err());
+        });
+        assert_eq!(counted.fetch_count(), 0);
+    }
+
+    #[test]
+    fn a_paste_that_has_begun_outlives_retiring_but_not_cancelling() {
+        let dir = folder_with_files();
+        let events = Arc::new(FakeEvents::with_folder(dir.path()));
+        with_com(move || {
+            let (object, shared) = create(1, &files(), false, events).unwrap();
+            let get = |i| testpaste::get_contents(&object, i);
+            assert_eq!(read_stream(&get(0).unwrap()), b"alpha");
+            assert!(shared.retire());
+            // The files not asked for yet still come.
+            assert_eq!(read_stream(&get(3).unwrap()), b"gamma!");
+            shared.cancel();
+            assert!(get(2).is_err());
+        });
+    }
+
+    #[test]
+    fn a_waiting_request_gets_its_files_after_retiring() {
+        let dir = folder_with_files();
         let (go, wait) = std::sync::mpsc::channel();
-        let events = Arc::new(Slow(Mutex::new(wait)));
+        let events = Arc::new(Slow(Mutex::new(wait), Some(dir.path().to_owned())));
+        with_com(move || {
+            let (object, shared) = create(1, &files(), false, events).unwrap();
+            let other = thread::spawn(move || {
+                thread::sleep(std::time::Duration::from_millis(100));
+                assert!(shared.retire());
+                thread::sleep(std::time::Duration::from_millis(100));
+                go.send(()).unwrap();
+            });
+            let stream = testpaste::get_contents(&object, 0).unwrap();
+            assert_eq!(read_stream(&stream), b"alpha");
+            other.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn letting_go_of_an_offer_is_reported_once_the_last_paste_did() {
+        let events = Arc::new(FakeEvents::default());
+        let seen = Arc::clone(&events);
+        with_com(move || {
+            let (object, shared) = create(9, &files(), false, events).unwrap();
+            let paste = object.clone();
+            drop(shared);
+            drop(object);
+            assert!(seen.released.lock().unwrap().is_empty());
+            drop(paste);
+            assert_eq!(*seen.released.lock().unwrap(), vec![9]);
+        });
+    }
+
+    /// Blocks in `fetch` until told to go, then hands out the folder, if any.
+    struct Slow(Mutex<std::sync::mpsc::Receiver<()>>, Option<PathBuf>);
+
+    impl Events for Slow {
+        fn copied(&self, _: crate::Copied) {}
+        fn replaced(&self) {}
+        fn fetch(&self, _id: u64) -> anyhow::Result<PathBuf> {
+            let _ = self.0.lock().unwrap().recv();
+            self.1.clone().ok_or_else(|| anyhow::anyhow!("too late"))
+        }
+        fn pasted(&self, _: u64, _: bool) {}
+    }
+
+    #[test]
+    fn a_waiting_request_is_released_by_cancel() {
+        let (go, wait) = std::sync::mpsc::channel();
+        let events = Arc::new(Slow(Mutex::new(wait), None));
         with_com(move || {
             let (object, shared) = create(1, &files(), false, events).unwrap();
             let canceller = thread::spawn(move || {
@@ -1129,6 +1352,18 @@ mod shell_drop_tests {
     #[test]
     #[ignore = "uses the shell's drop target"]
     fn shell_drop_takes_the_files() {
+        shell_drop(false);
+    }
+
+    /// The same for a cut: the shell must say it was a move, or the originals
+    /// would stay on the other side.
+    #[test]
+    #[ignore = "uses the shell's drop target"]
+    fn shell_drop_of_a_cut_is_reported_as_a_move() {
+        shell_drop(true);
+    }
+
+    fn shell_drop(cut: bool) {
         let _ = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::TRACE)
             .with_writer(std::io::stderr)
@@ -1155,7 +1390,14 @@ mod shell_drop_tests {
                 fetches: AtomicUsize::new(0),
                 pasted: Mutex::new(Vec::new()),
             });
-            let (object, _shared) = create(1, &files(), false, events.clone()).unwrap();
+            let mut copied = files();
+            copied.push(RemoteFile {
+                name: "hollow/".into(),
+                size: 0,
+            });
+            let (object, shared) = create(1, &copied, cut, events.clone()).unwrap();
+            // Long enough ago for the paths to be given out too.
+            *shared.placed.lock().unwrap() = Instant::now().checked_sub(NOT_A_PASTE).unwrap();
 
             let item: IShellItem = unsafe {
                 SHCreateItemFromParsingName(&HSTRING::from(dest.path().as_os_str()), None)
@@ -1165,12 +1407,17 @@ mod shell_drop_tests {
                 unsafe { item.BindToHandler(None, &BHID_SFUIObject) }.unwrap();
 
             let point = POINTL { x: 0, y: 0 };
-            let mut effect = DROPEFFECT_COPY;
+            let allowed = if cut {
+                DROPEFFECT_COPY | DROPEFFECT_MOVE
+            } else {
+                DROPEFFECT_COPY
+            };
+            let mut effect = allowed;
             let enter = unsafe { target.DragEnter(&object, MK_LBUTTON, point, &mut effect) };
             eprintln!("[test] delay {delay_ms} ms: DragEnter -> {enter:?}, effect {effect:?}");
 
             let start = Instant::now();
-            let mut effect = DROPEFFECT_COPY;
+            let mut effect = allowed;
             let dropped = unsafe { target.Drop(&object, MK_LBUTTON, point, &mut effect) };
             eprintln!(
                 "[test] Drop -> {dropped:?}, effect {effect:?}, returned after {:?}",
@@ -1202,6 +1449,9 @@ mod shell_drop_tests {
             drop(item);
             drop(object);
             assert!(ok, "the shell did not deliver the files: {held:?}");
+            assert!(dest.path().join("hollow").is_dir(), "the empty folder");
+            let moved = events.pasted.lock().unwrap().iter().any(|p| p.1);
+            assert_eq!(moved, cut, "reported as a move");
         }
         unsafe { OleUninitialize() };
     }

@@ -86,6 +86,12 @@ pub enum PictureError {
 
 pub use picture::{decode_png, encode_png};
 
+/// Whether a relative name with '/' separators can be shown on the clipboard:
+/// Windows allows 259 UTF-16 units there, folders included.
+pub fn name_fits(name: &str) -> bool {
+    layout::fits(name)
+}
+
 /// What the clipboard tells the rest of the program.
 pub trait Events: Send + Sync + 'static {
     /// The user copied or cut files on this computer. Never called for files
@@ -107,6 +113,18 @@ pub trait Events: Send + Sync + 'static {
     /// the paste took them, so the originals should now go. Called at most
     /// once per offer with `moved = true`. Must return quickly.
     fn pasted(&self, id: u64, moved: bool);
+    /// Offer `id` is off the clipboard and no paste of it is left: nobody will
+    /// read the folder `fetch` returned any more. Called once per offer that
+    /// was put on the clipboard, on any thread: must return quickly.
+    fn released(&self, _id: u64) {}
+    /// A program took the files of offer `id` by their paths in the folder
+    /// `fetch` returned, and may read them at any later time, also after
+    /// `released`. Called at most once per offer: must return quickly.
+    fn handed_out(&self, _id: u64) {}
+    /// A program asked for the paths of offer `id` and got none, because the
+    /// files take long to arrive. They keep coming: pasting again later works.
+    /// Must return quickly.
+    fn not_here_yet(&self, _id: u64) {}
     /// The user copied a picture on this computer, with no text and no files
     /// beside it. Never called for a picture this crate put on the clipboard
     /// itself. Runs on the clipboard thread: must return quickly (hand the
@@ -130,7 +148,8 @@ impl ClipFiles {
     }
 
     /// Put the other side's files on this computer's clipboard, replacing what
-    /// is there. `cut` makes a paste target treat it as a move.
+    /// is there. `cut` makes a paste target treat it as a move. A paste of
+    /// earlier files that already asked for their content runs on.
     pub fn offer(&self, id: u64, files: Vec<RemoteFile>, cut: bool) -> anyhow::Result<()> {
         self.0.offer(id, files, cut)
     }
@@ -148,8 +167,15 @@ impl ClipFiles {
         self.0.set_picture(png, pixels)
     }
 
-    /// Take our files off the clipboard if they are still there; pastes
-    /// waiting for content fail.
+    /// Take our files off the clipboard if they are still there, because the
+    /// other side holds something else now. A paste that already asked for
+    /// their content runs on, as it does when something is copied here.
+    pub fn withdraw(&self) {
+        self.0.withdraw();
+    }
+
+    /// Take our files off the clipboard if they are still there; every paste
+    /// waiting for content fails, of earlier offers too.
     pub fn clear(&self) {
         self.0.clear();
     }
@@ -160,6 +186,19 @@ impl ClipFiles {
 #[doc(hidden)]
 pub fn read_clipboard_picture(limits: PictureLimits) -> Result<Option<Picture>, PictureError> {
     sys::read_clipboard_picture(limits)
+}
+
+/// Whether files copied on this computer are on the clipboard right now, whatever
+/// else lies beside them. Some programs put the path there too, as text.
+pub fn holds_files() -> bool {
+    sys::holds_files()
+}
+
+/// Whether the clipboard was last filled by another program that shares it
+/// between computers. What it puts there was copied on some other computer,
+/// often the very peer, so it must not be sent on as a copy made here.
+pub fn filled_by_sharer() -> bool {
+    sys::filled_by_sharer()
 }
 
 /// Move files or folders to the Recycle Bin, with no window and never for good.

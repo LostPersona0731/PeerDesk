@@ -4177,7 +4177,7 @@ dependencies = [
 
 [[package]]
 name = "peerdesk-app"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4204,7 +4204,7 @@ dependencies = [
 
 [[package]]
 name = "peerdesk-audio"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "tracing",
@@ -4214,7 +4214,7 @@ dependencies = [
 
 [[package]]
 name = "peerdesk-capture"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "tracing",
@@ -4224,7 +4224,7 @@ dependencies = [
 
 [[package]]
 name = "peerdesk-cli"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -4243,7 +4243,7 @@ dependencies = [
 
 [[package]]
 name = "peerdesk-clipboard"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "png",
@@ -4255,7 +4255,7 @@ dependencies = [
 
 [[package]]
 name = "peerdesk-codec"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "fast_image_resize",
@@ -4269,7 +4269,7 @@ dependencies = [
 
 [[package]]
 name = "peerdesk-input"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "peerdesk-proto",
@@ -4279,7 +4279,7 @@ dependencies = [
 
 [[package]]
 name = "peerdesk-net"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "bytes",
@@ -4298,7 +4298,7 @@ dependencies = [
 
 [[package]]
 name = "peerdesk-proto"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "postcard",
  "serde",
@@ -4307,7 +4307,7 @@ dependencies = [
 
 [[package]]
 name = "peerdesk-stream"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "peerdesk-audio",
@@ -4322,7 +4322,7 @@ dependencies = [
 
 [[package]]
 name = "peerdesk-transfer"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "iroh",

@@ -38,7 +38,7 @@ use iroh_blobs::{
 use n0_future::StreamExt;
 
 pub use iroh_blobs::{ALPN, Hash};
-pub use names::{Listing, list_limited, sanitize_relative};
+pub use names::{BadName, Listing, list_limited, sanitize_relative, shown, still_exactly};
 
 /// One file inside an offer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -314,7 +314,8 @@ impl Transfer {
     }
 
     /// Hash the given files/folders and allow `peer` (and only `peer`) to fetch them.
-    /// Files are referenced in place, not copied.
+    /// Files are referenced in place, not copied. Fails with [`BadName`]
+    /// when a file has a name the peer would refuse the whole offer for.
     pub async fn prepare(&self, peer: EndpointId, paths: &[PathBuf]) -> Result<Prepared> {
         let mut files = Vec::new();
         for path in paths {
@@ -324,6 +325,10 @@ impl Transfer {
         }
         if files.is_empty() {
             bail!("nothing to send");
+        }
+        // Said here, before minutes of hashing: the peer only says "no".
+        if let Some((name, _)) = files.iter().find(|(n, _)| sanitize_relative(n).is_none()) {
+            return Err(BadName(shown(name)).into());
         }
 
         let mut tags = Vec::with_capacity(files.len() + 1);

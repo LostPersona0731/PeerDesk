@@ -10,12 +10,13 @@ use windows::Win32::{
             RegisterClipboardFormatW,
         },
         Memory::{GlobalLock, GlobalSize, GlobalUnlock},
-        Ole::{CF_HDROP, DROPEFFECT_MOVE},
+        Ole::{CF_HDROP, CF_UNICODETEXT, DROPEFFECT_MOVE},
     },
     UI::Shell::{DragQueryFileW, HDROP},
 };
 use windows::core::w;
 
+use super::offer::Formats;
 use crate::Copied;
 
 /// How often, and how long apart, to try when another program holds the clipboard.
@@ -48,16 +49,55 @@ pub(crate) fn open_with_retries(owner: HWND) -> bool {
     false
 }
 
+/// Files copied on this computer are on the clipboard (those of the peer say so).
+#[allow(unsafe_code)]
+pub(crate) fn holds_files() -> bool {
+    // SAFETY: plain Win32 calls, which need no open clipboard.
+    let holds = |format: u16| unsafe { IsClipboardFormatAvailable(u32::from(format)) }.is_ok();
+    holds(CF_HDROP.0) && !holds(Formats::get().from_peer)
+}
+
+/// The text on the clipboard right now: `Ok(None)` when there is none, `Err`
+/// when it could not be read.
+#[allow(unsafe_code)]
+pub(crate) fn read_text(owner: HWND) -> Result<Option<String>, ()> {
+    let format = u32::from(CF_UNICODETEXT.0);
+    // SAFETY: plain Win32 call.
+    if unsafe { IsClipboardFormatAvailable(format) }.is_err() {
+        return Ok(None);
+    }
+    if !open_with_retries(owner) {
+        return Err(());
+    }
+    // SAFETY: the clipboard is open, so the handle is valid until it closes; the
+    // memory is only read while locked, and no further than its size.
+    unsafe {
+        let text = GetClipboardData(format).ok().and_then(|handle| {
+            let handle = HGLOBAL(handle.0);
+            let ptr = GlobalLock(handle).cast::<u16>();
+            if ptr.is_null() {
+                return None;
+            }
+            let units = std::slice::from_raw_parts(ptr, GlobalSize(handle) / 2);
+            let end = units.iter().position(|u| *u == 0).unwrap_or(units.len());
+            let text = String::from_utf16_lossy(&units[..end]);
+            let _ = GlobalUnlock(handle);
+            Some(text)
+        });
+        let _ = CloseClipboard();
+        text.map(Some).ok_or(())
+    }
+}
+
 /// The files on the clipboard right now.
 #[allow(unsafe_code)]
 pub(crate) fn read_copied(owner: HWND) -> Read {
     let hdrop_format = u32::from(CF_HDROP.0);
-    // SAFETY: plain Win32 call.
-    if unsafe { IsClipboardFormatAvailable(hdrop_format) }.is_err() {
+    if !holds_files() {
         return Read::NoFiles;
     }
     if !open_with_retries(owner) {
-        tracing::debug!("clipboard stayed busy; ignoring this copy");
+        tracing::debug!("the clipboard is busy");
         return Read::Busy;
     }
     let read = read_open_clipboard(hdrop_format);

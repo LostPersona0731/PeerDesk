@@ -82,7 +82,10 @@ export function acceptDrops(allowed: () => boolean) {
       try {
         await invoke<number>("send_files", { paths: e.payload.paths });
       } catch (err) {
-        toast(t("file.sendFailed", { e: String(err) }));
+        // How `BadName` in names.rs reads.
+        const bad = String(err).match(/^bad file name: (.*)$/s);
+        if (bad) toast(t("file.badName", { name: bad[1] }), 8000);
+        else toast(t("file.sendFailed", { e: String(err) }));
       }
     }
   });

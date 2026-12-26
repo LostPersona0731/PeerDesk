@@ -78,7 +78,7 @@ impl Interface {
     }
 
     /// The address everyone on this network hears, and nobody outside it.
-    fn broadcast(&self) -> Ipv4Addr {
+    pub(crate) fn broadcast(&self) -> Ipv4Addr {
         Ipv4Addr::from(u32::from(self.addr) | !self.mask())
     }
 }
@@ -291,28 +291,51 @@ impl Lan {
     }
 }
 
-/// Our IPv4 addresses on connected networks that are marked as private in
-/// Windows. Asks Windows each time (COM): call it off the async workers.
-#[cfg(not(windows))]
-pub fn private_interfaces() -> Vec<Interface> {
-    Vec::new()
+/// The networks this computer is on, as far as discovery goes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Networks {
+    /// Our IPv4 addresses on connected networks that are marked as private in
+    /// Windows.
+    pub private: Vec<Interface>,
+    /// Connected to the internet through a network that is not marked as
+    /// private (Windows starts every new one that way).
+    pub other: bool,
 }
 
-/// Our IPv4 addresses on connected networks that are marked as private in
-/// Windows. Asks Windows each time (COM): call it off the async workers.
+impl Networks {
+    /// Online, but on no network where discovery may run: the person should
+    /// be told why no device shows up.
+    pub fn only_others(&self) -> bool {
+        self.private.is_empty() && self.other
+    }
+}
+
+/// Asks Windows each time (COM): call it off the async workers.
+#[cfg(not(windows))]
+pub fn networks() -> Networks {
+    Networks::default()
+}
+
+/// Asks Windows each time (COM): call it off the async workers.
 #[cfg(windows)]
-pub fn private_interfaces() -> Vec<Interface> {
-    let adapters = match windows_networks::private_adapters() {
-        Ok(a) => a,
+pub fn networks() -> Networks {
+    let (adapters, other) = match windows_networks::connected() {
+        Ok(found) => found,
         Err(e) => {
             tracing::debug!("network categories: {e}");
-            return Vec::new();
+            return Networks::default();
         }
     };
-    if adapters.is_empty() {
-        return Vec::new();
-    }
-    windows_networks::addresses(&adapters)
+    let private = match adapters.is_empty() {
+        true => Vec::new(),
+        false => windows_networks::addresses(&adapters),
+    };
+    Networks { private, other }
+}
+
+/// [`Networks::private`] alone.
+pub fn private_interfaces() -> Vec<Interface> {
+    networks().private
 }
 
 #[cfg(windows)]
@@ -357,11 +380,12 @@ mod windows_networks {
         .ok()
     }
 
-    /// IDs, as `{GUID}`, of adapters connected to a private network.
-    pub fn private_adapters() -> windows::core::Result<Vec<String>> {
+    /// IDs, as `{GUID}`, of adapters connected to a private network, and
+    /// whether the internet is reached through one that is not private.
+    pub fn connected() -> windows::core::Result<(Vec<String>, bool)> {
         keep_com()?;
         // SAFETY: COM is there for this thread, see `keep_com`.
-        unsafe { list_private() }
+        unsafe { list_connected() }
     }
 
     /// Does this thread still find COM without having switched it on?
@@ -373,8 +397,9 @@ mod windows_networks {
         unsafe { CoGetApartmentType(&mut kind, &mut how).is_ok() }
     }
 
-    unsafe fn list_private() -> windows::core::Result<Vec<String>> {
+    unsafe fn list_connected() -> windows::core::Result<(Vec<String>, bool)> {
         let mut found = Vec::new();
+        let mut other = false;
         // SAFETY: called with COM in being (`keep_com`).
         unsafe {
             let manager: INetworkListManager =
@@ -386,17 +411,24 @@ mod windows_networks {
                 connections.Next(&mut next, Some(&mut got))?;
                 let [Some(connection)] = next else { break };
                 // One that goes away while we look is not worth failing for.
-                let private = connection.IsConnected().is_ok_and(|c| c.as_bool())
-                    && connection
-                        .GetNetwork()
-                        .and_then(|n| n.GetCategory())
-                        .is_ok_and(|c| c == NLM_NETWORK_CATEGORY_PRIVATE);
-                if private && let Ok(id) = connection.GetAdapterId() {
+                if !connection.IsConnected().is_ok_and(|c| c.as_bool()) {
+                    continue;
+                }
+                let Ok(category) = connection.GetNetwork().and_then(|n| n.GetCategory()) else {
+                    continue;
+                };
+                if category != NLM_NETWORK_CATEGORY_PRIVATE {
+                    // Networks of virtual machines and the like have no
+                    // internet, and are nothing to tell the person about.
+                    other |= connection
+                        .IsConnectedToInternet()
+                        .is_ok_and(|c| c.as_bool());
+                } else if let Ok(id) = connection.GetAdapterId() {
                     found.push(format!("{{{id:?}}}"));
                 }
             }
         }
-        Ok(found)
+        Ok((found, other))
     }
 
     pub fn addresses(adapters: &[String]) -> Vec<Interface> {
@@ -555,6 +587,18 @@ mod tests {
             prefix: 0,
         };
         assert!(odd.contains(Ipv4Addr::new(8, 8, 8, 8)));
+    }
+
+    #[test]
+    fn the_person_is_told_only_when_no_network_is_private() {
+        let on = |private: &[Interface], other| Networks {
+            private: private.to_vec(),
+            other,
+        };
+        assert!(on(&[], true).only_others());
+        // Offline, or on a private network beside the other one (a VPN, say).
+        assert!(!on(&[], false).only_others());
+        assert!(!on(&[Interface::LOOPBACK], true).only_others());
     }
 
     /// Packets are only looked at until the budget is used up, and again

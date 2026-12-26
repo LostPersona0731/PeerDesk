@@ -5,6 +5,16 @@ it speaks English; CHANGELOG.md has the Turkish ones. Keep both files in step:
 same versions, same items (a test checks the count), one sentence per item,
 starting with `- `.
 
+## 0.9.4
+
+- Copy or cut files and folders on one computer and paste them on the other: on the desktop, in folders and into programs such as browsers, in both directions; the "Copy / paste" permission is enough (both sides need 0.9.4).
+- Copied pictures and screenshots can be pasted on the other side too (both sides need 0.9.4).
+- Switch on your sleeping computer from afar (Wake on LAN): under Settings > Security, for devices with unattended access; off by default, and the BIOS and the network card have to allow it.
+- During unattended connections the computer stays awake, and files sent by a device you gave the file permission are accepted without asking.
+- When two versions do not match and cannot connect, both sides now say why.
+- Devices on the local network are looked for only on networks marked "Private" in Windows; on any other network the home page says so.
+- Safer and sturdier: connection requests are asked about one at a time, received files are checked against the offer, and swapping sides never allows more than you approved.
+
 ## 0.9.3
 
 - New "Full access" option (Settings > Security, off by default): while it is on, devices with "Full access" ticked in their settings can also use PeerDesk itself and administrator windows such as Task Manager when they have control.
