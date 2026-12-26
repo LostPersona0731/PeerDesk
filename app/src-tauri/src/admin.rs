@@ -74,8 +74,13 @@ mod imp {
         Win32::{
             Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE, HLOCAL, HWND, LocalFree},
             Security::{
-                Authorization::ConvertSidToStringSidW, GetTokenInformation, TOKEN_ELEVATION_TYPE,
-                TOKEN_QUERY, TOKEN_USER, TokenElevationType, TokenElevationTypeLimited, TokenUser,
+                Authorization::{
+                    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+                    SDDL_REVISION_1,
+                },
+                GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+                TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TOKEN_USER, TokenElevationType,
+                TokenElevationTypeLimited, TokenUser,
             },
             System::{
                 Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
@@ -291,6 +296,39 @@ mod imp {
         Ok(true)
     }
 
+    /// The pipe the helper comes to. Unless told otherwise, Windows lets
+    /// everybody on this computer open a pipe for reading, and whoever is
+    /// there before the helper keeps it away (no input goes to them: see
+    /// [`connect`]). So: this Windows user alone, and no program that runs
+    /// with fewer rights than usual, such as a browser's sandbox.
+    fn open_pipe(name: &str, sid: &str) -> std::io::Result<NamedPipeServer> {
+        // All rights for the user and for nobody else; below medium
+        // integrity neither reading nor writing.
+        let rules = HSTRING::from(format!("D:P(A;;GA;;;{sid})S:(ML;;NWNR;;;ME)"));
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: the descriptor is written into a local, is copied when
+        // the pipe is made and freed after that; the attributes are only
+        // read during the call.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                &rules,
+                SDDL_REVISION_1,
+                &mut descriptor,
+                None,
+            )?;
+            let mut attributes = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor.0,
+                bInheritHandle: false.into(),
+            };
+            let pipe = ServerOptions::new()
+                .first_pipe_instance(true)
+                .create_with_security_attributes_raw(name, (&raw mut attributes).cast());
+            LocalFree(Some(HLOCAL(descriptor.0)));
+            pipe
+        }
+    }
+
     /// Start the helper and wait until it is on the line.
     pub async fn connect() -> Result<NamedPipeServer> {
         let sid = user()?;
@@ -299,7 +337,7 @@ mod imp {
         // last pipe may not be quite gone.
         let mut tries = 0;
         let pipe = loop {
-            match ServerOptions::new().first_pipe_instance(true).create(&name) {
+            match open_pipe(&name, &sid) {
                 Ok(pipe) => break pipe,
                 Err(_) if tries < 20 => tries += 1,
                 Err(e) => return Err(e).context("helper pipe"),
@@ -535,7 +573,109 @@ mod imp {
 
     #[cfg(test)]
     mod tests {
+        use windows::Win32::{
+            Security::{
+                Authorization::ConvertStringSidToSidW, DuplicateTokenEx, GetLengthSid,
+                ImpersonateAnonymousToken, ImpersonateLoggedOnUser, PSID, RevertToSelf,
+                SID_AND_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TOKEN_ALL_ACCESS,
+                TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TokenImpersonation, TokenIntegrityLevel,
+            },
+            System::{SystemServices::SE_GROUP_INTEGRITY, Threading::GetCurrentThread},
+        };
+
         use super::*;
+
+        /// Until dropped, this thread opens things as somebody else.
+        struct Disguise;
+
+        impl Disguise {
+            /// Nobody in particular: what is left to another Windows user.
+            fn anonymous() -> Self {
+                // SAFETY: changes this thread only; `drop` takes it back.
+                unsafe { ImpersonateAnonymousToken(GetCurrentThread()) }.unwrap();
+                Self
+            }
+
+            /// This user with as few rights as a program in a sandbox has.
+            fn sandboxed() -> Self {
+                // SAFETY: handles and the SID are ours and freed here; the
+                // label is read during the call. Changes this thread only.
+                unsafe {
+                    let mut own = HANDLE::default();
+                    let rights = TOKEN_DUPLICATE | TOKEN_QUERY;
+                    OpenProcessToken(GetCurrentProcess(), rights, &mut own).unwrap();
+                    let mut copy = HANDLE::default();
+                    DuplicateTokenEx(
+                        own,
+                        TOKEN_ALL_ACCESS,
+                        None,
+                        SecurityImpersonation,
+                        TokenImpersonation,
+                        &mut copy,
+                    )
+                    .unwrap();
+                    let mut low = PSID::default();
+                    ConvertStringSidToSidW(w!("S-1-16-4096"), &mut low).unwrap();
+                    let label = TOKEN_MANDATORY_LABEL {
+                        Label: SID_AND_ATTRIBUTES {
+                            Sid: low,
+                            Attributes: SE_GROUP_INTEGRITY as u32,
+                        },
+                    };
+                    SetTokenInformation(
+                        copy,
+                        TokenIntegrityLevel,
+                        (&raw const label).cast(),
+                        size_of_val(&label) as u32 + GetLengthSid(low),
+                    )
+                    .unwrap();
+                    ImpersonateLoggedOnUser(copy).unwrap();
+                    LocalFree(Some(HLOCAL(low.0)));
+                    let _ = CloseHandle(copy);
+                    let _ = CloseHandle(own);
+                }
+                Self
+            }
+        }
+
+        impl Drop for Disguise {
+            fn drop(&mut self) {
+                // SAFETY: back to what this thread was.
+                unsafe { RevertToSelf() }.unwrap();
+            }
+        }
+
+        /// Only this Windows user gets onto the helper's pipe: nobody else on
+        /// this computer, and no program held in a sandbox. Either could
+        /// otherwise sit there in the helper's place.
+        #[tokio::test]
+        async fn the_pipe_is_for_this_user_alone() {
+            let name = format!(r"\\.\pipe\PeerDesk-test-own-{}", std::process::id());
+            let mut server = open_pipe(&name, &user().unwrap()).unwrap();
+            type Other = fn() -> Disguise;
+            let others = [
+                ("another user", Disguise::anonymous as Other),
+                ("a sandboxed program", Disguise::sandboxed),
+            ];
+            for (who, disguise) in others {
+                let refused = {
+                    let _other = disguise();
+                    std::fs::OpenOptions::new().read(true).open(&name)
+                };
+                let refused = refused.err().map(|e| e.kind());
+                assert_eq!(refused, Some(std::io::ErrorKind::PermissionDenied), "{who}");
+            }
+            // The helper is this user, with more rights and never fewer.
+            let mut client = ClientOptions::new().open(&name).unwrap();
+            server.connect().await.unwrap();
+            let mut got = [0u8; 1];
+            client.write_all(&[7]).await.unwrap();
+            server.read_exact(&mut got).await.unwrap();
+            assert_eq!(got, [7]);
+            server.write_all(&[8]).await.unwrap();
+            client.read_exact(&mut got).await.unwrap();
+            assert_eq!(got, [8]);
+        }
 
         #[test]
         fn knows_itself() {
