@@ -802,12 +802,16 @@ async function saveSettings(change: Partial<Settings>) {
 }
 
 const settingsDlg = $<HTMLDialogElement>("#settings-dlg");
+// The tabs share this one scrolling box.
+const settingsBody = settingsDlg.querySelector<HTMLElement>(".set-body")!;
 
 function showTab(tab: string) {
   for (const t of settingsDlg.querySelectorAll<HTMLElement>(".set-tab")) {
     t.classList.toggle("active", t.dataset.tab === tab);
   }
   for (const p of settingsDlg.querySelectorAll<HTMLElement>(".set-pane")) p.hidden = p.dataset.pane !== tab;
+  // Each tab starts at its top, not where the one before it was left.
+  settingsBody.scrollTop = 0;
 }
 for (const t of settingsDlg.querySelectorAll<HTMLElement>(".set-tab")) t.onclick = () => showTab(t.dataset.tab!);
 
@@ -822,6 +826,8 @@ function openSettings(tab = "device") {
     renderCheck();
   }
   settingsDlg.showModal();
+  // Again, now that it is shown: a closed window keeps where it was scrolled to.
+  settingsBody.scrollTop = 0;
 }
 $("#open-settings").onclick = () => openSettings();
 $("#s-close").onclick = () => settingsDlg.close();
