@@ -22,7 +22,7 @@ use peerdesk_proto::BlockedBy;
 use peerdesk_proto::{
     ControlMessage, EncoderPreference, FileEntry, FileOffer, InputEvent, Permissions, RejectReason,
     ScreenRequest, can_reverse, clean_chat, knows_cursor, knows_empty_folders,
-    knows_file_clipboard, stop_reason,
+    knows_file_clipboard, knows_recording, stop_reason,
 };
 use peerdesk_stream::{
     audio::AudioReceiver,
@@ -555,6 +555,9 @@ pub struct Active {
     files_clip: AtomicBool,
     /// It takes empty folders among them (known the same way).
     folders_clip: AtomicBool,
+    /// The peer knows the messages for recordings and screenshots: its
+    /// version says so (sharing side), or it sent a `ProtectView` (viewer).
+    knows_recording: AtomicBool,
     /// The shared picture clipboard (imageclip.rs). Never held together with
     /// `clip`, across an await, or while calling into the clipboard crate.
     image: Mutex<ImageState>,
@@ -1317,6 +1320,7 @@ impl Core {
         let knows_cursor = session.peer_version().is_some_and(knows_cursor);
         let knows_files = session.peer_version().is_some_and(knows_file_clipboard);
         let knows_folders = session.peer_version().is_some_and(knows_empty_folders);
+        let knows_recording = session.peer_version().is_some_and(knows_recording);
         let (downloads, limited) = {
             let s = self.settings.lock().unwrap();
             (s.downloads(), s.only_monitor().is_some())
@@ -1333,6 +1337,7 @@ impl Core {
         active.knows_cursor = AtomicBool::new(knows_cursor);
         active.files_clip = AtomicBool::new(knows_files);
         active.folders_clip = AtomicBool::new(knows_folders);
+        active.knows_recording = AtomicBool::new(knows_recording);
         active.unattended = unattended;
         #[cfg(windows)]
         if unattended && role == Role::Host {
@@ -1589,6 +1594,7 @@ impl Core {
         new.view.get_mut().unwrap().swapped = true;
         new.files_clip = AtomicBool::new(old.files_clip.load(Ordering::Relaxed));
         new.folders_clip = AtomicBool::new(old.folders_clip.load(Ordering::Relaxed));
+        new.knows_recording = AtomicBool::new(old.knows_recording.load(Ordering::Relaxed));
         new.chat = Mutex::new(std::mem::take(&mut *old.chat.lock().unwrap()));
         new.clipboard = Mutex::new(std::mem::take(&mut *old.clipboard.lock().unwrap()));
         let new = Arc::new(new);
@@ -1947,8 +1953,8 @@ impl Core {
     /// Host: tell the viewer whether its window is to stay black for other
     /// programs (our setting). Its window is black until it hears otherwise.
     pub async fn send_protection(&self, a: &Active) {
-        // Not to an older version: it would end the connection over it.
-        if a.role != Role::Host || !a.files_clip.load(Ordering::Relaxed) {
+        // Not to an older version: it has no use for it.
+        if a.role != Role::Host || !a.knows_recording.load(Ordering::Relaxed) {
             return;
         }
         let on = self.settings.lock().unwrap().protect_view;
@@ -2698,6 +2704,9 @@ impl Core {
                 }
             }
             ControlMessage::ProtectView(on) => {
+                // The first one also says that the peer knows these messages
+                // (see `knows_recording`).
+                a.knows_recording.store(true, Ordering::Relaxed);
                 tracing::info!("view protected from other captures: {on}");
                 self.blacken_view(on);
                 if !self.is_current(a) {
@@ -2940,8 +2949,8 @@ impl Core {
     pub async fn start_recording(self: &Arc<Self>) -> Result<()> {
         let a = self.active()?;
         anyhow::ensure!(a.role == Role::Viewer, "not viewing");
-        if !a.files_clip.load(Ordering::Relaxed) {
-            // An older version cannot read the question, let alone answer it.
+        if !a.knows_recording.load(Ordering::Relaxed) {
+            // An older version passes the question over: no answer would come.
             self.recording_off(&a, Some("too_old"));
             return Ok(());
         }
@@ -3288,7 +3297,7 @@ impl Core {
     pub async fn ask_screenshot(self: &Arc<Self>) -> Result<()> {
         let a = self.active()?;
         anyhow::ensure!(a.role == Role::Viewer, "not viewing");
-        if !a.files_clip.load(Ordering::Relaxed) {
+        if !a.knows_recording.load(Ordering::Relaxed) {
             // As for recordings: nobody there could say yes.
             self.emit(
                 "screenshot",
@@ -5133,6 +5142,7 @@ impl Active {
             clip: Mutex::new(ClipState::default()),
             files_clip: AtomicBool::new(false),
             folders_clip: AtomicBool::new(false),
+            knows_recording: AtomicBool::new(false),
             image: Mutex::new(ImageState::default()),
             image_turn: Arc::new(tokio::sync::Mutex::new(())),
             recording: Mutex::new(Recording::default()),

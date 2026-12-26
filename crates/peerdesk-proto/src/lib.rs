@@ -339,13 +339,14 @@ pub fn knows_cursor(version: &str) -> bool {
 /// What this build knows beyond the messages every protocol 9 peer knows: a
 /// number that only grows. 1: the messages for copied files
 /// ([`ControlMessage::ClipboardFiles`] and the three after it). 2: empty
-/// folders among them.
+/// folders among them. 3: the messages for recordings and screenshots
+/// ([`ControlMessage::RecordingRequest`] to [`ControlMessage::ProtectView`]).
 ///
 /// A release number cannot say this (as it does for [`can_reverse`]): a
 /// build made before the release still carries the number of the last one,
 /// which does not know them, and a release that came out meanwhile would
 /// carry the number written here.
-pub const FEATURES: u32 = 2;
+pub const FEATURES: u32 = 3;
 
 /// The version a hello carries: the release, with [`FEATURES`] as a fourth
 /// number. Older versions read the first three only.
@@ -378,6 +379,15 @@ pub fn knows_file_clipboard(version: &str) -> bool {
 /// which means nothing to an older viewer.
 pub fn knows_empty_folders(version: &str) -> bool {
     features(version) >= 2
+}
+
+/// Does the peer that sent `version` in its hello know
+/// [`ControlMessage::RecordingRequest`] and the six messages after it? An
+/// older one passes them over without a word, so a question would never be
+/// answered. The sharing side says so with the [`ControlMessage::ProtectView`]
+/// it greets the viewer with; the viewer asks for nothing before it got one.
+pub fn knows_recording(version: &str) -> bool {
+    features(version) >= 3
 }
 
 fn at_least(version: &str, wanted: (u32, u32, u32)) -> bool {
@@ -821,12 +831,15 @@ mod tests {
         assert_eq!(features(&hello), FEATURES);
         assert!(knows_file_clipboard(&hello) && knows_empty_folders(&hello));
         assert!(knows_file_clipboard("0.9.3.1") && !knows_empty_folders("0.9.3.1"));
+        assert!(knows_recording(&hello));
+        // 0.9.4 says 2: it passes over a question about a recording.
+        assert!(knows_empty_folders("0.9.4.2") && !knows_recording("0.9.4.2"));
         // Older versions go by the first three numbers, as before.
         assert!(can_reverse(&hello) && knows_cursor(&hello));
         // A release number alone says nothing, however high.
         for old in ["0.9.3", "1.0.0", "", "0.9.3.x", "0.9.3."] {
             assert_eq!(features(old), 0, "{old}");
-            assert!(!knows_file_clipboard(old));
+            assert!(!knows_file_clipboard(old) && !knows_recording(old));
         }
     }
 
